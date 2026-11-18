@@ -1938,11 +1938,6 @@
   (princ)
 )
 
-;;; ==========================================================================
-;;; COMMAND ALIAS
-;;; ==========================================================================
-(defun c:WRAP () (c:SHRINKWRAPVIS))
-
 (if *CadSetup-Debug*
   (princ "\n[09_Shrinkwrap.lsp] Concave hull & corridor-snap shrinkwrap loaded.")
 )

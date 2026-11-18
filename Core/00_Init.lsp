@@ -72,6 +72,27 @@
        (member (type (vl-symbol-value sym)) '(SUBR USUBR EXRXSUBR)))
 )
 
+;; Resolves a file inside a system subdirectory (e.g. "UI", "Database") from the active repo root.
+(defun CadSetup:ResolveRepoFile (subDir fileName / baseDir candidate)
+  (cond
+    ((and (fboundp 'CadSetup:GetDir)
+          (setq baseDir (CadSetup:GetDir))
+          (setq candidate (strcat baseDir "\\" subDir "\\" fileName))
+          (findfile candidate))
+     candidate)
+    ((setq candidate (findfile fileName))
+     candidate)
+    ((setq candidate (findfile (strcat subDir "\\" fileName)))
+     candidate)
+    (T nil)
+  )
+)
+
+;; Resolves a DCL or UI resource inside UI/.
+(defun CadSetup:ResolveUiPath (fileName)
+  (CadSetup:ResolveRepoFile "UI" fileName)
+)
+
 (defun CadSetup:CheckEnvironment ( / acadApp doc )
   (setq acadApp (vlax-get-acad-object))
   (if (null acadApp)

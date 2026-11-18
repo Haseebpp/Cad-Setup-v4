@@ -570,12 +570,6 @@
   (princ)
 )
 
-;; Aliases for CDIMSCALE
-(defun c:CSCALE  () (c:CDIMSCALE))
-(defun c:CANNO   () (c:CDIMSCALE))
-(defun c:CDSCALE () (c:CDIMSCALE))
-(defun c:CDANNO  () (c:CDIMSCALE))
-
 ;; FL0 : Flatten Selected Objects to 2D (Z = 0)
 (defun c:FL0 ( / *error* ss oldecho )
   (setq oldecho (getvar "CMDECHO"))
@@ -759,10 +753,7 @@
   (princ)
 )
 
-;; Command alias
-(defun c:HSC () (c:HSCALE))
-
-;; HR / HROT / HROTATE : Rotate Selected Hatches (Relative Delta or Absolute Angle)
+;; HROT : Rotate Selected Hatches (Relative Delta or Absolute Angle)
 (defun c:HROT ( / *error* oldCmd ss inp isAbsolute deltaAngle absAngle i ent obj patName
                   curAngleRad curAngleDeg newAngleDeg newAngleRad scaledCount solidCount
                   lockedCount totalCount hasHatch err )
@@ -921,13 +912,9 @@
   (princ)
 )
 
-;; Command aliases
-(defun c:HROTATE () (c:HROT))
-(defun c:HR      () (c:HROT))
-
 
 ;;; --------------------------------------------------------------------------
-;;; 4. DRAWING CLEANUP & REPAIR
+;;; 4. DRAWING CLEANING & REPAIR
 ;;; --------------------------------------------------------------------------
 
 ;; PUA / QA : Deep Purge & Database Audit
@@ -954,7 +941,6 @@
   (princ "\n[PUA] Deep purge and audit complete.")
   (princ)
 )
-(defun c:QA () (c:PUA))
 
 
 ;;; --------------------------------------------------------------------------
@@ -1061,10 +1047,6 @@
   (princ)
 )
 
-(defun c:WR ()
-  (c:WIPEOUTRECTANGLE)
-)
-
 ;;; --------------------------------------------------------------------------
 ;;; 9. PRODUCTION TEXT & DIMENSION STYLES LOADER
 ;;; --------------------------------------------------------------------------
@@ -1142,8 +1124,6 @@
   (princ "\n[OK] Standard Text Styles (ARCH-TEXT, ARCH-TITLE) & Dimstyles (ARCH-TICK, ARCH-ARROW) loaded.")
   (princ)
 )
-
-(defun c:LST () (c:LOAD-STYLES))
 
 (if *CadSetup-Debug*
   (princ "\n[06_Utilities.lsp] Productivity utilities, styles loader and system repair tools loaded.")

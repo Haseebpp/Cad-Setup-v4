@@ -28,7 +28,7 @@
 
   - [1. Numbered Workflow Keys (0–8, -)](#1-numbered-workflow-keys-08--)
 
-  - [2. In-Place Block Surgery (CB, RB, RBH, RBV)](#2-in-place-block-surgery-cb-rb-rbh-rbv)
+  - [2. In-Place Block Surgery (BIP, DB, GB, DSL, RB, RBH, RBV)](#2-in-place-block-surgery-bip-db-gb-dsl-rb-rbh-rbv)
 
   - [3. Automated Model Space Layer Legend (BLL)](#3-automated-model-space-layer-legend-bll)
 
@@ -134,7 +134,7 @@ Single-digit drafting shortcuts mapped to top-row keys for rapid execution. Each
 
 * `[1X]` : **Toggle Help Line Mode (1 ↔ 2)** — Instantly toggles between Mode 1 (Line Segments) and Mode 2 (Infinite Xlines) with a single keystroke.
 
-* `[XX]` : **Help Line Xlines** — Instantly sets `HLMODE` to `2` (Infinite Xlines) and launches the `HL` drafting tool.
+* `[1XX]` : **Help Line Xlines** — Instantly sets `HLMODE` to `2` (Infinite Xlines) and launches the `HL` drafting tool (`HL-XLINES`).
 
 * `[/]` / `THL` : **Toggle Help Line** — Instantly toggles visibility (ON/OFF) of `01-HELP-LINE` (switches active layer safely if hidden).
 
@@ -156,15 +156,21 @@ Single-digit drafting shortcuts mapped to top-row keys for rapid execution. Each
 
 ---
 
-### 2. In-Place Block Surgery (`CB`, `RB`, `RBH`, `RBV`)
+### 2. In-Place Block Surgery (`BIP`, `DB`, `GB`, `DSL`, `RB`, `RBH`, `RBV`)
 
-* **`CB` / `G` (Create Block)**: Converts selected objects into a block instantly. Assigns an automatic timestamp name (`BLK_YYYYMMDD_HHMMSS`) with collision protection and computes the collective **bottom-left bounding box in current UCS** as the base point.
+* **`BIP` (Block In-Place)**: Unified core block creation via `CUTBASE` + `PASTEBLOCK`. Supports PickFirst pre-selection, rejects locked layers, computes the collective UCS bounding box, lets you pick `[BottomLeft/BottomRight/TopLeft/TopRight/Center/Custom] <BottomLeft>`, and keeps the new block selected.
+
+* **`DB` (Quick Bottom-Left Block)**: Zero-prompt `BlockInPlace` anchored at the collective UCS bottom-left corner.
+
+* **`GB` / `G` (Quick Origin Block)**: Zero-prompt `BlockInPlace` anchored at World Origin `(0,0,0)`.
+
+* **`DSL` (Dynamic Stretch Linear)**: Creates a `BlockInPlace` block at bottom-left and attaches Width/Height linear stretch grips (+ optional Top-Right Rotation grip).
 
-* **`RB` (Rotate Block)**: Rotates selected blocks **+90° around their insertion point** in place.
+* **`RB` (Rotate Block)**: Rotates selected blocks **90° clockwise around their bounding-box center** in place.
 
-* **`RBH` (Flip Horizontal)**: Mirrors selected blocks horizontally around their insertion point without needing a mirror line.
+* **`RBH` / `RH` (Flip Horizontal)**: Mirrors selected blocks horizontally around their bounding-box center without needing a mirror line.
 
-* **`RBV` (Flip Vertical)**: Mirrors selected blocks vertically around their insertion point.
+* **`RBV` / `RV` (Flip Vertical)**: Mirrors selected blocks vertically around their bounding-box center.
 
 ---
 
@@ -322,7 +328,7 @@ Located in [Core/01_Undo-Manager.lsp](file:///d:/HASEEB/Cad-Setup-v4/Core/01_Und
 
 | `TOGGLE-HLMODE-1-2` | `1X` | `01-HELP-LINE` | Rapid toggle between HLMODE 1 (Line Segments) and 2 (Infinite Xlines) |
 
-| `HL-XLINES` | `XX` | `01-HELP-LINE` | Directly sets HLMODE to 2 (Infinite Xlines) and starts HL drafting |
+| `HL-XLINES` | `1XX` | `01-HELP-LINE` | Directly sets HLMODE to 2 (Infinite Xlines) and starts HL drafting |
 
 | `2` | `VP` | `02-VIEW-PORT` | Viewport box with auto A3 scale metadata stamp |
 
@@ -362,9 +368,21 @@ Located in [Core/01_Undo-Manager.lsp](file:///d:/HASEEB/Cad-Setup-v4/Core/01_Und
 
 |:---:|:---:|:---|
 
-| `CB` | `G` | Auto-block with timestamp name & UCS bottom-left base point |
+| `BIP` | `BIP` | Unified Block In-Place via `CUTBASE` / `PASTEBLOCK` with `[BottomLeft/BottomRight/TopLeft/TopRight/Center/Custom]` |
+
+| `DB` | `DB` | Zero-prompt `BlockInPlace` at UCS bottom-left corner |
+
+| `GB` | `G` | Zero-prompt `BlockInPlace` at World Origin `(0,0,0)` |
+
+| `DSL` | `DSL` | Dynamic Width & Height stretch block built on `BlockInPlace` |
+
+| `UB` | `UNIQUEBLOCK`, `UBLK` | Clone block definition with sequential `_1`/`_2` suffix and update selected reference(s) |
+
+| `GIS` / `GUN` | `GROUPISOLATE` / `GROUPUNISOLATE` | Explode & isolate static block, then regroup via `BlockInPlace` on `UN` / `GUN` |
+
+| `EXPLODE-BLOCKS` | `XX`, `EXPLODEBLOCKS` | Recursively explode selected blocks until none remain |
 
-| `OB` | `OB` | Quick block creator with origin `(0,0,0)` base point |
+| `OB` | `OB` | (Replaced by `BIP` / `GB`) |
 
 | `RB` | `RB` | Rotate block +90° in place around insertion point |
 
@@ -484,11 +502,11 @@ Cad-Setup-v4/
 
 │   ├── 00_System-Variables.lsp # System variable restoration (APPLY-SYSVARS, RSV)
 
-│   ├── 01_Workflow-Keys.lsp    # Numbered rapid drafting keys (0, 1, 2, 3, 4, 5...)
+│   ├── 01_Workflow-Keys.lsp    # Workflow keys (L0, HL, VP, GL, LL, ML, AD, HD, `)
 
-│   ├── 02_Layers.lsp           # Layer loading & legend generator (RL, DCL, L0, BLL)
+│   ├── 02_Layers.lsp           # Layer loading & legend generator (LOAD-LAYERS, DCL, THL, BLL)
 
-│   ├── 03_Blocks.lsp           # Auto block creator, unique block (UB), group isolate (GIS/GUN) & transforms (GB, DB, DSL, UB, GIS, GUN, IB, RB)
+│   ├── 03_Blocks.lsp           # Unified BlockInPlace (BIP, DB, GB, DSL), UB, GIS/GUN, IB, transforms (RB, RBH, RBV), EXPLODE-BLOCKS & Palette bridge
 
 │   ├── 04_Layout-Views.lsp     # Layout & presentation tools (TS, VR, A3SERIES, ZOOMANNO/ZA)
 
@@ -502,7 +520,7 @@ Cad-Setup-v4/
 
 │   ├── 09_Shrinkwrap.lsp       # Visual concave-hull & corridor-snap shrinkwrap (SHRINKWRAPVIS/WRAP)
 
-│   └── 99_Aliases.lsp          # Production ergonomic command aliases & macros
+│   └── 99_Aliases.lsp          # Single source of truth for short aliases & atomic macros
 
 ├── UI/
 
@@ -510,9 +528,12 @@ Cad-Setup-v4/
 
 │   ├── CAD-SETTINGS-CTRL.lsp   # Event controller & live vector preview engine
 
-│   ├── GRID-GENERATOR.dcl      # Structural grid generator dialog
+│   ├── GRID-GENERATOR.dcl      # Structural grid generator dialog
+│   ├── GRID-GENERATOR-CTRL.lsp # Pure DCL controller for Structural Grid dialog
+│   ├── LAYER-SELECTOR-CTRL.lsp # Pure DCL controller for Unified Layer Selector
 
-│   ├── BLOCK-PALETTE.dcl       # Visual standard joinery block palette
+│   ├── BLOCK-PALETTE.dcl       # Visual standard joinery block palette
+│   ├── BLOCK-PALETTE-CTRL.lsp  # Pure DCL controller & preview engine for Block Palette
 
 │   └── UNIFIED-LAYER-SELECTOR.dcl # Dynamic layer selector dialog
 

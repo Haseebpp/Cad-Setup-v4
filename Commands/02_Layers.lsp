@@ -184,11 +184,8 @@
   (princ)
 )
 
-(defun c:RELOAD-LAYERS () (c:LOAD-LAYERS))
-(defun c:RL () (c:LOAD-LAYERS))
 
-
-;; LOAD-DEFAULT-CURRENT-LAYERS / DEFAULT-LAYERS / DCL
+;; LOAD-DEFAULT-CURRENT-LAYERS
 ;; Enforces default active layers (CLAYER, DIMLAYER, HPLAYER)
 (defun c:LOAD-DEFAULT-CURRENT-LAYERS ( / *error* )
   (defun *error* (msg)
@@ -214,72 +211,12 @@
   (princ)
 )
 
-(defun c:DEFAULT-LAYERS () (c:LOAD-DEFAULT-CURRENT-LAYERS))
-(defun c:DCL () (c:LOAD-DEFAULT-CURRENT-LAYERS))
-
 
 ;;; --------------------------------------------------------------------------
-;;; 4. LAYER SELECTION & STATE TOOLS
+;;; 4. LAYER VISIBILITY & HELP-LINE TOGGLE
 ;;; --------------------------------------------------------------------------
 
-;; L0 / 0 / BY0 : Workflow Key 0 - Layer 0 & ByLayer Normalizer
-;; Preserves 01_Workflow-Keys.lsp definition if already loaded; otherwise provides full normalizer
-(if (not (fboundp 'c:L0))
-  (progn
-    (defun c:L0 ( / *error* ss oldEcho )
-      (defun *error* (msg)
-        (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
-        (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*")))
-          (princ (strcat "\n[L0] Error: " msg))
-        )
-        (princ)
-      )
-
-      (setq oldEcho (getvar "CMDECHO"))
-      (setvar "CMDECHO" 0)
-
-      (if (boundp 'CadSetup:EnsureLayerReady)
-        (CadSetup:EnsureLayerReady "0")
-      )
-
-      ;; Step 1: Detect active selection (Pickfirst) or prompt user
-      (setq ss (ssget "_I"))
-      (if (or (null ss) (= (sslength ss) 0))
-        (progn
-          (princ "\nSelect objects to reset to Layer 0 & ByLayer (or press Enter to switch active layer only): ")
-          (setq ss (ssget))
-        )
-      )
-
-      ;; Step 2: Normalize selected geometry if any
-      (if (and ss (> (sslength ss) 0))
-        (if (boundp 'CadSetup:NormalizeToLayer0ByLayer)
-          (CadSetup:NormalizeToLayer0ByLayer ss T)
-        )
-      )
-
-      ;; Step 3: Switch current drafting layer and object defaults
-      (setvar "CLAYER" "0")
-      (setvar "CECOLOR" "BYLAYER")
-      (setvar "CELTYPE" "BYLAYER")
-      (setvar "CELWEIGHT" -1)
-      (vl-catch-all-apply 'setvar (list "CELTSCALE" 1.0))
-      (vl-catch-all-apply 'setvar (list "PLINEWID" 0.0))
-      (vl-catch-all-apply 'setvar (list "THICKNESS" 0.0))
-      (vl-catch-all-apply 'setvar (list "CETRANSPARENCY" "ByLayer"))
-
-      (if ss (sssetfirst nil ss))
-
-      (princ "\n[L0] Active layer set to \"0\". Defaults locked to ByLayer (Linescale=1.0, Width=0.0).")
-      (setvar "CMDECHO" oldEcho)
-      (princ)
-    )
-    (defun c:0   () (c:L0))
-    (defun c:BY0 () (c:L0))
-  )
-)
-
-;; TOGGLE-HELP-LINE / THL / /
+;; TOGGLE-HELP-LINE
 ;; Rapidly toggles visibility (ON/OFF) of the "01-HELP-LINE" layer.
 ;; - If layer is missing from the drawing, creates it standardly from database and sets it ON.
 ;; - If layer is currently CLAYER when turning OFF, automatically switches CLAYER to default layer.
@@ -360,9 +297,6 @@
   (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
   (princ)
 )
-
-(defun c:THL () (c:TOGGLE-HELP-LINE))
-(defun c:/ () (c:TOGGLE-HELP-LINE))
 
 
 ;;; --------------------------------------------------------------------------
@@ -754,11 +688,8 @@
   (princ)
 )
 
-(defun c:BLL () (c:BUILD-LAYER-LEGEND))
-(defun c:LAYER-LEGEND () (c:BUILD-LAYER-LEGEND))
-
 (if *CadSetup-Debug*
-  (princ "\n[02_Layers.lsp] Production layer management and shortcuts loaded (RL, DCL, L0, THL, /, BLL).")
+  (princ "\n[02_Layers.lsp] Production layer management loaded (LOAD-LAYERS, LOAD-DEFAULT-CURRENT-LAYERS, TOGGLE-HELP-LINE, BUILD-LAYER-LEGEND).")
 )
 (princ)
 

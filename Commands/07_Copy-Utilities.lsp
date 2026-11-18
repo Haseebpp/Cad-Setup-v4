@@ -576,13 +576,6 @@
   (princ)
 )
 
-;; Command Aliases
-(defun c:CS       () (c:COPYSEG))
-(defun c:CPYSEG   () (c:COPYSEG))
-(defun c:CPY      () (c:COPYSEG))
-(defun c:COPY-SEG () (c:COPYSEG))
-(defun c:CPY-SEG  () (c:COPYSEG))
-
 (if *CadSetup-Debug*
   (princ "\n[07_Copy-Utilities.lsp] Smart duplication and copy utilities loaded.")
 )

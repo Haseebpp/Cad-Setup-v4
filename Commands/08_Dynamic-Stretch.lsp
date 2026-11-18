@@ -1475,13 +1475,10 @@
   (princ))
 
 ;;; ==========================================================================
-;;; 5. COMMAND ALIASES
+;;; 5. MODULE INITIALIZATION (Aliases consolidated in 99_Aliases.lsp)
 ;;; ==========================================================================
 (defun c:DYNAMICSTRETCH () (c:DYNSTRETCH))
-(defun c:DSTRETCH       () (c:DYNSTRETCH))
-(defun c:DS             () (c:DYNSTRETCH))
 
 (if *CadSetup-Debug*
   (princ "\n[08_Dynamic-Stretch.lsp] Multi-boundary Live Viewfinder & Opposing Pair Engine loaded."))
-(princ "\nDYNAMICSTRETCH loaded (Live Viewfinder & Opposing Pair Engine). Aliases: DYNSTRETCH, DSTRETCH, DS.")
 (princ)

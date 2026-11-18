@@ -417,10 +417,9 @@
   ;; -------------------------------------------------------------------------
   ;; 9. LOCATE AND LOAD STATIC DCL
   ;; -------------------------------------------------------------------------
-  (setq dcl-path (strcat (CadSetup:GetDir) "\\UI\\CAD-SETTINGS.dcl"))
-  (if (not (findfile dcl-path))
-    (setq dcl-path (findfile "CAD-SETTINGS.dcl"))
-  )
+  (setq dcl-path (if (fboundp 'CadSetup:ResolveUiPath)
+                   (CadSetup:ResolveUiPath "CAD-SETTINGS.dcl")
+                   (findfile "CAD-SETTINGS.dcl")))
 
   (if (null dcl-path)
     (progn
@@ -589,8 +588,6 @@
   )
   (princ)
 )
-
-(defun c:CADSETTINGS () (c:CAD-SETTINGS))
 
 (if *CadSetup-Debug*
   (princ "\n[UI/CAD-SETTINGS-CTRL.lsp] Settings Dialog Controller loaded. Type CAD-SETTINGS to launch.")

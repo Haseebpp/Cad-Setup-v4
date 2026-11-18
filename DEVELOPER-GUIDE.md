@@ -44,7 +44,7 @@ To prevent symbol collision across files and ensure clean maintainability:
 
 | :--- | :--- | :--- | :--- |
 
-| **AutoCAD Commands** | `c:NAME` (Uppercase) | `c:HL`, `c:GB`, `c:CAD-SETTINGS` | Standard AutoCAD command registration |
+| **AutoCAD Commands** | `c:NAME` (Uppercase) | `c:HL`, `c:BIP`, `c:CAD-SETTINGS` | Standard AutoCAD command registration |
 
 | **Global Helper Functions**| `CadSetup:VerbNoun` | `CadSetup:GetBoundingBoxUcs`, `CadSetup:EnsureLayerFromDb` | Namespaced with prefix, PascalCase |
 
@@ -52,7 +52,7 @@ To prevent symbol collision across files and ensure clean maintainability:
 
 | **Local Variables** | `camelCase` or `kebab-case` | `minPt`, `oldEcho`, `base-pt` | Kept local in `/ ...` parameter list |
 
-| **Command Aliases** | 1 to 3 characters | `1`, `2`, `G`/`GB`, `DB`, `TC`, `TS`, `RL` | Ergonomic drafting keystrokes |
+| **Command Aliases** | 1 to 3 characters | `1`, `2`, `G`/`GB`, `BIP`, `DB`, `TC`, `TS`, `RL` | Consolidated in `Commands/99_Aliases.lsp` |
 
 ---
 
@@ -246,11 +246,11 @@ Use this pattern when the command delegates to a native AutoCAD interactive comm
 
 1. Determine which command file in `Commands/` fits the functional category:
 
-   - `01_Workflow-Keys.lsp`: Single-key hotkeys (0=L0, 1=HL, 2=VP, 3=GL, 4=LL, 5=ML, 6=AD, 7=HD, 8=BL, `=R-)
+   - `01_Workflow-Keys.lsp`: Workflow commands (`L0`, `HL`, `VP`, `GL`, `LL`, `ML`, `AD`, `HD`, `` ` ``)
 
-   - `02_Layers.lsp`: Quick layer operations (`RL`, `DCL`, `L0`, `BLL`)
+   - `02_Layers.lsp`: Quick layer operations (`LOAD-LAYERS`, `LOAD-DEFAULT-CURRENT-LAYERS`, `TOGGLE-HELP-LINE`, `BUILD-LAYER-LEGEND`)
 
-   - `03_Blocks.lsp`: Block generation, rotation, alignment (`CB`, `OB`, `RB`, `BL`)
+   - `03_Blocks.lsp`: Unified `BlockInPlace` creation (`BIP`, `DB`, `GB`, `DSL`), unique block (`UB`), group isolate (`GIS`/`GUN`), in-place editing (`IB`), transforms (`RB`, `RBH`, `RBV`), recursive explode (`EXPLODE-BLOCKS`), and palette bridge (`BLOCK-PALETTE`)
 
    - `04_Layout-Views.lsp`: Sheet, viewport, and presentation tools (`TS`, `A3SERIES`, `VPCLIPRECTANGLE`, `VR`, `ZOOMANNO`, `ZA`)
 
@@ -264,7 +264,7 @@ Use this pattern when the command delegates to a native AutoCAD interactive comm
 
    - `09_Shrinkwrap.lsp`: Concave-hull & corridor-snap boundary shrinkwrap (`SHRINKWRAPVIS`, `WRAP`)
 
-   - `99_Aliases.lsp`: Native AutoCAD alias remappings and macro actions
+   - `99_Aliases.lsp`: Single source of truth for short command aliases (`G`->`GB`, `0`–`8`, `-`, `/`, `XX`, `1XX`, `DS`, `WRAP`, `CS`, `RL`, `DCL`, `BLL`, `RSV`, `WR`, `QA`, `LST`, etc.) and macro actions
 
 2. Paste either **Pattern A** (Batch) or **Pattern B** (Interactive) into the file.
 

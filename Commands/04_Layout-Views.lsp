@@ -399,14 +399,9 @@
   (princ)
 )
 
-;; Alias: VR -> VPCLIPRECTANGLE
-(defun c:VR ()
-  (c:VPCLIPRECTANGLE)
-)
-
 
 ;;; --------------------------------------------------------------------------
-;;; 4. ZOOM ANNOTATIVE SCALE ENGINE (ZOOMANNO / ZA / ZANNO)
+;;; 4. ZOOM ANNOTATIVE SCALE ENGINE (ZOOMANNO)
 ;;; --------------------------------------------------------------------------
 
 ;; ZOOMANNO : Automatically calculate and set annotative scale based on zoomed view
@@ -518,15 +513,6 @@
       (princ)
     )
   )
-)
-
-;; Aliases within 04_Layout-Views.lsp: ZA and ZANNO -> ZOOMANNO
-(defun c:ZA ()
-  (c:ZOOMANNO)
-)
-
-(defun c:ZANNO ()
-  (c:ZOOMANNO)
 )
 
 (if *CadSetup-Debug*

@@ -51,13 +51,16 @@
 (defun c:MP  () (initcommandversion) (command "_.MOVE" "_P" "")(princ)); VP  -> Move previously selected set
 (defun c:C   () (initcommandversion) (command "_.COPY")       (princ)) ; C   -> Copy objects
 (defun c:CP  () (initcommandversion) (command "_.COPY" "_P" "")(princ)); CP  -> Copy previously selected set
-(defun c:CS     () (c:COPYSEG))                                           ; CS     -> Copy polyline segment with live drag (COPYSEG)
-(defun c:CPYSEG () (c:COPYSEG))                                           ; CPYSEG -> Copy polyline segment with live drag (COPYSEG)
-(defun c:CPY    () (c:COPYSEG))                                           ; CPY    -> Copy polyline segment with live drag (COPYSEG)
-(defun c:RR  () (initcommandversion) (command "_.ROTATE")     (princ)) ; RR  -> Rotate objects around a basepoint
-(defun c:HR  () (c:HROT))                                             ; HR  -> Rotate hatch patterns in selection (HROT)
-(defun c:SC  () (initcommandversion) (command "_.SCALE")      (princ)) ; SC  -> Scale objects uniformly
-(defun c:HSC () (c:HSCALE))                                           ; HSC -> Multiply hatch scale of selected hatches (HSCALE)
+(defun c:CS       () (c:COPYSEG))                                          ; CS       -> Copy polyline segment with live drag (COPYSEG)
+(defun c:CPYSEG   () (c:COPYSEG))                                          ; CPYSEG   -> Copy polyline segment with live drag (COPYSEG)
+(defun c:CPY      () (c:COPYSEG))                                          ; CPY      -> Copy polyline segment with live drag (COPYSEG)
+(defun c:COPY-SEG () (c:COPYSEG))                                          ; COPY-SEG -> Copy polyline segment with live drag (COPYSEG)
+(defun c:CPY-SEG  () (c:COPYSEG))                                          ; CPY-SEG  -> Copy polyline segment with live drag (COPYSEG)
+(defun c:RR       () (initcommandversion) (command "_.ROTATE")     (princ)) ; RR       -> Rotate objects around a basepoint
+(defun c:HR       () (c:HROT))                                             ; HR       -> Rotate hatch patterns in selection (HROT)
+(defun c:HROTATE  () (c:HROT))                                             ; HROTATE  -> Rotate hatch patterns in selection (HROT)
+(defun c:SC       () (initcommandversion) (command "_.SCALE")      (princ)) ; SC       -> Scale objects uniformly
+(defun c:HSC      () (c:HSCALE))                                           ; HSC      -> Multiply hatch scale of selected hatches (HSCALE)
 ;; (defun c:MI  () (initcommandversion) (command "_.MIRROR")     (princ)) ; MI  -> Mirror objects (retain source)
 (defun c:AL  () (initcommandversion) (command "_.ALIGN")      (princ)) ; AL  -> Align 2D/3D objects with source/target points
 (defun c:AR  () (initcommandversion) (command "_.ARRAY") (princ)) ; AR  -> Modern Associative Array Ribbon
@@ -164,9 +167,10 @@
 )
 
 ;;; --- MODIFY & CLEANUP -----------------------------------------------------
-(defun c:S    () (initcommandversion) (command "_.STRETCH")   (princ)) ; S    -> Stretch crossing-window selection
-(defun c:DS   () (c:DYNSTRETCH))                                      ; DS   -> Multi-boundary dynamic stretch (DYNSTRETCH)
-(defun c:WRAP () (c:SHRINKWRAPVIS))                                   ; WRAP -> Visual concave-hull & corridor-snap shrinkwrap
+(defun c:S        () (initcommandversion) (command "_.STRETCH")   (princ)) ; S        -> Stretch crossing-window selection
+(defun c:DS       () (c:DYNSTRETCH))                                      ; DS       -> Multi-boundary dynamic stretch (DYNSTRETCH)
+(defun c:DSTRETCH () (c:DYNSTRETCH))                                      ; DSTRETCH -> Multi-boundary dynamic stretch (DYNSTRETCH)
+(defun c:WRAP     () (c:SHRINKWRAPVIS))                                   ; WRAP     -> Visual concave-hull & corridor-snap shrinkwrap
 (defun c:O    () (initcommandversion) (command "_.OFFSET")    (princ)) ; O    -> Offset curves by parallel distance
 (defun c:TR   () (initcommandversion) (command "_.TRIM")      (princ)) ; TR   -> Trim geometry to cutting edges
 (defun c:EX   () (initcommandversion) (command "_.EXTEND")    (princ)) ; EX   -> Extend geometry to boundary edges
@@ -721,9 +725,13 @@
 
 ;;; --- BLOCKS & EXTERNAL REFERENCES -----------------------------------------
 (defun c:B   () (initcommandversion) (initdia) (command "_.BLOCK") (princ)) ; B   -> Open Block Definition creation dialog
-(defun c:I   () (initcommandversion) (command "_.INSERT") (princ)) ; I   -> Launch Modern Block Insertion palette
-(defun c:G   () (c:GB))                                                ; G   -> Group Block at Origin (GB)
-(defun c:XX  () (c:EXPLODE-BLOCKS))                                    ; XX  -> Recursively explode selected blocks until none remain
+(defun c:I   () (initcommandversion) (command "_.INSERT") (princ))          ; I   -> Launch Modern Block Insertion palette
+(defun c:G   () (c:GB))                                                     ; G   -> Quick Block In-Place at World Origin (GB)
+(defun c:BL  () (c:BLOCK-PALETTE))                                          ; BL  -> Joinery Block Palette
+(defun c:8   () (c:BLOCK-PALETTE))                                          ; 8   -> Workflow Key 8: Joinery Block Palette
+(defun c:RH  () (c:RBH))                                                    ; RH  -> Flip block horizontally in place (RBH)
+(defun c:RV  () (c:RBV))                                                    ; RV  -> Flip block vertically in place (RBV)
+(defun c:XX  () (c:EXPLODE-BLOCKS))                                         ; XX  -> Recursively explode selected blocks until none remain
 
 ;;; --- ZOOM & VIEW SHORTCUTS ------------------------------------------------
 (defun c:ZE  () (initcommandversion) (command "_.ZOOM" "_E")   (princ)) ; ZE  -> Zoom Extents (fits all geometry to screen)
@@ -827,12 +835,38 @@
 (defun c:SVC () (CadSetup:RunSaveInRefEdit "_.SAVEASCOPY" nil) (princ)) ; SVC -> Save incremental copy without changing active drawing
 (defun c:CL  () (initcommandversion) (command "_.CLOSE")       (princ)) ; CL  -> Close current active drawing window
 
-;;; --- LAYER & VISIBILITY TOGGLES & WORKFLOW RESET ---------------------------
-(defun c:0   () (c:L0))               ; 0   -> Workflow Key 0: Layer 0 & ByLayer Normalizer
-(defun c:BY0 () (c:L0))               ; BY0 -> Mnemonic alias for Layer 0 & ByLayer Normalizer
-(defun c:/   () (c:TOGGLE-HELP-LINE)) ; /   -> Toggle 01-HELP-LINE layer ON/OFF
-(defun c:1M  () (c:HLMODE))           ; 1M  -> Switch Help Line Mode (0=Points, 1=Lines, 2=Xlines)
-(defun c:1X  () (c:TOGGLE-HLMODE-1-2)); 1X  -> Toggle Help Line Mode between 1 (Lines) and 2 (Xlines)
+;;; --- WORKFLOW KEYS, LAYER SHORTCUTS & SYSTEM TOOLS ------------------------
+(defun c:0              () (c:L0))                             ; 0              -> Workflow Key 0: Layer 0 & ByLayer Normalizer
+(defun c:BY0            () (c:L0))                             ; BY0            -> Mnemonic alias for Layer 0 & ByLayer Normalizer
+(defun c:1              () (c:HL))                             ; 1              -> Workflow Key 1: Help Line & Guide Points
+(defun c:1M             () (c:HLMODE))                         ; 1M             -> Switch Help Line Mode (0=Points, 1=Lines, 2=Xlines)
+(defun c:HLM            () (c:HLMODE))                         ; HLM            -> Switch Help Line Mode
+(defun c:1X             () (c:TOGGLE-HLMODE-1-2))              ; 1X             -> Toggle Help Line Mode between 1 (Lines) and 2 (Xlines)
+(defun c:1XX            () (c:HL-XLINES))                      ; 1XX            -> Set HLMODE=2 (Infinite Xlines) & launch HL
+(defun c:2              () (c:VP))                             ; 2              -> Workflow Key 2: Viewport Boundary
+(defun c:3              () (c:GL))                             ; 3              -> Workflow Key 3: Structural Grid Generator
+(defun c:GLS            () (CadSetup:DrawSingleGridLine) (princ)) ; GLS         -> Single Structural Grid Line
+(defun c:GL1            () (CadSetup:DrawSingleGridLine) (princ)) ; GL1         -> Single Structural Grid Line
+(defun c:4              () (c:LL))                             ; 4              -> Workflow Key 4: Line Layer / Polyline
+(defun c:5              () (c:ML))                             ; 5              -> Workflow Key 5: Material Layer / Rectangle
+(defun c:6              () (c:AD))                             ; 6              -> Workflow Key 6: Annotation Layer Suite
+(defun c:7              () (c:HD))                             ; 7              -> Workflow Key 7: Hardware Layer Suite
+(defun c:-              () (c:`))                              ; -              -> R-Layer Selector
+(defun c:R-             () (c:`))                              ; R-             -> R-Layer Selector
+(defun c:RLAY           () (c:`))                              ; RLAY           -> R-Layer Selector
+(defun c:/              () (c:TOGGLE-HELP-LINE))               ; /              -> Toggle 01-HELP-LINE layer ON/OFF
+(defun c:THL            () (c:TOGGLE-HELP-LINE))               ; THL            -> Toggle 01-HELP-LINE layer ON/OFF
+(defun c:RL             () (c:LOAD-LAYERS))                    ; RL             -> Load/Sync standard layers from database
+(defun c:RELOAD-LAYERS  () (c:LOAD-LAYERS))                    ; RELOAD-LAYERS  -> Load/Sync standard layers from database
+(defun c:DCL            () (c:LOAD-DEFAULT-CURRENT-LAYERS))    ; DCL            -> Apply default CLAYER/DIMLAYER/HPLAYER
+(defun c:DEFAULT-LAYERS () (c:LOAD-DEFAULT-CURRENT-LAYERS))    ; DEFAULT-LAYERS -> Apply default CLAYER/DIMLAYER/HPLAYER
+(defun c:BLL            () (c:BUILD-LAYER-LEGEND))             ; BLL            -> Draw model-space layer legend
+(defun c:LAYER-LEGEND   () (c:BUILD-LAYER-LEGEND))             ; LAYER-LEGEND   -> Draw model-space layer legend
+(defun c:RSV            () (c:APPLY-SYSVARS))                  ; RSV            -> Re-apply recommended system variables
+(defun c:WR             () (c:WIPEOUTRECTANGLE))               ; WR             -> Draw rectangle and convert to wipeout
+(defun c:QA             () (c:PUA))                            ; QA             -> Deep purge and audit
+(defun c:LST            () (c:LOAD-STYLES))                    ; LST            -> Load standard text & dim styles
+(defun c:CADSETTINGS    () (c:CAD-SETTINGS))                   ; CADSETTINGS    -> Open CAD-SETTINGS dialog
 
 ;;; ==========================================================================
 ;;; FUTURE DRAFTING ALIASES TEMPLATE (USER-EXTENSIBLE)

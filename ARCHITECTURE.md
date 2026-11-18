@@ -90,9 +90,9 @@ sequenceDiagram
 
     Auto->>Db: 3. Load Db_Layers, Db_SysVars, Db_Presets, Db_Blocks (Pure Data)
 
-    Auto->>Cmd: 4. Load 00_SysVars ... 99_Aliases (Register c: commands)
+    Auto->>Cmd: 4. Load 00_SysVars ... 99_Aliases (Register commands & consolidated aliases)
 
-    Auto->>UI: 5. Load CAD-SETTINGS-CTRL.lsp
+    Auto->>UI: 5. Load BLOCK-PALETTE-CTRL, CAD-SETTINGS-CTRL, GRID-GENERATOR-CTRL, LAYER-SELECTOR-CTRL
 
     Auto->>Auto: CadSetup:Initialize Routine
 
@@ -126,7 +126,7 @@ d:\HASEEB\Cad-Setup-v4\
 
 ├── Core/
 
-│   ├── 00_Init.lsp             ; Path resolution, logging, environment checks
+│   ├── 00_Init.lsp             ; Repo/UI path resolution, logging, environment checks
 
 │   └── 01_Undo-Manager.lsp     ; Re-entrant Undo-mark wrappers (UndoStart / UndoEnd / UndoReset)
 
@@ -154,13 +154,13 @@ d:\HASEEB\Cad-Setup-v4\
 
 ├── Commands/
 
-│   ├── 00_System-Variables.lsp ; Applies sysvars from Database/Db_SysVars.lsp (APPLY-SYSVARS, RSV)
+│   ├── 00_System-Variables.lsp ; Applies sysvars from Database/Db_SysVars.lsp (APPLY-SYSVARS)
 
-│   ├── 01_Workflow-Keys.lsp    ; Fast drafting key shortcuts (0=L0, 1=HL, 2=VP, 3=GL, 4=LL, 5=ML, 6=AD, 7=HD, 8=BL, `=R-)
+│   ├── 01_Workflow-Keys.lsp    ; Fast drafting workflows (L0, HL, VP, GL, LL, ML, AD, HD, `)
 
-│   ├── 02_Layers.lsp           ; Layer management commands (RL, DCL, L0, BLL)
+│   ├── 02_Layers.lsp           ; Layer management commands (LOAD-LAYERS, LOAD-DEFAULT-CURRENT-LAYERS, TOGGLE-HELP-LINE, BUILD-LAYER-LEGEND)
 
-│   ├── 03_Blocks.lsp           ; Block creation, transforms, group isolate session & palette (GB/G, DB, DSL, UB, GIS, GUN, IB, RB, RBH, RBV, BL, 8)
+│   ├── 03_Blocks.lsp           ; Unified BlockInPlace engine (BIP, DB, GB, DSL), UB, GIS/GUN, IB, transforms (RB, RBH, RBV), EXPLODE-BLOCKS & Palette bridge
 
 │   ├── 04_Layout-Views.lsp     ; Viewport and presentation tools (TS, A3SERIES, VPCLIPRECTANGLE, VR, ZOOMANNO/ZA)
 
@@ -174,17 +174,20 @@ d:\HASEEB\Cad-Setup-v4\
 
 │   ├── 09_Shrinkwrap.lsp       ; Visual concave-hull & corridor-snap shrinkwrap (SHRINKWRAPVIS, WRAP)
 
-│   └── 99_Aliases.lsp          ; AutoCAD command alias mapping & atomic macros (ROR, SCR, BF, BB, ME, JJ, PC, PO, FF, CC, BR1)
+│   └── 99_Aliases.lsp          ; Single source of truth for short aliases & atomic macros (G->GB, 0-8, -, /, XX, 1XX, DS, WRAP, CS, ROR, SCR, BF, BB, ME, JJ, PC, PO, FF, CC, BR1)
 
 └── UI/
 
-    ├── BLOCK-PALETTE.dcl       ; Visual Standard Joinery Blocks & Components Palette DCL
+    ├── BLOCK-PALETTE.dcl       ; Visual Standard Joinery Blocks & Components Palette DCL
+    ├── BLOCK-PALETTE-CTRL.lsp  ; Pure DCL controller & vector preview for Block Palette
 
     ├── CAD-SETTINGS.dcl        ; Pure static DCL dialog interface definition
 
     ├── CAD-SETTINGS-CTRL.lsp   ; Dialog event handlers, preview renderer & presets
 
-    ├── GRID-GENERATOR.dcl      ; Parametric structural grid dialog
+    ├── GRID-GENERATOR.dcl      ; Parametric structural grid dialog
+    ├── GRID-GENERATOR-CTRL.lsp ; Pure DCL controller for Structural Grid dialog
+    ├── LAYER-SELECTOR-CTRL.lsp ; Pure DCL controller for Unified Layer Selector
 
     └── UNIFIED-LAYER-SELECTOR.dcl ; Unified Dynamic Layer Selector (UDLS) & Inspector DCL
 

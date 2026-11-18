@@ -52,7 +52,6 @@
   (princ (strcat "\n[APPLY-SYSVARS] Recommended system variables enforced (" (itoa count) " checked/updated)."))
   (princ)
 )
-(defun c:RSV () (c:APPLY-SYSVARS))
 
 (if *CadSetup-Debug*
   (princ "\n[00_System-Variables.lsp] Drafter environment & system variables optimized.")

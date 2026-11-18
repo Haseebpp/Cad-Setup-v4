@@ -1,5 +1,5 @@
-  ;;; ==========================================================================
-;;; 03_Blocks.lsp - Auto Block Generators & In-Place Fast Block Transforms
+;;; ==========================================================================
+;;; 03_Blocks.lsp - Unified Block-In-Place Engine, Transforms & Editor Tools
 ;;; Layer: Commands (Priority 03)
 ;;; Author   : Haseeb
 ;;; ==========================================================================
@@ -7,279 +7,71 @@
 (vl-load-com)
 
 ;;; --------------------------------------------------------------------------
-;;; 1. AUTO BLOCK CREATION & UNIQUE BLOCK ENGINE (GB, DB, BIP, DSL, UB)
+;;; 1. CORE BLOCK-IN-PLACE ENGINE (BIP, DB, GB, DSL)
 ;;; --------------------------------------------------------------------------
 
-;; CadSetup:FormatBlockTimestamp - Formats current date/time to "DD.MM.YYYY@HH.MM.SS"
-(defun CadSetup:FormatBlockTimestamp ( / oldDimzin cdate dotPos dPart tPart y m d hr mi se )
-  (setq oldDimzin (getvar "DIMZIN"))
-  (setvar "DIMZIN" 0)
-  (setq cdate (rtos (getvar "CDATE") 2 6))
-  (setvar "DIMZIN" oldDimzin)
-  (setq dotPos (vl-string-search "." cdate))
-  (if dotPos
-    (progn
-      (setq dPart (substr cdate 1 dotPos)
-            tPart (substr cdate (+ dotPos 2)))
-      (while (< (strlen dPart) 8) (setq dPart (strcat "0" dPart)))
-      (while (< (strlen tPart) 6) (setq tPart (strcat tPart "0")))
-      (setq y  (substr dPart 1 4)
-            m  (substr dPart 5 2)
-            d  (substr dPart 7 2)
-            hr (substr tPart 1 2)
-            mi (substr tPart 3 2)
-            se (substr tPart 5 2))
-      (strcat d "." m "." y "@" hr "." mi "." se)
-    )
-    (menucmd "M=$(edtime,$(getvar,date),DD.MO.YYYY@HH.MM.SS)")
-  )
-)
-
-;; CadSetup:GetNextDbHandle - Retrieves next CAD engine database handle padded to 8 hex chars with "$"
-(defun CadSetup:GetNextDbHandle ( / h pEnt )
-  (setq h (getvar "HANDSEED"))
-  (if (or (null h) (not (= (type h) 'STR)) (= h ""))
-    ;; Fallback: query engine via transient entity if HANDSEED is unpopulated in current runtime
-    (if (setq pEnt (entmake '((0 . "POINT") (10 0.0 0.0 0.0))))
-      (progn
-        (setq pEnt (entlast))
-        (setq h (cdr (assoc 5 (entget pEnt))))
-        (entdel pEnt)
-      )
-    )
-  )
-  (if (or (null h) (= h ""))
-    (setq h "00000001")
-  )
+;; CadSetup:PadHandle - Upper-cases and left-pads a hex handle to 16 chars for comparison
+(defun CadSetup:PadHandle (h)
   (setq h (strcase h))
-  (while (< (strlen h) 8)
-    (setq h (strcat "0" h))
+  (while (< (strlen h) 16) (setq h (strcat "0" h)))
+  h
+)
+
+;; CadSetup:HandleGreaterP - T if hex handle h1 was created after hex handle h2
+(defun CadSetup:HandleGreaterP (h1 h2)
+  (> (CadSetup:PadHandle h1) (CadSetup:PadHandle h2))
+)
+
+;; CadSetup:SelectUnlocked - Uses PickFirst selection or prompts, rejecting locked layers
+(defun CadSetup:SelectUnlocked (promptMsg)
+  (if (not (cadr (ssgetfirst)))
+    (princ promptMsg)
   )
-  (strcat "$" h)
+  (ssget ":L")
 )
 
-;; CadSetup:FormatVersion - Formats integer version to 2-digit string prefixed with "v" (e.g. 1 -> "v01")
-(defun CadSetup:FormatVersion (v / vStr)
-  (setq vStr (itoa (max 1 v)))
-  (if (< (strlen vStr) 2)
-    (setq vStr (strcat "0" vStr))
-  )
-  (strcat "v" vStr)
-)
-
-;; CadSetup:BuildBlockName - Assembles standard block name: TYPE[$HANDLE.vXX]_MOD[...]__INIT[...]
-(defun CadSetup:BuildBlockName (typeTag handleStr versionNum modStamp initStamp)
-  (strcat typeTag "[" handleStr "." (CadSetup:FormatVersion versionNum) "]_MOD[" modStamp "]_INIT[" initStamp "]")
-)
-
-;; CadSetup:ParseBlockName - Deconstructs a standard block name into an alist or returns nil
-(defun CadSetup:ParseBlockName (blkName / pMod pInit pB1 pDot pB2 typeTag handleStr verStr verNum modStamp initStamp)
-  (setq pMod  (vl-string-search "_MOD[" blkName)
-        pInit (vl-string-search "_INIT[" blkName)
-        pB1   (vl-string-search "[" blkName)
-        pDot  (vl-string-search "." blkName)
-        pB2   (vl-string-search "]" blkName))
-  (if (and pMod pInit pB1 pDot pB2
-           (< pB1 pDot)
-           (< pDot pB2)
-           (< pB2 pMod)
-           (< pMod pInit))
+;; CadSetup:BlockInPlace - Unified core block creation via CUTBASE + PASTEBLOCK.
+;; Wraps cut/paste in an atomic Undo transaction, keeps OSnaps disabled during paste,
+;; retains selection on the newly created block reference, and returns its ename (or nil).
+(defun CadSetup:BlockInPlace (ss basePt / oldCmd oldOsm lastBefore lastHandle newEnt newEd)
+  (if (and ss (= (type ss) 'PICKSET) (> (sslength ss) 0) basePt)
     (progn
-      (setq typeTag   (substr blkName 1 pB1)
-            handleStr (substr blkName (+ pB1 2) (- pDot (+ pB1 1)))
-            verStr    (substr blkName (+ pDot 2) (- pB2 (+ pDot 1)))
-            modStamp  (substr blkName (+ pMod 6) (- pInit (+ pMod 6 1)))
-            initStamp (substr blkName (+ pInit 7) (- (strlen blkName) (+ pInit 7))))
-      (if (and (> (strlen verStr) 1) (wcmatch (strcase verStr) "V*"))
-        (setq verNum (atoi (substr verStr 2)))
-        (setq verNum (atoi verStr))
+      (setq oldCmd     (getvar 'cmdecho)
+            oldOsm     (getvar 'osmode)
+            lastBefore (entlast)
+            lastHandle (if lastBefore (cdr (assoc 5 (entget lastBefore))) nil))
+      (setvar 'cmdecho 0)
+
+      (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+      (setvar 'osmode 0) ; Prevent PASTEBLOCK from snapping to nearby geometry
+      (command "_.CUTBASE" basePt ss ""
+               "_.PASTEBLOCK" basePt)
+      (setvar 'osmode oldOsm)
+      (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+
+      (setvar 'cmdecho oldCmd)
+      (setq newEnt (entlast)
+            newEd  (if newEnt (entget newEnt) nil))
+      (if (and newEnt
+               newEd
+               (not (eq newEnt lastBefore))
+               (= (cdr (assoc 0 newEd)) "INSERT")
+               (or (null lastHandle)
+                   (CadSetup:HandleGreaterP (cdr (assoc 5 newEd)) lastHandle)))
+        (progn
+          (sssetfirst nil (ssadd newEnt (ssadd)))
+          newEnt
+        )
+        nil
       )
-      (list (cons 'TYPE typeTag)
-            (cons 'HANDLE handleStr)
-            (cons 'VERSION verNum)
-            (cons 'MOD modStamp)
-            (cons 'INIT initStamp))
     )
     nil
   )
 )
 
-;; CadSetup:EnsureUniqueBlockName - Guarantees block name does not collide with existing definitions
-(defun CadSetup:EnsureUniqueBlockName (blkName / baseName count pUnd numPart)
-  (if (tblsearch "BLOCK" blkName)
-    (progn
-      (setq baseName blkName
-            count 1)
-      ;; If name already ends with _<number>, extract baseName and start counter from that number + 1
-      (setq pUnd (vl-string-position (ascii "_") blkName 0 T))
-      (if (and pUnd (> pUnd 0) (< pUnd (1- (strlen blkName))))
-        (progn
-          (setq numPart (substr blkName (+ pUnd 2)))
-          (if (vl-every '(lambda (c) (and (>= c 48) (<= c 57))) (vl-string->list numPart))
-            (setq baseName (substr blkName 1 pUnd)
-                  count    (1+ (atoi numPart)))
-          )
-        )
-      )
-      (while (tblsearch "BLOCK" (strcat baseName "_" (itoa count)))
-        (setq count (1+ count))
-      )
-      (strcat baseName "_" (itoa count))
-    )
-    blkName
-  )
-)
-
-;; GB : Auto-create block at World Origin (0,0,0) with standard GRP name
-(defun c:GB (/ *error* ss handle ts blkName oldCmd oldAtt)
-  (defun *error* (msg)
-    (if oldAtt (setvar 'attreq oldAtt))
-    (if oldCmd (setvar 'cmdecho oldCmd))
-    (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
-    (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
-      (princ (strcat "\n[GB] Error: " msg))
-    )
-    (princ)
-  )
-
-  (setq oldCmd (getvar 'cmdecho)
-        oldAtt (getvar 'attreq))
-  (setvar 'cmdecho 0)
-  (setvar 'attreq 0)
-
-  (setq ss (ssget "_I"))
-  (if (not ss)
-    (progn
-      (princ "\nSelect objects to convert into Block at Origin [GB]: ")
-      (setq ss (ssget))
-    )
-  )
-
-  (if ss
-    (progn
-      (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
-
-      (setq handle  (CadSetup:GetNextDbHandle)
-            ts      (CadSetup:FormatBlockTimestamp)
-            blkName (CadSetup:BuildBlockName "GRP" handle 1 ts ts)
-            blkName (CadSetup:EnsureUniqueBlockName blkName))
-
-      ;; Define block at World Origin (0,0,0) and re-insert in place
-      (command "._-block" blkName "_non" '(0.0 0.0 0.0) ss "")
-      (command "._-insert" blkName "_non" '(0.0 0.0 0.0) 1.0 1.0 0.0)
-
-      (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
-      (princ (strcat "\n[GB] Block created: \"" blkName "\" at World Origin (0,0,0)."))
-    )
-    (princ "\n[GB] No objects selected.")
-  )
-
-  (setvar 'attreq oldAtt)
-  (setvar 'cmdecho oldCmd)
-  (princ)
-)
-
-;; G : Fast alias for GB (Group Block at World Origin)
-(defun c:G () (c:GB))
-
-;; DB : Auto-create block at Bottom-Left (Current UCS) with standard DYN name
-(defun c:DB (/ *error* ss bbox basePt handle ts blkName oldCmd oldAtt)
-  (defun *error* (msg)
-    (if oldAtt (setvar 'attreq oldAtt))
-    (if oldCmd (setvar 'cmdecho oldCmd))
-    (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
-    (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
-      (princ (strcat "\n[DB] Error: " msg))
-    )
-    (princ)
-  )
-
-  (setq oldCmd (getvar 'cmdecho)
-        oldAtt (getvar 'attreq))
-  (setvar 'cmdecho 0)
-  (setvar 'attreq 0)
-
-  (setq ss (ssget "_I"))
-  (if (not ss)
-    (progn
-      (princ "\nSelect objects to convert into Block at Bottom-Left [DB]: ")
-      (setq ss (ssget))
-    )
-  )
-
-  (if ss
-    (progn
-      (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
-
-      ;; Collective bottom-left bounding coordinate in current UCS
-      (setq bbox (if (boundp 'CadSetup:GetBoundingBoxUcs) (CadSetup:GetBoundingBoxUcs ss) nil))
-      (if bbox
-        (setq basePt (car bbox))
-        (setq basePt (getvar 'insbase))
-      )
-
-      (setq handle  (CadSetup:GetNextDbHandle)
-            ts      (CadSetup:FormatBlockTimestamp)
-            blkName (CadSetup:BuildBlockName "DYN" handle 1 ts ts)
-            blkName (CadSetup:EnsureUniqueBlockName blkName))
-
-      ;; Define block at Bottom-Left base point and re-insert in place
-      (command "._-block" blkName "_non" basePt ss "")
-      (command "._-insert" blkName "_non" basePt 1.0 1.0 0.0)
-
-      (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
-      (princ (strcat "\n[DB] Block created: \"" blkName "\" at Bottom-Left base point."))
-    )
-    (princ "\n[DB] No objects selected.")
-  )
-
-  (setvar 'attreq oldAtt)
-  (setvar 'cmdecho oldCmd)
-  (princ)
-)
-
-;; CadSetup:GetSsBoundingBox - Collective bounding box of selection set in current UCS
-(defun CadSetup:GetSsBoundingBox (ss / bbox i ent obj minPt maxPt p1 p2 ll ur allMin allMax)
-  (if (and (boundp 'CadSetup:GetBoundingBoxUcs) (setq bbox (CadSetup:GetBoundingBoxUcs ss)))
-    bbox
-    (progn
-      (setq allMin nil allMax nil)
-      (repeat (setq i (sslength ss))
-        (setq ent (ssname ss (setq i (1- i)))
-              obj (vlax-ename->vla-object ent))
-        (if (not (vl-catch-all-error-p (vl-catch-all-apply 'vla-getboundingbox (list obj 'minPt 'maxPt))))
-          (progn
-            (setq p1 (vlax-safearray->list minPt)
-                  p2 (vlax-safearray->list maxPt))
-            ;; Transform from WCS to Current UCS
-            (setq p1 (trans p1 0 1)
-                  p2 (trans p2 0 1))
-            (setq ll (list (min (car p1) (car p2)) (min (cadr p1) (cadr p2)) (min (caddr p1) (caddr p2)))
-                  ur (list (max (car p1) (car p2)) (max (cadr p1) (cadr p2)) (max (caddr p1) (caddr p2))))
-            (setq allMin (if allMin
-                           (list (min (car allMin) (car ll))
-                                 (min (cadr allMin) (cadr ll))
-                                 (min (caddr allMin) (caddr ll)))
-                           ll)
-                  allMax (if allMax
-                           (list (max (car allMax) (car ur))
-                                 (max (cadr allMax) (cadr ur))
-                                 (max (caddr allMax) (caddr ur)))
-                           ur))
-          )
-        )
-      )
-      (if (and allMin allMax)
-        (list allMin allMax)
-        nil
-      )
-    )
-  )
-)
-
-;; BIP : Block In-Place - Converts selected objects into an anonymous block in-place
-;; via CUTBASE / PASTEBLOCK with selectable bounding-box or custom base point.
-(defun c:BIP ( / *error* ss bbox minX minY maxX maxY kw basePt oldCmd oldOsm )
+;; BIP : Block In-Place - Creates block in-place via CUTBASE / PASTEBLOCK with
+;; selectable bounding-box corner/center or custom base point (Default = BottomLeft).
+(defun c:BIP ( / *error* ss bbox minX minY maxX maxY kw basePt oldCmd oldOsm newEnt )
   (defun *error* (msg)
     (if oldOsm (setvar 'osmode oldOsm))
     (if oldCmd (setvar 'cmdecho oldCmd))
@@ -294,12 +86,9 @@
         oldOsm (getvar 'osmode))
   (setvar 'cmdecho 0)
 
-  ;; 1. Prompt for selection (automatically uses PickFirst selection if already highlighted)
-  (princ "\nSelect objects to convert to block in-place [BIP]: ")
-  (if (setq ss (ssget ":L")) ; ":L" rejects objects on locked layers
+  (if (setq ss (CadSetup:SelectUnlocked "\nSelect objects to convert to block in-place [BIP]: "))
     (progn
-      ;; Calculate collective bounding box of selected objects in current UCS
-      (setq bbox (CadSetup:GetSsBoundingBox ss))
+      (setq bbox (CadSetup:GetBoundingBoxUcs ss))
       (if bbox
         (progn
           (setq minX (car (car bbox))
@@ -307,7 +96,6 @@
                 maxX (car (cadr bbox))
                 maxY (cadr (cadr bbox)))
 
-          ;; 2. Prompt for Basepoint location (Default = BottomLeft)
           (initget "BottomLeft BottomRight TopLeft TopRight Center Custom")
           (setq kw (getkword "\nSpecify base point [BottomLeft/BottomRight/TopLeft/TopRight/Center/Custom] <BottomLeft>: "))
           (if (not kw) (setq kw "BottomLeft"))
@@ -326,15 +114,10 @@
         (setq basePt (getpoint "\n[BIP] Could not compute bounding box. Pick custom base point: "))
       )
 
-      ;; 3. Execute Clipboard Cut & Paste as Block
       (if basePt
-        (progn
-          (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
-          (setvar 'osmode 0) ; Disable OSnaps temporarily so PASTEBLOCK doesn't jump to nearby geometry
-          (command "_.CUTBASE" basePt ss ""
-                   "_.PASTEBLOCK" basePt)
-          (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
-          (princ "\n[BIP] Block created in-place successfully.")
+        (if (setq newEnt (CadSetup:BlockInPlace ss basePt))
+          (princ (strcat "\n[BIP] Block \"" (cdr (assoc 2 (entget newEnt))) "\" created in-place."))
+          (princ "\n[BIP] Error: Failed to create block in-place.")
         )
         (princ "\n[BIP] Command cancelled: No base point specified.")
       )
@@ -342,15 +125,82 @@
     (princ "\n[BIP] No valid objects selected.")
   )
 
-  ;; Restore system variables
   (setvar 'osmode oldOsm)
   (setvar 'cmdecho oldCmd)
   (princ)
 )
 
-;; DSL : Dynamic Stretch Linear - Auto-create dynamic block with Width & Height linear stretch (+ optional Top-Right Rotation grip)
+;; DB : Zero-prompt Block In-Place at Bottom-Left (Current UCS)
+(defun c:DB ( / *error* ss bbox basePt oldCmd oldOsm newEnt )
+  (defun *error* (msg)
+    (if oldOsm (setvar 'osmode oldOsm))
+    (if oldCmd (setvar 'cmdecho oldCmd))
+    (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*,*quit*")))
+      (princ (strcat "\n[DB] Error: " msg))
+    )
+    (princ)
+  )
+
+  (setq oldCmd (getvar 'cmdecho)
+        oldOsm (getvar 'osmode))
+  (setvar 'cmdecho 0)
+
+  (if (setq ss (CadSetup:SelectUnlocked "\nSelect objects to convert into Block at Bottom-Left [DB]: "))
+    (progn
+      (setq bbox   (CadSetup:GetBoundingBoxUcs ss)
+            basePt (if bbox
+                     (list (car (car bbox)) (cadr (car bbox)) 0.0)
+                     (getvar 'insbase)))
+      (if (setq newEnt (CadSetup:BlockInPlace ss basePt))
+        (princ (strcat "\n[DB] Block \"" (cdr (assoc 2 (entget newEnt))) "\" created at Bottom-Left."))
+        (princ "\n[DB] Error: Failed to create block in-place.")
+      )
+    )
+    (princ "\n[DB] No valid objects selected.")
+  )
+
+  (setvar 'osmode oldOsm)
+  (setvar 'cmdecho oldCmd)
+  (princ)
+)
+
+;; GB : Zero-prompt Block In-Place anchored at World Origin (0,0,0)
+(defun c:GB ( / *error* ss basePt oldCmd oldOsm newEnt )
+  (defun *error* (msg)
+    (if oldOsm (setvar 'osmode oldOsm))
+    (if oldCmd (setvar 'cmdecho oldCmd))
+    (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*,*quit*")))
+      (princ (strcat "\n[GB] Error: " msg))
+    )
+    (princ)
+  )
+
+  (setq oldCmd (getvar 'cmdecho)
+        oldOsm (getvar 'osmode))
+  (setvar 'cmdecho 0)
+
+  (if (setq ss (CadSetup:SelectUnlocked "\nSelect objects to convert into Block at World Origin [GB]: "))
+    (progn
+      (setq basePt (trans '(0.0 0.0 0.0) 0 1))
+      (if (setq newEnt (CadSetup:BlockInPlace ss basePt))
+        (princ (strcat "\n[GB] Block \"" (cdr (assoc 2 (entget newEnt))) "\" created at World Origin (0,0,0)."))
+        (princ "\n[GB] Error: Failed to create block in-place.")
+      )
+    )
+    (princ "\n[GB] No valid objects selected.")
+  )
+
+  (setvar 'osmode oldOsm)
+  (setvar 'cmdecho oldCmd)
+  (princ)
+)
+
+;; DSL : Dynamic Stretch Linear - Creates base block via BlockInPlace (Bottom-Left)
+;; and attaches Width & Height linear stretch (+ optional Top-Right Rotation grip).
 (defun c:DSL (/ *error* ss bbox minPt maxPt basePt w h tol dimOffset
-                handle ts blkName oldCmd oldAtt oldOsm oldBlkLock oldCmdDia oldActionBar
+                blkName oldCmd oldAtt oldOsm oldBlkLock oldCmdDia oldActionBar
                 addRot rotChoice
                 ptCenter ptTopRight ptLabelRot ptActRot ptRotSel1 ptRotSel2 entBeforeRot pRot
                 ptLabelX ptFrameX1 ptFrameX2 ptActX entBefore pX
@@ -383,188 +233,158 @@
   (setvar 'cmdecho 0)
   (setvar 'attreq 0)
 
-  (setq ss (ssget "_I"))
-  (if (not ss)
+  (if (setq ss (CadSetup:SelectUnlocked "\nSelect objects to convert into Dynamic Stretch Block [DSL]: "))
     (progn
-      (princ "\nSelect objects to convert into Dynamic Stretch Block [DSL]: ")
-      (setq ss (ssget))
-    )
-  )
-
-  (if ss
-    (progn
-      ;; Calculate collective bounding box in current UCS
-      (setq bbox (CadSetup:GetSsBoundingBox ss))
+      (setq bbox (CadSetup:GetBoundingBoxUcs ss))
       (if (not bbox)
+        (princ "\n[DSL] Error: Could not determine bounding box for selection.")
         (progn
-          (princ "\n[DSL] Error: Could not determine bounding box for selection.")
-          (setvar 'cmdecho oldCmd)
-          (setvar 'attreq oldAtt)
-          (exit)
-        )
-      )
+          (setq minPt  (car bbox)
+                maxPt  (cadr bbox)
+                basePt (list (car minPt) (cadr minPt) 0.0)
+                w      (- (car maxPt) (car minPt))
+                h      (- (cadr maxPt) (cadr minPt)))
 
-      (setq minPt  (car bbox)
-            maxPt  (cadr bbox)
-            basePt (list (car minPt) (cadr minPt) 0.0)
-            w      (- (car maxPt) (car minPt))
-            h      (- (cadr maxPt) (cadr minPt)))
-
-      (if (or (<= w 0.001) (<= h 0.001))
-        (progn
-          (princ "\n[DSL] Error: Objects must have 2D extent (Width and Height > 0.001).")
-          (setvar 'cmdecho oldCmd)
-          (setvar 'attreq oldAtt)
-          (exit)
-        )
-      )
-
-      ;; Optional Top-Right Rotation grip prompt (default No to keep pure 2-axis stretch fast)
-      (initget "Yes No")
-      (setq rotChoice (getkword "\nInclude Top-Right Rotation grip? [Yes/No] <No>: "))
-      (setq addRot (and rotChoice (= (strcase rotChoice) "YES")))
-
-      (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
-
-      ;; Generate unique standard DYN block name
-      (setq handle  (CadSetup:GetNextDbHandle)
-            ts      (CadSetup:FormatBlockTimestamp)
-            blkName (CadSetup:BuildBlockName "DYN" handle 1 ts ts)
-            blkName (CadSetup:EnsureUniqueBlockName blkName))
-
-      ;; Define standard block at Bottom-Left base point (entities converted to block definition)
-      (setvar 'osmode 0)
-      (command "._-block" blkName "_non" basePt ss "")
-
-      ;; Prepare dynamic block parameters & action geometry (inside Block Editor, basePt is at 0,0,0)
-      (setq tol       0.001
-            dimOffset (max 1.0 (* 0.08 (max w h))))
-
-      ;; Geometry for Top-Right Rotation around Block Center (W/2, H/2, 0) with grip at (W, H, 0):
-      (if addRot
-        (setq ptCenter   (list (/ w 2.0) (/ h 2.0) 0.0)
-              ptTopRight (list w h 0.0)
-              ptLabelRot (list (+ w dimOffset) (+ h dimOffset) 0.0)
-              ptActRot   (list (+ w (* 1.5 dimOffset)) (+ h (* 1.5 dimOffset)) 0.0)
-              ptRotSel1  (list (* -2.0 dimOffset) (* -2.0 dimOffset) 0.0)
-              ptRotSel2  (list (+ w (* 2.0 dimOffset)) (+ h (* 2.0 dimOffset)) 0.0))
-      )
-
-      ;; Geometry for Horizontal (Width) Stretch along bottom edge:
-      ;; Grip at (W, 0, 0), stretching right half: [W/2 - tol, W + tol] across full height [-tol, H + tol]
-      (setq ptLabelX   (list (/ w 2.0) (- 0.0 dimOffset) 0.0)
-            ptFrameX1  (list (- (/ w 2.0) tol) (- 0.0 tol) 0.0)
-            ptFrameX2  (list (+ w tol) (+ h tol) 0.0)
-            ptActX     (list (* 0.75 w) (* -1.5 dimOffset) 0.0))
-
-      ;; Geometry for Vertical (Height) Stretch along left edge:
-      ;; Grip at (0, H, 0), stretching top half: [H/2 - tol, H + tol] across full width [-tol, W + tol]
-      (setq ptLabelY   (list (- 0.0 dimOffset) (/ h 2.0) 0.0)
-            ptFrameY1  (list (- 0.0 tol) (- (/ h 2.0) tol) 0.0)
-            ptFrameY2  (list (+ w tol) (+ h tol) 0.0)
-            ptActY     (list (* -1.5 dimOffset) (* 0.75 h) 0.0))
-
-      ;; Lock BACTIONBARMODE=0 (classic icons with action-location prompt), unlock BEDIT, suppress dialogs
-      (if (getvar 'bactionbarmode) (setvar 'bactionbarmode 0))
-      (setvar 'blockeditlock 0)
-      (setvar 'cmddia 0)
-
-      ;; Open Block Editor for dynamic authoring
-      (command "._BEDIT" blkName)
-
-      (if (= (getvar "BLOCKEDITOR") 1)
-        (progn
-          ;; Frame the entire block plus generous margin so crossing selection (_C) never clips off-screen
-          (command "._ZOOM" "_Window"
-                   (list (* -3.5 dimOffset) (* -3.5 dimOffset) 0.0)
-                   (list (+ w (* 3.5 dimOffset)) (+ h (* 3.5 dimOffset)) 0.0))
-
-          ;; 1. Optional Rotation Parameter ("Angle") centered at (W/2, H/2, 0) with 1 grip at Top-Right (W, H, 0)
-          ;;    Created prior to Stretch actions so Width/Height crossing windows include it and keep its grip pinned to (W, H)
-          (setq pRot nil)
-          (if addRot
+          (if (or (<= w 0.001) (<= h 0.001))
+            (princ "\n[DSL] Error: Objects must have 2D extent (Width and Height > 0.001).")
             (progn
-              (setq entBeforeRot (entlast))
-              (if (not (vl-cmdf "._BPARAMETER" "_Rotation" "_Name" "Angle" ptCenter ptTopRight ptTopRight ptLabelRot 1))
-                (command "._BPARAMETER" "_Rotation" ptCenter ptTopRight ptTopRight ptLabelRot 1)
+              ;; Optional Top-Right Rotation grip prompt (default No to keep pure 2-axis stretch fast)
+              (initget "Yes No")
+              (setq rotChoice (getkword "\nInclude Top-Right Rotation grip? [Yes/No] <No>: "))
+              (setq addRot (and rotChoice (= (strcase rotChoice) "YES")))
+
+              (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+
+              ;; Create base block in-place at Bottom-Left via unified CUTBASE/PASTEBLOCK engine
+              (setq newEnt (CadSetup:BlockInPlace ss basePt))
+              (if (not newEnt)
+                (progn
+                  (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+                  (princ "\n[DSL] Error: Failed to create base block in-place.")
+                )
+                (progn
+                  (setq blkName (cdr (assoc 2 (entget newEnt))))
+
+                  ;; Prepare dynamic block parameters & action geometry (inside Block Editor, basePt is at 0,0,0)
+                  (setq tol       0.001
+                        dimOffset (max 1.0 (* 0.08 (max w h))))
+
+                  (if addRot
+                    (setq ptCenter   (list (/ w 2.0) (/ h 2.0) 0.0)
+                          ptTopRight (list w h 0.0)
+                          ptLabelRot (list (+ w dimOffset) (+ h dimOffset) 0.0)
+                          ptActRot   (list (+ w (* 1.5 dimOffset)) (+ h (* 1.5 dimOffset)) 0.0)
+                          ptRotSel1  (list (* -2.0 dimOffset) (* -2.0 dimOffset) 0.0)
+                          ptRotSel2  (list (+ w (* 2.0 dimOffset)) (+ h (* 2.0 dimOffset)) 0.0))
+                  )
+
+                  ;; Horizontal (Width) Stretch along bottom edge
+                  (setq ptLabelX  (list (/ w 2.0) (- 0.0 dimOffset) 0.0)
+                        ptFrameX1 (list (- (/ w 2.0) tol) (- 0.0 tol) 0.0)
+                        ptFrameX2 (list (+ w tol) (+ h tol) 0.0)
+                        ptActX    (list (* 0.75 w) (* -1.5 dimOffset) 0.0))
+
+                  ;; Vertical (Height) Stretch along left edge
+                  (setq ptLabelY  (list (- 0.0 dimOffset) (/ h 2.0) 0.0)
+                        ptFrameY1 (list (- 0.0 tol) (- (/ h 2.0) tol) 0.0)
+                        ptFrameY2 (list (+ w tol) (+ h tol) 0.0)
+                        ptActY    (list (* -1.5 dimOffset) (* 0.75 h) 0.0))
+
+                  ;; Lock BACTIONBARMODE=0, unlock BEDIT, suppress dialogs
+                  (if (getvar 'bactionbarmode) (setvar 'bactionbarmode 0))
+                  (setvar 'blockeditlock 0)
+                  (setvar 'cmddia 0)
+                  (setvar 'osmode 0)
+
+                  (command "._BEDIT" blkName)
+
+                  (if (= (getvar "BLOCKEDITOR") 1)
+                    (progn
+                      (command "._ZOOM" "_Window"
+                               (list (* -3.5 dimOffset) (* -3.5 dimOffset) 0.0)
+                               (list (+ w (* 3.5 dimOffset)) (+ h (* 3.5 dimOffset)) 0.0))
+
+                      ;; 1. Optional Rotation Parameter ("Angle") centered at (W/2, H/2, 0)
+                      (setq pRot nil)
+                      (if addRot
+                        (progn
+                          (setq entBeforeRot (entlast))
+                          (if (not (vl-cmdf "._BPARAMETER" "_Rotation" "_Name" "Angle" ptCenter ptTopRight ptTopRight ptLabelRot 1))
+                            (command "._BPARAMETER" "_Rotation" ptCenter ptTopRight ptTopRight ptLabelRot 1)
+                          )
+                          (setq pRot (entlast))
+                        )
+                      )
+
+                      ;; 2. Horizontal Linear Parameter ("Width")
+                      (setq entBefore (entlast))
+                      (if (not (vl-cmdf "._BPARAMETER" "_Linear" "_Name" "Width" '(0.0 0.0 0.0) (list w 0.0 0.0) ptLabelX 1))
+                        (command "._BPARAMETER" "_Linear" '(0.0 0.0 0.0) (list w 0.0 0.0) ptLabelX 1)
+                      )
+                      (setq pX (entlast))
+
+                      (if (and pX (not (eq pX entBefore)))
+                        (command "._BACTIONTOOL" "_Stretch"
+                                 (list pX (list (/ w 2.0) 0.0 0.0))
+                                 (list w 0.0 0.0)
+                                 ptFrameX1
+                                 ptFrameX2
+                                 "_C" ptFrameX1 ptFrameX2 ""
+                                 ptActX)
+                      )
+
+                      ;; 3. Vertical Linear Parameter ("Height")
+                      (setq entBefore (entlast))
+                      (if (not (vl-cmdf "._BPARAMETER" "_Linear" "_Name" "Height" '(0.0 0.0 0.0) (list 0.0 h 0.0) ptLabelY 1))
+                        (command "._BPARAMETER" "_Linear" '(0.0 0.0 0.0) (list 0.0 h 0.0) ptLabelY 1)
+                      )
+                      (setq pY (entlast))
+
+                      (if (and pY (not (eq pY entBefore)))
+                        (command "._BACTIONTOOL" "_Stretch"
+                                 (list pY (list 0.0 (/ h 2.0) 0.0))
+                                 (list 0.0 h 0.0)
+                                 ptFrameY1
+                                 ptFrameY2
+                                 "_C" ptFrameY1 ptFrameY2 ""
+                                 ptActY)
+                      )
+
+                      ;; 4. Rotate Action on "Angle" parameter (if requested)
+                      (if (and addRot pRot (not (eq pRot entBeforeRot)))
+                        (command "._BACTIONTOOL" "_Rotate"
+                                 (list pRot ptTopRight)
+                                 "_C" ptRotSel1 ptRotSel2 ""
+                                 ptActRot)
+                      )
+
+                      (command "._BSAVE")
+                      (command "._BCLOSE")
+                      (if (= (getvar "BLOCKEDITOR") 1)
+                        (command "._BCLOSE" "_Yes")
+                      )
+                    )
+                  )
+
+                  ;; Refresh and keep the existing in-place block reference selected
+                  (if (entget newEnt)
+                    (progn
+                      (vl-catch-all-apply 'vla-update (list (vlax-ename->vla-object newEnt)))
+                      (sssetfirst nil (ssadd newEnt (ssadd)))
+                    )
+                  )
+
+                  (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+                  (princ (strcat "\n[DSL] Dynamic Stretch Block created: \"" blkName "\" [W: " (rtos w 2 2) " x H: " (rtos h 2 2) "]"
+                                 (if addRot " (+ Top-Right Rotation)" "") "."))
+                )
               )
-              (setq pRot (entlast))
             )
           )
-
-          ;; 2. Horizontal Linear Parameter ("Width") on bottom edge with 1 grip on right (W, 0, 0)
-          (setq entBefore (entlast))
-          (if (not (vl-cmdf "._BPARAMETER" "_Linear" "_Name" "Width" '(0.0 0.0 0.0) (list w 0.0 0.0) ptLabelX 1))
-            (command "._BPARAMETER" "_Linear" '(0.0 0.0 0.0) (list w 0.0 0.0) ptLabelX 1)
-          )
-          (setq pX (entlast))
-
-          ;; Horizontal Stretch Action (Right half stretch) via deterministic single command pipeline
-          (if (and pX (not (eq pX entBefore)))
-            (command "._BACTIONTOOL" "_Stretch"
-                     (list pX (list (/ w 2.0) 0.0 0.0))  ; parameter selection
-                     (list w 0.0 0.0)                    ; parameter point (grip)
-                     ptFrameX1                           ; stretch frame corner 1
-                     ptFrameX2                           ; stretch frame corner 2
-                     "_C" ptFrameX1 ptFrameX2 ""         ; objects + Angle parameter crossing window
-                     ptActX)                             ; action icon location
-          )
-
-          ;; 3. Vertical Linear Parameter ("Height") on left edge with 1 grip on top (0, H, 0)
-          (setq entBefore (entlast))
-          (if (not (vl-cmdf "._BPARAMETER" "_Linear" "_Name" "Height" '(0.0 0.0 0.0) (list 0.0 h 0.0) ptLabelY 1))
-            (command "._BPARAMETER" "_Linear" '(0.0 0.0 0.0) (list 0.0 h 0.0) ptLabelY 1)
-          )
-          (setq pY (entlast))
-
-          ;; Vertical Stretch Action (Top half stretch) via deterministic single command pipeline
-          (if (and pY (not (eq pY entBefore)))
-            (command "._BACTIONTOOL" "_Stretch"
-                     (list pY (list 0.0 (/ h 2.0) 0.0))  ; parameter selection
-                     (list 0.0 h 0.0)                    ; parameter point (grip)
-                     ptFrameY1                           ; stretch frame corner 1
-                     ptFrameY2                           ; stretch frame corner 2
-                     "_C" ptFrameY1 ptFrameY2 ""         ; objects + Angle parameter crossing window
-                     ptActY)                             ; action icon location
-          )
-
-          ;; 4. Rotate Action on "Angle" parameter (if requested)
-          (if (and addRot pRot (not (eq pRot entBeforeRot)))
-            (command "._BACTIONTOOL" "_Rotate"
-                     (list pRot ptTopRight)              ; parameter selection
-                     "_C" ptRotSel1 ptRotSel2 ""         ; objects + Width/Height parameters crossing window
-                     ptActRot)                           ; action icon location
-          )
-
-          ;; Save and close Block Editor
-          (command "._BSAVE")
-          (command "._BCLOSE")
-          (if (= (getvar "BLOCKEDITOR") 1)
-            (command "._BCLOSE" "_Yes")
-          )
         )
       )
-
-      ;; Restore blockeditlock, cmddia, osmode, and bactionbarmode
-      (if (getvar 'bactionbarmode) (setvar 'bactionbarmode oldActionBar))
-      (setvar 'blockeditlock oldBlkLock)
-      (setvar 'cmddia oldCmdDia)
-      (setvar 'osmode oldOsm)
-
-      ;; Re-insert the newly created dynamic block in-place at base point
-      (command "._-insert" blkName "_non" basePt 1.0 1.0 0.0)
-
-      ;; Select/highlight the newly inserted block reference
-      (setq newEnt (entlast))
-      (if newEnt
-        (sssetfirst nil (ssadd newEnt (ssadd)))
-      )
-
-      (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
-      (princ (strcat "\n[DSL] Dynamic Stretch Block created: \"" blkName "\" [W: " (rtos w 2 2) " x H: " (rtos h 2 2) "]"
-                     (if addRot " (+ Top-Right Rotation)" "") "."))
     )
-    (princ "\n[DSL] No objects selected.")
+    (princ "\n[DSL] No valid objects selected.")
   )
 
   (if (getvar 'bactionbarmode) (setvar 'bactionbarmode oldActionBar))
@@ -574,6 +394,32 @@
   (setvar 'blockeditlock oldBlkLock)
   (setvar 'cmddia oldCmdDia)
   (princ)
+)
+
+;;; --------------------------------------------------------------------------
+;;; 1a. UNIQUE BLOCK ENGINE (UB)
+;;; --------------------------------------------------------------------------
+
+;; CadSetup:NextUniqueBlockName - Generates sequential unique block name (<name>_1, _2...)
+(defun CadSetup:NextUniqueBlockName (blkName / baseName count pUnd numPart candidate)
+  (setq baseName blkName
+        count    1
+        pUnd     (vl-string-position (ascii "_") blkName 0 T))
+  (if (and pUnd (> pUnd 0) (< pUnd (1- (strlen blkName))))
+    (progn
+      (setq numPart (substr blkName (+ pUnd 2)))
+      (if (vl-every '(lambda (c) (and (>= c 48) (<= c 57))) (vl-string->list numPart))
+        (setq baseName (substr blkName 1 pUnd)
+              count    (1+ (atoi numPart)))
+      )
+    )
+  )
+  (setq candidate (strcat baseName "_" (itoa count)))
+  (while (tblsearch "BLOCK" candidate)
+    (setq count     (1+ count)
+          candidate (strcat baseName "_" (itoa count)))
+  )
+  candidate
 )
 
 ;; CadSetup:CloneBlockDefinition - Duplicates an existing block definition to a new unique name.
@@ -800,8 +646,7 @@
 ;;          or (list updatedEnt originalName uniqueName) for single entity name input.
 (defun CadSetup:MakeBlockUnique (input / isSingleInput rawList i entList seen ent d obj
                                         blkName layRec isDynamic match blkGroups results
-                                        grp grpEnts parsed curVer newVer curInit newMod
-                                        newName typeChoice handle cloneOk updatedList updatedEnt)
+                                        grp grpEnts newName cloneOk updatedList updatedEnt)
   (cond
     ((= (type input) 'ENAME)
      (setq isSingleInput T
@@ -899,51 +744,7 @@
         (setq blkName   (car grp)
               isDynamic (cadr grp)
               grpEnts   (caddr grp)
-              parsed    (CadSetup:ParseBlockName blkName)
-              newName   nil)
-
-        (if parsed
-          ;; 1. Standard CadSetup block: Bump version and refresh MOD timestamp
-          (progn
-            (setq curVer  (cdr (assoc 'VERSION parsed))
-                  newVer  (1+ curVer)
-                  curInit (cdr (assoc 'INIT parsed))
-                  newMod  (CadSetup:FormatBlockTimestamp)
-                  newName (CadSetup:BuildBlockName
-                            (cdr (assoc 'TYPE parsed))
-                            (cdr (assoc 'HANDLE parsed))
-                            newVer
-                            newMod
-                            curInit))
-
-            (while (tblsearch "BLOCK" newName)
-              (setq newVer  (1+ newVer)
-                    newName (CadSetup:BuildBlockName
-                              (cdr (assoc 'TYPE parsed))
-                              (cdr (assoc 'HANDLE parsed))
-                              newVer
-                              newMod
-                              curInit)))
-          )
-          ;; 2. Non-Standard block: Keep name with unique suffix, or convert to GRP/DYN
-          (progn
-            (initget "Keep GRP DYN Cancel")
-            (setq typeChoice (getkword (strcat "\nBlock \"" blkName "\" (" (itoa (length grpEnts)) " reference" (if (> (length grpEnts) 1) "s" "") ") is non-standard. Make unique as [Keep name/GRP/DYN/Cancel] <Keep>: ")))
-            (if (or (null typeChoice) (= typeChoice "")) (setq typeChoice "Keep"))
-
-            (cond
-              ((= typeChoice "Keep")
-               (setq newName (CadSetup:EnsureUniqueBlockName (strcat blkName "_1"))))
-              ((or (= typeChoice "GRP") (= typeChoice "DYN"))
-               (setq handle  (CadSetup:GetNextDbHandle)
-                     newMod  (CadSetup:FormatBlockTimestamp)
-                     newName (CadSetup:BuildBlockName typeChoice handle 1 newMod newMod)
-                     newName (CadSetup:EnsureUniqueBlockName newName)))
-              (T
-               (setq newName nil))
-            )
-          )
-        )
+              newName   (CadSetup:NextUniqueBlockName blkName))
 
         (if newName
           (progn
@@ -1060,26 +861,11 @@
 ;;   GIS : Validate a single non-dynamic block -> Explode (X) in place -> Isolate (IS)
 ;;         the exploded objects. Edit freely (draw / copy / paste / delete).
 ;;   GUN : Re-group surviving exploded objects + ANY objects created during the session
-;;         into a new block at World Origin (same as GB/G) -> Unisolate (UN).
-;; Naming on GUN:
-;;   - Standard CadSetup block -> same TYPE + HANDLE, version bumped, new MOD, same INIT (like UB).
-;;   - Non-standard block      -> brand-new GRP[$HANDLE.v01] name.
+;;         via BlockInPlace at Bottom-Left (preserving original layer) -> Unisolate (UN).
 ;; Session data lives in memory per drawing (*CadSetup-GIS-Session*); it is lost on close.
 
 ;; Do not reset an active session when the suite is hot-reloaded (RCS)
 (if (not (boundp '*CadSetup-GIS-Session*)) (setq *CadSetup-GIS-Session* nil))
-
-;; CadSetup:PadHandle - Upper-cases and left-pads a hex handle to 16 chars for string comparison
-(defun CadSetup:PadHandle (h)
-  (setq h (strcase h))
-  (while (< (strlen h) 16) (setq h (strcat "0" h)))
-  h
-)
-
-;; CadSetup:HandleGreaterP - T if hex handle h1 was created after hex handle h2
-(defun CadSetup:HandleGreaterP (h1 h2)
-  (> (CadSetup:PadHandle h1) (CadSetup:PadHandle h2))
-)
 
 ;; CadSetup:GetCurrentSpaceName - Returns the DXF 410 value of the active space ("Model" or layout name)
 (defun CadSetup:GetCurrentSpaceName ()
@@ -1253,10 +1039,9 @@
   (princ)
 )
 
-;; GUN : Group Unisolate - Regroup the GIS session objects into a block at World Origin and unisolate
-(defun c:GUN (/ *error* oldCmd oldAtt sess space marker seed ss all i e d parsed newVer newMod newName newEnt layName)
+;; GUN : Group Unisolate - Regroup the GIS session objects via BlockInPlace at Bottom-Left and unisolate
+(defun c:GUN (/ *error* oldCmd sess space marker seed ss all i e d bbox basePt newEnt newName layName)
   (defun *error* (msg)
-    (if oldAtt (setvar 'attreq oldAtt))
     (if oldCmd (setvar 'cmdecho oldCmd))
     (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
     (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
@@ -1266,10 +1051,8 @@
   )
 
   (setq oldCmd (getvar 'cmdecho)
-        oldAtt (getvar 'attreq)
         sess   *CadSetup-GIS-Session*)
   (setvar 'cmdecho 0)
-  (setvar 'attreq 0)
 
   (cond
     ;; No session: behave like plain UN
@@ -1329,38 +1112,24 @@
        (progn
          (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
 
-         ;; 3. Resolve new block name (version bump for standard names, new GRP otherwise)
-         (setq newMod (CadSetup:FormatBlockTimestamp)
-               parsed (CadSetup:ParseBlockName (cdr (assoc 'NAME sess))))
-         (if parsed
-           (progn
-             (setq newVer  (1+ (cdr (assoc 'VERSION parsed)))
-                   newName (CadSetup:BuildBlockName (cdr (assoc 'TYPE parsed)) (cdr (assoc 'HANDLE parsed))
-                                                    newVer newMod (cdr (assoc 'INIT parsed))))
-             (while (tblsearch "BLOCK" newName)
-               (setq newVer  (1+ newVer)
-                     newName (CadSetup:BuildBlockName (cdr (assoc 'TYPE parsed)) (cdr (assoc 'HANDLE parsed))
-                                                      newVer newMod (cdr (assoc 'INIT parsed)))))
-           )
-           (setq newName (CadSetup:EnsureUniqueBlockName
-                           (CadSetup:BuildBlockName "GRP" (CadSetup:GetNextDbHandle) 1 newMod newMod)))
-         )
+         ;; 3. Regroup via BlockInPlace at Bottom-Left (current UCS)
+         (setq bbox   (CadSetup:GetBoundingBoxUcs ss)
+               basePt (if bbox
+                        (list (car (car bbox)) (cadr (car bbox)) 0.0)
+                        (trans '(0.0 0.0 0.0) 0 1))
+               newEnt (CadSetup:BlockInPlace ss basePt))
 
-         ;; 4. Define block at World Origin and re-insert in place (identical to GB)
-         (command "._-block" newName "_non" '(0.0 0.0 0.0) ss "")
-
-         (if (not (tblsearch "BLOCK" newName))
+         (if (not newEnt)
            (progn
-             (princ (strcat "\n[GUN] Error: Failed to create block \"" newName "\". Session kept; fix and retry GUN."))
+             (princ "\n[GUN] Error: Failed to regroup objects in-place. Session kept; fix and retry GUN.")
              (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
            )
            (progn
-             (command "._-insert" newName "_non" '(0.0 0.0 0.0) 1.0 1.0 0.0)
-             (setq newEnt (entlast))
+             (setq newName (cdr (assoc 2 (entget newEnt))))
 
              ;; Restore the original block reference layer
              (setq layName (cdr (assoc 'LAYER sess)))
-             (if (and newEnt layName (tblsearch "LAYER" layName))
+             (if (and layName (tblsearch "LAYER" layName))
                (vl-catch-all-apply 'vla-put-Layer (list (vlax-ename->vla-object newEnt) layName))
              )
 
@@ -1371,7 +1140,7 @@
              (princ (strcat "\n[GUN] Regrouped " (itoa (sslength ss)) " object(s):"))
              (princ (strcat "\n     Original: \"" (cdr (assoc 'NAME sess)) "\""))
              (princ (strcat "\n     New     : \"" newName "\""))
-             (if newEnt (sssetfirst nil (ssadd newEnt)))
+             (sssetfirst nil (ssadd newEnt (ssadd)))
            )
          )
        )
@@ -1379,7 +1148,6 @@
     )
   )
 
-  (setvar 'attreq oldAtt)
   (setvar 'cmdecho oldCmd)
   (princ)
 )
@@ -2253,12 +2021,10 @@
   (princ)
 )
 
-;; Command Shortcuts
+;; Command Shortcuts (short aliases RH, RV consolidated in 99_Aliases.lsp)
 (defun c:RB  () (_ExecTransform 'ROTATE))
 (defun c:RBH () (_ExecTransform 'FLIP_H))
-(defun c:RH  () (_ExecTransform 'FLIP_H))
 (defun c:RBV () (_ExecTransform 'FLIP_V))
-(defun c:RV  () (_ExecTransform 'FLIP_V))
 
 
 ;;; --------------------------------------------------------------------------
@@ -2457,26 +2223,20 @@
 )
 
 (defun c:EXPLODEBLOCKS () (c:EXPLODE-BLOCKS))
-(defun c:XX            () (c:EXPLODE-BLOCKS))
 
 
 ;;; --------------------------------------------------------------------------
-;;; 3. STANDARD JOINERY BLOCK PROCEDURAL ENGINE & DCL PALETTE
+;;; 3. STANDARD JOINERY BLOCK PROCEDURAL ENGINE & PALETTE BRIDGE
 ;;; --------------------------------------------------------------------------
 
 ;; CadSetup:EnsureStandardBlock - Generates standard block on layer "0" with BYBLOCK properties
-(defun CadSetup:EnsureStandardBlock (blkName / acadApp doc blocks blkObj bData geom entStr p1 p2 pList closed ptArr polyObj lObj cObj)
+(defun CadSetup:EnsureStandardBlock (blkName / acadApp doc blocks blkObj bData geom entStr p1 p2 pList closed ptArr polyObj lObj cObj dbPath)
   ;; Ensure Database/Db_Blocks.lsp is loaded in memory
   (if (or (not (boundp 'CadSetup:GetBlockData)) (null *CadSetup-Standard-Blocks-Data*))
-    (cond
-      ((and (boundp 'CadSetup:GetDir) CadSetup:GetDir (findfile (strcat (CadSetup:GetDir) "\\Database\\Db_Blocks.lsp")))
-       (load (strcat (CadSetup:GetDir) "\\Database\\Db_Blocks.lsp")))
-      ((findfile "Db_Blocks.lsp")
-       (load (findfile "Db_Blocks.lsp")))
-      ((findfile "Database\\Db_Blocks.lsp")
-       (load (findfile "Database\\Db_Blocks.lsp")))
-      ((findfile "d:\\Cad-Setup\\Cad-Setup-v4\\Database\\Db_Blocks.lsp")
-       (load "d:\\Cad-Setup\\Cad-Setup-v4\\Database\\Db_Blocks.lsp"))
+    (if (setq dbPath (if (fboundp 'CadSetup:ResolveRepoFile)
+                       (CadSetup:ResolveRepoFile "Database" "Db_Blocks.lsp")
+                       (findfile "Db_Blocks.lsp")))
+      (load dbPath)
     )
   )
 
@@ -2596,158 +2356,6 @@
   )
 )
 
-;; CadSetup:RenderBlockPreview - Draws dynamic 2D vector wireframe onto DCL image tile
-(defun CadSetup:RenderBlockPreview (tileKey blkName / bData bbox geom imgW imgH minX minY maxX maxY
-                                                      rangeX rangeY scl pad offX offY
-                                                      _toPixelX _toPixelY _drawCircle entStr p1 p2 pList closed i px0 py0)
-  (setq imgW (dimx_tile tileKey)
-        imgH (dimy_tile tileKey))
-  (start_image tileKey)
-  (fill_image 0 0 imgW imgH 250) ; Dark background
-
-  (setq bData (if (boundp 'CadSetup:GetBlockData) (CadSetup:GetBlockData blkName) nil))
-  (if (and bData 
-           (setq bbox (nth 5 bData)) 
-           (setq geom (nth 6 bData))
-           (listp bbox)
-           (listp (car bbox)))
-    (progn
-      (setq minX (caar bbox)
-            minY (cadar bbox)
-            maxX (caadr bbox)
-            maxY (cadadr bbox))
-
-      ;; Include origin (0,0) in bounding box to ensure base point is visible
-      (setq minX (min minX -2.0)
-            minY (min minY -2.0)
-            maxX (max maxX 2.0)
-            maxY (max maxY 2.0))
-
-      (setq rangeX (- maxX minX)
-            rangeY (- maxY minY))
-      (if (<= rangeX 0.0) (setq rangeX 1.0))
-      (if (<= rangeY 0.0) (setq rangeY 1.0))
-
-      (setq pad 16.0)
-      (setq scl (min (/ (- (float imgW) (* 2.0 pad)) rangeX)
-                     (/ (- (float imgH) (* 2.0 pad)) rangeY)))
-
-      ;; Centering offsets
-      (setq offX (+ pad (/ (- (- (float imgW) (* 2.0 pad)) (* rangeX scl)) 2.0))
-            offY (+ pad (/ (- (- (float imgH) (* 2.0 pad)) (* rangeY scl)) 2.0)))
-
-      ;; Coordinate transformation helpers (Y is inverted in DCL image tiles)
-      (defun _toPixelX (x) (fix (+ offX (* (- x minX) scl))))
-      (defun _toPixelY (y) (fix (- (- (float imgH) offY) (* (- y minY) scl))))
-
-      ;; 1. Draw origin crosshairs (+) at (0, 0) in Yellow (color 2) and center tick in Red (color 1)
-      (setq px0 (_toPixelX 0.0)
-            py0 (_toPixelY 0.0))
-      (vector_image (max 0 (- px0 8)) py0 (min (1- imgW) (+ px0 8)) py0 2)
-      (vector_image px0 (max 0 (- py0 8)) px0 (min (1- imgH) (+ py0 8)) 2)
-      (vector_image (max 0 (- px0 3)) py0 (min (1- imgW) (+ px0 3)) py0 1)
-      (vector_image px0 (max 0 (- py0 3)) px0 (min (1- imgH) (+ py0 3)) 1)
-
-      ;; Circle drawing helper (24-point smooth polygon)
-      (defun _drawCircle (cx cy r col / segs step ang x0 y0 x1 y1 j pxA pyA pxB pyB)
-        (setq segs 24
-              step (/ (* 2.0 pi) (float segs))
-              j 0)
-        (while (< j segs)
-          (setq ang (* (float j) step)
-                x0 (+ cx (* r (cos ang)))
-                y0 (+ cy (* r (sin ang)))
-                x1 (+ cx (* r (cos (+ ang step))))
-                y1 (+ cy (* r (sin (+ ang step)))))
-          (setq pxA (_toPixelX x0)
-                pyA (_toPixelY y0)
-                pxB (_toPixelX x1)
-                pyB (_toPixelY y1))
-          (vector_image pxA pyA pxB pyB col)
-          (setq j (1+ j))
-        )
-      )
-
-      ;; 2. Render all geometric primitives in crisp White (color 7) & Cyan (color 4)
-      (foreach elem geom
-        (setq entStr (strcase (vl-princ-to-string (car elem))))
-        (cond
-          ((wcmatch entStr "*LINE*")
-           (setq p1 (cadr elem)
-                 p2 (caddr elem))
-           (vector_image (_toPixelX (car p1)) (_toPixelY (cadr p1))
-                         (_toPixelX (car p2)) (_toPixelY (cadr p2)) 7)
-          )
-
-          ((wcmatch entStr "*CIRC*")
-           (setq p1 (cadr elem)
-                 p2 (caddr elem))
-           (_drawCircle (car p1) (cadr p1) p2 4)
-          )
-
-          ((wcmatch entStr "*RECT*")
-           (setq p1 (cadr elem)
-                 p2 (caddr elem))
-           (vector_image (_toPixelX (car p1)) (_toPixelY (cadr p1)) (_toPixelX (car p2)) (_toPixelY (cadr p1)) 7)
-           (vector_image (_toPixelX (car p2)) (_toPixelY (cadr p1)) (_toPixelX (car p2)) (_toPixelY (cadr p2)) 7)
-           (vector_image (_toPixelX (car p2)) (_toPixelY (cadr p2)) (_toPixelX (car p1)) (_toPixelY (cadr p2)) 7)
-           (vector_image (_toPixelX (car p1)) (_toPixelY (cadr p2)) (_toPixelX (car p1)) (_toPixelY (cadr p1)) 7)
-          )
-
-          ((wcmatch entStr "*POLY*")
-           (setq pList  (cadr elem)
-                 closed (caddr elem)
-                 i 0)
-           (while (< i (1- (length pList)))
-             (setq p1 (nth i pList)
-                   p2 (nth (1+ i) pList))
-             (vector_image (_toPixelX (car p1)) (_toPixelY (cadr p1))
-                           (_toPixelX (car p2)) (_toPixelY (cadr p2)) 7)
-             (setq i (1+ i))
-           )
-           (if (and closed (> (length pList) 2))
-             (vector_image (_toPixelX (caar (reverse pList))) (_toPixelY (cadar (reverse pList)))
-                           (_toPixelX (caar pList)) (_toPixelY (cadar pList)) 7)
-           )
-          )
-        )
-      )
-    )
-    (progn
-      ;; Generic placeholder preview for drawing blocks without procedural vectors
-      (setq px0 (/ imgW 2) py0 (/ imgH 2))
-      (vector_image (- px0 25) (- py0 25) (+ px0 25) (- py0 25) 8)
-      (vector_image (+ px0 25) (- py0 25) (+ px0 25) (+ py0 25) 8)
-      (vector_image (+ px0 25) (+ py0 25) (- px0 25) (+ py0 25) 8)
-      (vector_image (- px0 25) (+ py0 25) (- px0 25) (- py0 25) 8)
-      (vector_image (- px0 25) (- py0 25) (+ px0 25) (+ py0 25) 8)
-      (vector_image (- px0 25) (+ py0 25) (+ px0 25) (- py0 25) 8)
-      (vector_image px0 (- py0 35) px0 (+ py0 35) 1)
-      (vector_image (- px0 35) py0 (+ px0 35) py0 1)
-    )
-  )
-  (end_image)
-)
-
-;; CadSetup:GetActiveDrawingBlocks - Retrieves list of user blocks defined in drawing
-(defun CadSetup:GetActiveDrawingBlocks ( / bEntry bList bName )
-  (setq bList nil)
-  (setq bEntry (tblnext "BLOCK" t))
-  (while bEntry
-    (setq bName (cdr (assoc 2 bEntry)))
-    (if (and bName 
-             (/= (substr bName 1 1) "*")
-             (not (wcmatch (strcase bName) "*_SPACE*")))
-      (setq bList (cons bName bList))
-    )
-    (setq bEntry (tblnext "BLOCK" nil))
-  )
-  (if bList
-    (acad_strlsort bList)
-    nil
-  )
-)
-
 ;; CadSetup:InsertBlockInteractive - Interactive placement loop with auto-layer & undo wrapping
 (defun CadSetup:InsertBlockInteractive (blkName targetLayer scaleVal rotVal continuousMode smartLayerMode /
                                         *error* oldEcho oldLayer pt loop acadApp acadDoc ms insPt blkRef)
@@ -2766,20 +2374,15 @@
   (setvar "CMDECHO" 0)
 
   ;; 1. Ensure standard block exists and has geometry in the drawing database (with self-healing)
-  (CadSetup:EnsureStandardBlock blkName)
+  (if (boundp 'CadSetup:EnsureStandardBlock)
+    (CadSetup:EnsureStandardBlock blkName)
+  )
 
   ;; 2. Ensure target layer exists in drawing if smartLayerMode is active
   (if (and smartLayerMode targetLayer (/= targetLayer "") (/= targetLayer "0"))
     (progn
-      (cond
-        ((wcmatch (strcase targetLayer) "*HARD*")
-         (if (boundp 'CadSetup:EnsureHardwareLayersLoaded) (CadSetup:EnsureHardwareLayersLoaded)))
-        ((wcmatch (strcase targetLayer) "*LINE*")
-         (if (boundp 'CadSetup:EnsureLineLayersLoaded) (CadSetup:EnsureLineLayersLoaded)))
-        ((wcmatch (strcase targetLayer) "*MAT*")
-         (if (boundp 'CadSetup:EnsureMaterialLayersLoaded) (CadSetup:EnsureMaterialLayersLoaded)))
-        ((wcmatch (strcase targetLayer) "*ANNO*")
-         (if (boundp 'CadSetup:EnsureAnnotationLayersLoaded) (CadSetup:EnsureAnnotationLayersLoaded)))
+      (if (boundp 'CadSetup:EnsureLayerFromDb)
+        (CadSetup:EnsureLayerFromDb targetLayer)
       )
       (CadSetup:SetCurrentLayerSafe targetLayer)
       (princ (strcat "\n[BL] Target layer: " targetLayer))
@@ -2844,211 +2447,27 @@
 )
 
 
-;; CadSetup:OpenBlockPalette - Visual DCL Dialog Controller for Standard Joinery Palette
-(defun CadSetup:OpenBlockPalette ( / *error* dclPath dclId act allStdBld categories
-                                     curCat filteredItems selIdx selBlk bData
-                                     scaleVal rotVal contVal smartLayVal
-                                     updateSelection updateCategoryList )
-  (defun *error* (msg)
-    (if (and dclId (>= dclId 0))
-      (vl-catch-all-apply 'unload_dialog (list dclId))
-    )
-    (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*,*quit*")))
-      (princ (strcat "\n[BL Dialog Error]: " msg))
-    )
-    (princ)
-  )
-
-  ;; Locate DCL
-  (setq dclPath nil)
-  (cond
-    ((and (boundp 'CadSetup:GetDir) CadSetup:GetDir 
-          (setq dclPath (strcat (CadSetup:GetDir) "\\UI\\BLOCK-PALETTE.dcl")) 
-          (findfile dclPath))
-     dclPath)
-    ((setq dclPath (findfile "BLOCK-PALETTE.dcl"))
-     dclPath)
-    ((setq dclPath (findfile "UI\\BLOCK-PALETTE.dcl"))
-     dclPath)
-    ((setq dclPath (findfile "d:\\Cad-Setup\\Cad-Setup-v4\\UI\\BLOCK-PALETTE.dcl"))
-     dclPath)
-  )
-
-  (if (or (null dclPath) (not (findfile dclPath)))
-    (progn
-      (princ "\n[BL Error] Unable to find UI/BLOCK-PALETTE.dcl.")
-      (princ)
-    )
-    (progn
-      (setq dclId (load_dialog dclPath))
-      (if (not (new_dialog "block_palette_dialog" dclId))
-        (progn
-          (unload_dialog dclId)
-          (princ "\n[BL Error] Failed to initialize block_palette_dialog.")
-          (princ)
-        )
-        (progn
-          ;; Ensure Database/Db_Blocks.lsp is loaded in memory
-          (if (or (not (boundp 'CadSetup:GetAllStandardBlocks)) (null *CadSetup-Standard-Blocks-Data*))
-            (cond
-              ((and (boundp 'CadSetup:GetDir) CadSetup:GetDir (findfile (strcat (CadSetup:GetDir) "\\Database\\Db_Blocks.lsp")))
-               (load (strcat (CadSetup:GetDir) "\\Database\\Db_Blocks.lsp")))
-              ((findfile "Db_Blocks.lsp")
-               (load (findfile "Db_Blocks.lsp")))
-              ((findfile "Database\\Db_Blocks.lsp")
-               (load (findfile "Database\\Db_Blocks.lsp")))
-              ((findfile "d:\\Cad-Setup\\Cad-Setup-v4\\Database\\Db_Blocks.lsp")
-               (load "d:\\Cad-Setup\\Cad-Setup-v4\\Database\\Db_Blocks.lsp"))
-            )
-          )
-
-          ;; 1. Categories
-          (setq allStdBld (if (boundp 'CadSetup:GetAllStandardBlocks) (CadSetup:GetAllStandardBlocks) nil))
-          (setq categories (if (boundp 'CadSetup:GetBlockCategories) (CadSetup:GetBlockCategories) '("All Standards")))
-          (setq categories (append categories '("Active Drawing Blocks")))
-
-          (start_list "pop_category")
-          (mapcar 'add_list categories)
-          (end_list)
-          (setq curCat (car categories))
-          (set_tile "pop_category" "0")
-
-          ;; Defaults for insertion params
-          (setq scaleVal 1.0
-                rotVal 0.0
-                contVal 0
-                smartLayVal 1)
-          (set_tile "eb_scale" "1.0")
-          (set_tile "eb_rotation" "0.0")
-          (set_tile "tog_continuous" "0")
-          (set_tile "tog_smart_layer" "1")
-
-          ;; Subroutine to update component list when category changes
-          (defun updateCategoryList (cat / items drawBlocks)
-            (cond
-              ((= cat "All Standards")
-               (setq filteredItems (mapcar 'car allStdBld))
-              )
-              ((= cat "Active Drawing Blocks")
-               (setq drawBlocks (CadSetup:GetActiveDrawingBlocks))
-               (setq filteredItems (if drawBlocks drawBlocks '("<No User Blocks in Drawing>")))
-              )
-              (t
-               (setq filteredItems nil)
-               (foreach item allStdBld
-                 (if (= (cadr item) cat)
-                   (setq filteredItems (cons (car item) filteredItems))
-                 )
-               )
-               (setq filteredItems (reverse filteredItems))
-              )
-            )
-            (start_list "lst_blocks")
-            (mapcar 'add_list filteredItems)
-            (end_list)
-            (setq selIdx 0)
-            (set_tile "lst_blocks" "0")
-            (updateSelection (car filteredItems))
-          )
-
-          ;; Subroutine to update card & preview
-          (defun updateSelection (blkName / bRow bDesc bLayer bSpecs bCat)
-            (setq selBlk blkName)
-            (setq bRow (if (boundp 'CadSetup:GetBlockData) (CadSetup:GetBlockData blkName) nil))
-            (if bRow
-              (progn
-                (setq bCat   (nth 1 bRow)
-                      bDesc  (nth 2 bRow)
-                      bLayer (nth 3 bRow)
-                      bSpecs (nth 4 bRow))
-                (set_tile "txt_blk_name" (strcat "Component: " blkName))
-                (set_tile "txt_blk_cat" (strcat "Category: " bCat))
-                (set_tile "txt_blk_layer" (strcat "Target Layer: " bLayer))
-                (set_tile "txt_blk_specs" (strcat "Dimensions: " bSpecs))
-                (set_tile "txt_blk_desc" (strcat "Description: " bDesc))
-              )
-              (progn
-                (set_tile "txt_blk_name" (strcat "Component: " (if blkName blkName "-")))
-                (set_tile "txt_blk_cat" "Category: Drawing Block")
-                (set_tile "txt_blk_layer" "Target Layer: Current Working Layer")
-                (set_tile "txt_blk_specs" "Dimensions: User Custom Geometry")
-                (set_tile "txt_blk_desc" "Description: Custom block defined in active drawing.")
-              )
-            )
-            (CadSetup:RenderBlockPreview "img_preview" blkName)
-          )
-
-          ;; Initialize list
-          (updateCategoryList curCat)
-
-          ;; Event Handlers
-          (action_tile "pop_category"
-            "(setq curCat (nth (atoi $value) categories))
-             (updateCategoryList curCat)"
-          )
-
-          (action_tile "lst_blocks"
-            "(setq selIdx (atoi $value)
-                   selBlk (nth selIdx filteredItems))
-             (updateSelection selBlk)
-             (if (= $reason 4) (done_dialog 1))"
-          )
-
-          (action_tile "eb_scale"
-            "(setq scaleVal (distof $value))
-             (if (or (null scaleVal) (<= scaleVal 0.0))
-               (progn (setq scaleVal 1.0) (set_tile \"eb_scale\" \"1.0\"))
-             )"
-          )
-
-          (action_tile "eb_rotation"
-            "(setq rotVal (distof $value))
-             (if (null rotVal)
-               (progn (setq rotVal 0.0) (set_tile \"eb_rotation\" \"0.0\"))
-             )"
-          )
-
-          (action_tile "btn_rot_0"   "(setq rotVal 0.0)   (set_tile \"eb_rotation\" \"0.0\")")
-          (action_tile "btn_rot_90"  "(setq rotVal 90.0)  (set_tile \"eb_rotation\" \"90.0\")")
-          (action_tile "btn_rot_180" "(setq rotVal 180.0) (set_tile \"eb_rotation\" \"180.0\")")
-          (action_tile "btn_rot_270" "(setq rotVal 270.0) (set_tile \"eb_rotation\" \"270.0\")")
-
-          (action_tile "tog_smart_layer" "(setq smartLayVal (atoi $value))")
-          (action_tile "tog_continuous"  "(setq contVal (atoi $value))")
-
-          (action_tile "btn_insert" "(done_dialog 1)")
-          (action_tile "cancel" "(done_dialog 0)")
-
-          (setq act (start_dialog))
-          (unload_dialog dclId)
-
-          ;; On OK/Insert
-          (if (and (= act 1) selBlk (/= selBlk "<No User Blocks in Drawing>"))
-            (progn
-              (setq bData (if (boundp 'CadSetup:GetBlockData) (CadSetup:GetBlockData selBlk) nil))
-              (CadSetup:InsertBlockInteractive
-                selBlk
-                (if bData (nth 3 bData) nil)
-                scaleVal
-                rotVal
-                (= contVal 1)
-                (= smartLayVal 1)
-              )
-            )
-          )
-        )
+;; CadSetup:OpenBlockPalette - Invokes UI/BLOCK-PALETTE-CTRL.lsp and inserts chosen block
+(defun CadSetup:OpenBlockPalette ( / res )
+  (if (fboundp 'CadSetup:ShowBlockPaletteDialog)
+    (if (setq res (CadSetup:ShowBlockPaletteDialog))
+      (CadSetup:InsertBlockInteractive
+        (nth 0 res)
+        (nth 1 res)
+        (nth 2 res)
+        (nth 3 res)
+        (nth 4 res)
+        (nth 5 res)
       )
     )
+    (princ "\n[BL] Block Palette UI controller not loaded.")
   )
   (princ)
 )
 
-;; Command Aliases for Block Palette
-(defun c:BL () (CadSetup:OpenBlockPalette))
-(defun c:8  () (c:BL))
-
+(defun c:BLOCK-PALETTE () (CadSetup:OpenBlockPalette))
 
 (if *CadSetup-Debug*
-  (princ "\n[03_Blocks.lsp] Block creation (GB/G, DB, BIP, DSL, UB [Unique Block]), transforms (RB, RBH/RH, RBV/RV), and Visual Joinery Palette loaded.")
+  (princ "\n[03_Blocks.lsp] BlockInPlace engine (BIP, DB, GB, DSL), UB, GIS/GUN, IB, transforms (RB, RBH, RBV), EXPLODE-BLOCKS & Joinery Palette bridge loaded.")
 )
 (princ)

@@ -14,20 +14,23 @@
 ;;; 0. DEFAULT ACTIVE LAYERS CONFIGURATION
 ;;; Edit these variables to customize your default production working layers:
 ;;; ==========================================================================
-(setq *DEFAULT-CLAYER*   "R-LINE-VISB")   ;; Active drawing layer (CLAYER)
-(setq *DEFAULT-DIMLAYER* "R-ANNO-DIMS")   ;; Dimensioning layer (DIMLAYER) - "." for Use Current
-(setq *DEFAULT-HPLAYER*  "R-HTCH-GENR")   ;; Hatching layer (HPLAYER) - "." for Use Current
+(setq *DEFAULT-CLAYER*      "R-LINE-VISB")   ;; Active drawing layer (CLAYER)
+(setq *DEFAULT-DIMLAYER*    "R-ANNO-DIMS")   ;; Dimensioning layer (DIMLAYER) - "." for Use Current
+(setq *DEFAULT-HPLAYER*     "R-HTCH-GENR")   ;; Hatching layer (HPLAYER) - "." for Use Current
+(setq *DEFAULT-LAYER-GROUP* "CadSetup")      ;; Layer Properties Manager group for loaded layers ("" or nil to disable)
 
 ;;; ==========================================================================
 ;;; 1. LAYER SYNCHRONIZATION & GENERATION ENGINE
 ;;; ==========================================================================
 
 ;; CadSetup:LoadAllLayers - Generates or restores all production layers from Db_Layers.lsp
-(defun CadSetup:LoadAllLayers ( / dataList count row
+;; and brings them into the configured Layer Properties Manager group (*DEFAULT-LAYER-GROUP*).
+(defun CadSetup:LoadAllLayers ( / dataList count row loadedNames grpName
                                 lName lCol lPlotCol lType lWt lPlot 
                                 lHatch lHScale lHRot lTrans lLocked lDesc )
-  (setq dataList (CadSetup:GetAllLayers)
-        count    0)
+  (setq dataList    (CadSetup:GetAllLayers)
+        count       0
+        loadedNames nil)
   (if dataList
     (foreach row dataList
       (setq lName    (if (nth 0 row) (vl-princ-to-string (nth 0 row)) "0")
@@ -45,8 +48,18 @@
 
       (if (CadSetup:EnsureLayer lName lCol lPlotCol lType lWt lPlot 
                                 lHatch lHScale lHRot lTrans lLocked lDesc)
-        (setq count (1+ count))
+        (progn
+          (setq count (1+ count))
+          (setq loadedNames (cons lName loadedNames))
+        )
       )
+    )
+  )
+  (if (and loadedNames
+           (boundp 'CadSetup:GetDefaultLayerGroupName)
+           (boundp 'CadSetup:AddLayersToGroup))
+    (if (setq grpName (CadSetup:GetDefaultLayerGroupName))
+      (CadSetup:AddLayersToGroup grpName (reverse loadedNames))
     )
   )
   count
@@ -133,7 +146,7 @@
 
 ;; LOAD-LAYERS / RELOAD-LAYERS / RL
 ;; Restores all layers from standard database and optionally resets current working layers
-(defun c:LOAD-LAYERS ( / *error* count ans curLay )
+(defun c:LOAD-LAYERS ( / *error* count ans curLay grpName )
   (defun *error* (msg)
     (CadSetup:UndoReset)
     (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*")))
@@ -145,7 +158,13 @@
   (CadSetup:UndoStart)
   (princ "\n[RL] Loading and synchronizing production layers from database...")
   (setq count (CadSetup:LoadAllLayers))
-  (princ (strcat "\n[OK] " (itoa count) " production layers verified and loaded."))
+  (setq grpName (if (boundp 'CadSetup:GetDefaultLayerGroupName)
+                  (CadSetup:GetDefaultLayerGroupName)
+                  nil))
+  (if (and grpName (fboundp 'CadSetup:NetAddLayersToGroup))
+    (princ (strcat "\n[OK] " (itoa count) " production layers verified and loaded into group \"" grpName "\"."))
+    (princ (strcat "\n[OK] " (itoa count) " production layers verified and loaded."))
+  )
 
   ;; Interactive prompt to set default active layers
   (initget "Yes No")

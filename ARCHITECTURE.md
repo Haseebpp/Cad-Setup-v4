@@ -160,7 +160,7 @@ d:\HASEEB\Cad-Setup-v4\
 
 │   ├── 02_Layers.lsp           ; Layer management commands (RL, DCL, L0, BLL)
 
-│   ├── 03_Blocks.lsp           ; Block creation, transforms, group isolate session & palette (GB/G, DB, DSL, UB, GIS, GUN, RA, RB, RBH, RBV, BL, 8)
+│   ├── 03_Blocks.lsp           ; Block creation, transforms, group isolate session & palette (GB/G, DB, DSL, UB, GIS, GUN, IB, RB, RBH, RBV, BL, 8)
 
 │   ├── 04_Layout-Views.lsp     ; Viewport and presentation tools (TS, A3SERIES, VPCLIPRECTANGLE, VR, ZOOMANNO/ZA)
 

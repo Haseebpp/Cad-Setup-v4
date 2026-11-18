@@ -372,7 +372,7 @@ Located in [Core/01_Undo-Manager.lsp](file:///d:/HASEEB/Cad-Setup-v4/Core/01_Und
 
 | `RBV` | `RBV`, `RV` | Mirror block vertically in place around insertion point |
 
-| `RA` | `REFEDITALL` | In-place refedit block or Xref with all objects editable (auto-saves active session) |
+| `IB` | `ISOLATEBLOCK`, `REFEDITALL` | Isolate block or Xref in-place with all objects editable (auto-saves active session) |
 
 ### Layout & Sheet Tools
 
@@ -430,7 +430,11 @@ Located in [Core/01_Undo-Manager.lsp](file:///d:/HASEEB/Cad-Setup-v4/Core/01_Und
 
 | `PUA` / `QA` | Purge / Audit | Deep database purge & audit |
 
-| `CSCALE` / `CANNO` | `CDIMSCALE` | Sync selected dimensions' annotative scale to viewport scale & strip all others |
+| `CSCALE` / `CANNO` | `CDIMSCALE` | Sync selected dimensions' annotative scale to viewport scale & strip all others |
+
+| `UN` | Smart Unisolate | Step-out 1 level per press: save/close RefEdit or Block Editor -> clear isolations (GIS/Object/Layer) -> exit VPMAX/floating viewport |
+
+| `UNA` | Cascade Unisolate | Save/close active editor, clear all isolations (GIS/Object/Layer), and exit VPMAX/floating viewport to root canvas in one press |
 
 ---
 
@@ -484,7 +488,7 @@ Cad-Setup-v4/
 
 │   ├── 02_Layers.lsp           # Layer loading & legend generator (RL, DCL, L0, BLL)
 
-│   ├── 03_Blocks.lsp           # Auto block creator, unique block (UB), group isolate (GIS/GUN) & transforms (GB, DB, DSL, UB, GIS, GUN, RA, RB)
+│   ├── 03_Blocks.lsp           # Auto block creator, unique block (UB), group isolate (GIS/GUN) & transforms (GB, DB, DSL, UB, GIS, GUN, IB, RB)
 
 │   ├── 04_Layout-Views.lsp     # Layout & presentation tools (TS, VR, A3SERIES, ZOOMANNO/ZA)
 

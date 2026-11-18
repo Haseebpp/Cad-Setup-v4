@@ -312,6 +312,11 @@
   (princ)
 ) ; SS  -> Select Similar (if objects selected) or Select Previous (if nothing selected)
 (defun c:QSL () (initcommandversion) (command "_.QSELECT")          (princ)) ; QSL -> Quick Select filter dialog (renamed from QS to prevent overwrite)
+;; O(1) session flags for Object Isolate/Hide (IS/HO) and Layer Isolate (LI/LU)
+;; (avoids full-drawing ssget "_X" and LAYER table scans during UN / UNA)
+(if (not (boundp '*CadSetup-ObjIso-Active*)) (setq *CadSetup-ObjIso-Active* nil))
+(if (not (boundp '*CadSetup-LayIso-Active*)) (setq *CadSetup-LayIso-Active* nil))
+
 ;; IS -> Smart Isolate:
 ;;       If a single static block/group is selected, executes GIS (explode in place & isolate session).
 ;;       Otherwise, runs native ISOLATEOBJECTS on the selected objects.
@@ -344,6 +349,7 @@
 
     ;; Multiple objects, non-block, dynamic block, or GIS session already running
     (T
+     (setq *CadSetup-ObjIso-Active* T)
      (if (ssget "_I")
        (command "_.ISOLATEOBJECTS")
        (command "_.ISOLATEOBJECTS" ss "")
@@ -353,26 +359,353 @@
   (princ)
 )
 
-(defun c:HO  () (initcommandversion) (command "_.HIDEOBJECTS")      (princ)) ; HO  -> Hide selected entities
-
-;; UN -> Smart Unisolate:
-;;       If an active GIS session exists, executes GUN (regroup & unisolate).
-;;       Otherwise, runs native UNISOLATEOBJECTS.
-(defun c:UN ()
+(defun c:HO ()
   (initcommandversion)
-  (if (and (boundp '*CadSetup-GIS-Session*) *CadSetup-GIS-Session* (boundp 'c:GUN))
-    (c:GUN)
+  (setq *CadSetup-ObjIso-Active* T)
+  (command "_.HIDEOBJECTS")
+  (princ)
+) ; HO  -> Hide selected entities
+
+;; --- Smart Unisolate & Session Exit Helpers (UN / UNA) ---
+
+;; CadSetup:JoinStrings - Joins a list of strings with separator sep
+(defun CadSetup:JoinStrings (sep items / out)
+  (if items
     (progn
+      (setq out (car items))
+      (foreach item (cdr items)
+        (setq out (strcat out sep item))
+      )
+      out
+    )
+    ""
+  )
+)
+
+;; CadSetup:CloseActiveEditor - Single-pass silent save & close for RefEdit, Block Editor, or IB.
+;; Returns (T statusMsg), (nil errMsg), or nil when no editor is active.
+(defun CadSetup:CloseActiveEditor ( / refName res refRes ok )
+  (setq refName (getvar "REFEDITNAME"))
+  (cond
+    ;; 1. Active RefEdit session (blocks and external Xrefs, plus primary IB -REFEDIT stack)
+    ((and refName (/= refName ""))
+     (if (and (fboundp 'CadSetup:NetRefIbIsHideRest) (CadSetup:NetRefIbIsHideRest))
+       (command "_.UNISOLATEOBJECTS")
+     )
+     (if (fboundp 'CadSetup:NetRefIbBeforeClose)
+       (CadSetup:NetRefIbBeforeClose)
+     )
+     (sssetfirst nil nil)
+     (setvar "EXPERT" 5)
+     (command "_.refclose" "_S")
+     (while (> (getvar "CMDACTIVE") 0)
+       (command "_Y")
+     )
+     (if (= (getvar "REFEDITNAME") "")
+       (cond
+         ;; Primary -REFEDIT IB stack: reopen parent level or report exit to Root
+         ((and (fboundp 'CadSetup:NetRefIbAfterCloseOne)
+               (setq refRes (CadSetup:NetRefIbAfterCloseOne)))
+          (if (= (car refRes) "REOPEN")
+            (progn
+              (setq ok (if (fboundp 'CadSetup:RefIbOpenFromParams)
+                         (CadSetup:RefIbOpenFromParams refRes T)
+                         nil))
+              (if ok
+                (list T (strcat "IB stepped back -> L" (itoa (nth 8 refRes)) " \"" (nth 5 refRes) "\" (" (nth 7 refRes) ")"))
+                (list nil (strcat "Failed to reopen parent block \"" (nth 5 refRes) "\""))
+              )
+            )
+            (if (and (fboundp 'CadSetup:NetIbResumeAfterExternal)
+                     (setq res (CadSetup:NetIbResumeAfterExternal))
+                     (car res))
+              (list T (strcat "RefEdit saved & closed -> " (cadr res)))
+              (list T (strcat "IB saved & closed \"" (cadr refRes) "\" to Root"))
+            )
+          )
+         )
+         ;; Legacy IBNET external-Xref resume or plain manual RefEdit
+         ((and (fboundp 'CadSetup:NetIbResumeAfterExternal)
+               (setq res (CadSetup:NetIbResumeAfterExternal))
+               (car res))
+          (list T (strcat "RefEdit saved & closed -> " (cadr res)))
+         )
+         (T
+          (list T "RefEdit saved & closed")
+         )
+       )
+       (list nil "Failed to close active RefEdit session")
+     )
+    )
+
+    ;; 2. Active Block Editor session (BEDIT)
+    ;;    Single-pass BCLOSE (closes with 0 saves if unmodified, 1 save if modified;
+    ;;    avoids redundant BSAVE + BCLOSE double regeneration)
+    ((and (getvar "BLOCKEDITOR") (= (getvar "BLOCKEDITOR") 1))
+     (sssetfirst nil nil)
+     (setvar "EXPERT" 5)
+     (command "._BCLOSE")
+     (if (> (getvar "CMDACTIVE") 0)
+       (command "_Yes")
+     )
+     (if (= (getvar "BLOCKEDITOR") 1)
+       (command "._BCLOSE" "_Yes")
+     )
+     (if (/= (getvar "BLOCKEDITOR") 1)
+       (cond
+         ((and (fboundp 'CadSetup:NetRefIbResumeBedit)
+               (setq refRes (CadSetup:NetRefIbResumeBedit)))
+          (setq ok (if (fboundp 'CadSetup:RefIbOpenFromParams)
+                     (CadSetup:RefIbOpenFromParams refRes T)
+                     nil))
+          (if ok
+            (list T (strcat "Block Editor saved & closed -> IB L" (itoa (nth 8 refRes)) " \"" (nth 5 refRes) "\" (" (nth 7 refRes) ")"))
+            (list nil (strcat "Block Editor closed, failed to resume IB \"" (nth 5 refRes) "\""))
+          )
+         )
+         ((and (fboundp 'CadSetup:NetIbResumeAfterExternal)
+               (setq res (CadSetup:NetIbResumeAfterExternal))
+               (car res))
+          (list T (strcat "Block Editor saved & closed -> " (cadr res)))
+         )
+         (T
+          (list T "Block Editor saved & closed")
+         )
+       )
+       (list nil "Failed to close Block Editor")
+     )
+    )
+
+    ;; 3. Active legacy IBNET session (step out 1 level)
+    ((and (fboundp 'CadSetup:NetIbIsActive) (CadSetup:NetIbIsActive))
+     (CadSetup:NetIbStepOut)
+    )
+
+    (T nil)
+  )
+)
+
+;; CadSetup:ClearIsolations - O(1) isolation cleanup (zero ssget "_X" or layer-table scans).
+;; Returns (handledFlag actionLabelsList).
+(defun CadSetup:ClearIsolations (cascade / actions hadGis hadObjIso hadLayIso)
+  (setq hadObjIso *CadSetup-ObjIso-Active*
+        hadLayIso *CadSetup-LayIso-Active*)
+
+  ;; 1. Group Isolate Session (GUN already calls UNISOLATEOBJECTS internally)
+  (if (and (boundp '*CadSetup-GIS-Session*) *CadSetup-GIS-Session* (boundp 'c:GUN))
+    (progn
+      (setq hadGis T
+            *CadSetup-ObjIso-Active* nil)
+      (c:GUN)
+      (if (not *CadSetup-GIS-Session*)
+        (setq actions (append actions (list "GIS regrouped")))
+      )
+    )
+    ;; 2. Standard Object Unisolate (instant C++ pointer check in AutoCAD; skipped if GUN already ran)
+    (progn
+      (setq *CadSetup-ObjIso-Active* nil)
       (command "_.UNISOLATEOBJECTS")
-      (princ)
+      (if hadObjIso
+        (setq actions (append actions (list "Objects unisolated")))
+      )
     )
   )
+
+  ;; 3. Layer Unisolate (only invoked when LI was used or in UNA cascade mode)
+  (if (or hadLayIso cascade)
+    (progn
+      (setq *CadSetup-LayIso-Active* nil)
+      (command "_.LAYUNISO")
+      (if hadLayIso
+        (setq actions (append actions (list "Layers unisolated")))
+      )
+    )
+  )
+
+  (list (or hadGis hadObjIso hadLayIso) actions)
+)
+
+;; CadSetup:ExitViewport - Minimizes VPMAX and exits floating viewport to Paper Space.
+;; Returns list of action labels performed.
+(defun CadSetup:ExitViewport ( / actions )
+  (if (and (getvar "VPMAXSTATE") (= (getvar "VPMAXSTATE") 1))
+    (progn
+      (command "_.VPMIN")
+      (setq actions (append actions (list "Viewport minimized")))
+    )
+  )
+  (if (and (= (getvar "TILEMODE") 0) (> (getvar "CVPORT") 1))
+    (progn
+      (command "_.PSPACE")
+      (setq actions (append actions (list "Exited to Paper Space")))
+    )
+  )
+  actions
+)
+
+;; CadSetup:RunUnisolate - Core runner for UN (step-out) and UNA (cascade to root).
+(defun CadSetup:RunUnisolate (cascade / *error* tag oldCmd oldExp edRes ibRes ibActive innerIso aborted
+                                        isoRes isoHandled isoActions vpActions summary)
+  (setq tag (if cascade "UNA" "UN"))
+
+  (defun *error* (msg)
+    (if oldExp (setvar "EXPERT" oldExp))
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
+      (princ (strcat "\n[" tag "] Error: " msg))
+    )
+    (princ)
+  )
+
+  (setq oldCmd (getvar "CMDECHO")
+        oldExp (getvar "EXPERT"))
+  (setvar "CMDECHO" 0)
+
+  (setq ibActive (or (/= (getvar "REFEDITNAME") "")
+                     (and (fboundp 'CadSetup:NetIbIsActive) (CadSetup:NetIbIsActive))))
+  (setq innerIso (or *CadSetup-ObjIso-Active*
+                     (and (boundp '*CadSetup-GIS-Session*) *CadSetup-GIS-Session*)))
+
+  (cond
+    ;; Cascade Mode (UNA): close external editor -> clear inner isolations -> exit all IB levels -> clear outer isolations -> exit viewport
+    (cascade
+     ;; Signal -REFEDIT stack (and any suspended BEDIT) to exit straight to Root without intermediate reopens
+     (if (fboundp 'CadSetup:NetRefIbPrepareExitAll)
+       (CadSetup:NetRefIbPrepareExitAll)
+     )
+     ;; 1. Close RefEdit / BEDIT if open (do not waste time resuming IB just to exit all)
+     (if (or (/= (getvar "REFEDITNAME") "")
+             (and (getvar "BLOCKEDITOR") (= (getvar "BLOCKEDITOR") 1)))
+       (progn
+         (setq edRes (CadSetup:CloseActiveEditor))
+         (if (fboundp 'CadSetup:NetRefIbFinishBeditExitAll)
+           (CadSetup:NetRefIbFinishBeditExitAll)
+         )
+         (if edRes
+           (if (car edRes)
+             (setq summary (append summary (list (cadr edRes))))
+             (progn (setq aborted T) (princ (strcat "\n[" tag "] " (cadr edRes) ".")))
+           )
+         )
+       )
+     )
+
+     ;; 2. Clear any inner GIS / Object / Layer isolation before committing IB
+     (if (not aborted)
+       (progn
+         (setq isoRes     (CadSetup:ClearIsolations T)
+               isoHandled (car isoRes)
+               isoActions (cadr isoRes))
+         (if isoActions (setq summary (append summary isoActions)))
+       )
+     )
+
+     ;; 3. Exit all remaining IB levels in bottom-up order
+     (if (and (not aborted) (fboundp 'CadSetup:NetIbHasFrames) (CadSetup:NetIbHasFrames))
+       (progn
+         (setq ibRes (CadSetup:NetIbExitAll))
+         (if ibRes
+           (if (car ibRes)
+             (setq summary (append summary (list (cadr ibRes))))
+             (progn (setq aborted T) (princ (strcat "\n[" tag "] " (cadr ibRes) ".")))
+           )
+         )
+       )
+     )
+
+     ;; 4. Exit VPMAX / floating viewport
+     (if (not aborted)
+       (progn
+         (setq vpActions (CadSetup:ExitViewport))
+         (if vpActions (setq summary (append summary vpActions)))
+       )
+     )
+    )
+
+    ;; Step-Out Mode (UN): 1 level per press
+    (T
+     ;; If inside IB AND user isolated/hid objects inside IB, unisolate inner objects first
+     (if (and ibActive innerIso)
+       (progn
+         (setq isoRes     (CadSetup:ClearIsolations nil)
+               isoHandled (car isoRes)
+               isoActions (cadr isoRes))
+         (if isoActions (setq summary (append summary isoActions)))
+       )
+       (progn
+         ;; Step 1: Active Editor (RefEdit / Block Editor / IB 1 level)
+         (setq edRes (CadSetup:CloseActiveEditor))
+         (if edRes
+           (if (car edRes)
+             (setq summary (append summary (list (cadr edRes))))
+             (progn
+               (setq aborted T)
+               (princ (strcat "\n[" tag "] " (cadr edRes) "."))
+             )
+           )
+         )
+
+         ;; Step 2: Active Isolations (GIS / UNISOLATEOBJECTS / LAYUNISO)
+         (if (and (not aborted) (null edRes))
+           (progn
+             (setq isoRes     (CadSetup:ClearIsolations nil)
+                   isoHandled (car isoRes)
+                   isoActions (cadr isoRes))
+             (if isoActions
+               (setq summary (append summary isoActions))
+             )
+           )
+         )
+
+         ;; Step 3: Active Viewport (VPMAX -> VPMIN, floating CVPORT > 1 -> PSPACE)
+         (if (and (not aborted) (null edRes) (not isoHandled))
+           (progn
+             (setq vpActions (CadSetup:ExitViewport))
+             (if vpActions
+               (setq summary (append summary vpActions))
+             )
+           )
+         )
+       )
+     )
+    )
+  )
+
+  (setvar "EXPERT" oldExp)
+  (setvar "CMDECHO" oldCmd)
+
+  (if (not aborted)
+    (cond
+      (summary
+        (princ (strcat "\n[" tag "] " (CadSetup:JoinStrings " -> " summary) "."))
+      )
+      ((not isoHandled)
+        (princ (strcat "\n[" tag "] Unisolated / at root canvas."))
+      )
+    )
+  )
+  (princ)
+)
+
+;; UN  -> Smart Step-Out Unisolate:
+;;        1. Inside RefEdit or Block Editor: silently saves & closes the editor.
+;;        2. Otherwise, if GIS / object / layer isolation is active: clears all isolations.
+;;        3. Otherwise, if in VPMAX or floating viewport: returns to Paper Space.
+(defun c:UN ()
+  (CadSetup:RunUnisolate nil)
+)
+
+;; UNA -> Smart Cascade Unisolate All:
+;;        Saves & closes any active editor, clears all isolations (GIS/Object/Layer),
+;;        and exits VPMAX / floating viewports back to the root canvas in one press.
+(defun c:UNA ()
+  (CadSetup:RunUnisolate T)
 )
 
 ;;; --- LAYER TOOLS ----------------------------------------------------------
 (defun c:Q   () (initcommandversion) (command "_.MATCHPROP")   (princ)) ; Q   -> Painter tool: Match source properties
-(defun c:LI  () (initcommandversion) (command "_.LAYISO")      (princ)) ; LI  -> Isolate layers of selected entities
-(defun c:LU  () (initcommandversion) (command "_.LAYUNISO")    (princ)) ; LU  -> Restore layers hidden by LAYISO
+(defun c:LI  () (setq *CadSetup-LayIso-Active* T)   (initcommandversion) (command "_.LAYISO")   (princ)) ; LI  -> Isolate layers of selected entities
+(defun c:LU  () (setq *CadSetup-LayIso-Active* nil) (initcommandversion) (command "_.LAYUNISO") (princ)) ; LU  -> Restore layers hidden by LAYISO
 (defun c:LO  () (initcommandversion) (command "_.LAYOFF")      (princ)) ; LO  -> Turn off layer of picked object
 (defun c:LON () (initcommandversion) (command "_.LAYON")       (princ)) ; LON -> Turn ON all layers in drawing
 (defun c:LF  () (initcommandversion) (command "_.LAYFRZ")      (princ)) ; LF  -> Freeze layer of picked object
@@ -426,8 +759,72 @@
 (defun c:CDANNO    () (c:CDIMSCALE))                                    ; CDANNO    -> Change Dimension Annotative Scale (CDIMSCALE)
 
 ;;; --- PRODUCTIVITY & FILE UTILITIES ----------------------------------------
-(defun c:QS  () (initcommandversion) (command "_.QSAVE")       (princ)) ; QS  -> Quick Save current drawing without prompt
-(defun c:SV  () (command "_.SAVEASCOPY")                        (princ)) ; SV  -> Save an incremental copy without changing or saving active drawing
+;; Helper: Seamlessly run QSAVE / SAVEASCOPY while inside an IB -REFEDIT stack
+(defun CadSetup:RunSaveInRefEdit ( cmdName pureSave / *error* oldCmd oldExp prepRes refRes rehide ok resumeNow )
+  (defun resumeNow ( / r okRes )
+    (if (and (= (getvar "REFEDITNAME") "")
+             (fboundp 'CadSetup:NetRefIbAfterSaveCmd)
+             (setq r (CadSetup:NetRefIbAfterSaveCmd)))
+      (progn
+        (setq okRes (if (fboundp 'CadSetup:RefIbOpenFromParams)
+                      (CadSetup:RefIbOpenFromParams r T)
+                      nil))
+        (if okRes
+          (princ (strcat "\n[IB] Saved & resumed \"" (nth 5 r) "\" (" (nth 7 r) ")."))
+          (princ "\n[IB] Could not automatically reopen -REFEDIT stack.")
+        )
+      )
+    )
+  )
+
+  (defun *error* (msg)
+    (if (and prepRes (= (getvar "REFEDITNAME") ""))
+      (vl-catch-all-apply 'resumeNow nil)
+    )
+    (if oldExp (setvar "EXPERT" oldExp))
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*,*break*")))
+      (princ (strcat "\n[Save] Error: " msg))
+    )
+    (princ)
+  )
+
+  (if (and (/= (getvar "REFEDITNAME") "")
+           (fboundp 'CadSetup:NetRefIbPrepareSave)
+           (setq prepRes (CadSetup:NetRefIbPrepareSave (if pureSave 1 0))))
+    (progn
+      (setq oldCmd (getvar "CMDECHO")
+            oldExp (getvar "EXPERT")
+            rehide (cadr prepRes))
+      (setvar "CMDECHO" 0)
+      (setvar "EXPERT" 5)
+      (if rehide (command "_.UNISOLATEOBJECTS"))
+      (sssetfirst nil nil)
+      (command "_.refclose" "_S")
+      (while (> (getvar "CMDACTIVE") 0)
+        (command "_Y")
+      )
+      (if (= (getvar "REFEDITNAME") "")
+        (progn
+          (initcommandversion)
+          (command cmdName)
+          (resumeNow)
+        )
+        (princ "\n[IB] Save aborted: failed to temporarily close active -REFEDIT.")
+      )
+      (setvar "EXPERT" oldExp)
+      (setvar "CMDECHO" oldCmd)
+    )
+    (progn
+      (initcommandversion)
+      (command cmdName)
+    )
+  )
+)
+
+(defun c:QS  () (CadSetup:RunSaveInRefEdit "_.QSAVE" T)      (princ)) ; QS  -> Quick Save (suspended -REFEDIT safe)
+(defun c:SV  () (CadSetup:RunSaveInRefEdit "_.QSAVE" T)      (princ)) ; SV  -> Quick Save (Ctrl+S equivalent)
+(defun c:SVC () (CadSetup:RunSaveInRefEdit "_.SAVEASCOPY" nil) (princ)) ; SVC -> Save incremental copy without changing active drawing
 (defun c:CL  () (initcommandversion) (command "_.CLOSE")       (princ)) ; CL  -> Close current active drawing window
 
 ;;; --- LAYER & VISIBILITY TOGGLES & WORKFLOW RESET ---------------------------

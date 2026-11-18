@@ -9,7 +9,7 @@
 //           (.NET 10 single-file build, no .csproj. AutoCAD references come
 //            from Directory.Build.props; the #:property lines above must stay
 //            at the very top of every DotNet_*.cs file)
-// Commands: SAVEASCOPY (aliased to SV in Commands/99_Aliases.lsp)
+// Commands: SAVEASCOPY (aliased to SVC in Commands/99_Aliases.lsp)
 // ==========================================================================
 
 using System;
@@ -31,7 +31,6 @@ namespace CadSetup.DotNet;
 public class SaveCopy
 {
     private static readonly Regex BracketNumberSuffix = new(@"^(.*\()(\d+)(\))$", RegexOptions.Compiled);
-    private static readonly Regex TrailingNumberSuffix = new(@"^(.*?)(\d+)$", RegexOptions.Compiled);
 
     /// <summary>
     /// Saves an incremented copy of the active drawing. For saved drawings, writes
@@ -114,7 +113,7 @@ public class SaveCopy
     }
 
     /// <summary>
-    /// Increments an existing trailing/bracketed number or appends " (1)" until
+    /// Increments an existing trailing bracketed number or appends " (1)" until
     /// an unused file path is found in <paramref name="folder"/>.
     /// </summary>
     internal static string GetNextAvailablePath(string folder, string stem, string ext)
@@ -140,15 +139,6 @@ public class SaveCopy
             string digits = bracketMatch.Groups[2].Value;
             string nextDigits = FormatIncremented(bracketNum, digits.Length);
             return bracketMatch.Groups[1].Value + nextDigits + bracketMatch.Groups[3].Value;
-        }
-
-        var trailingMatch = TrailingNumberSuffix.Match(stem);
-        if (trailingMatch.Success &&
-            long.TryParse(trailingMatch.Groups[2].Value, out long trailingNum))
-        {
-            string digits = trailingMatch.Groups[2].Value;
-            string nextDigits = FormatIncremented(trailingNum, digits.Length);
-            return trailingMatch.Groups[1].Value + nextDigits;
         }
 
         return stem + " (1)";

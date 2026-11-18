@@ -1952,71 +1952,23 @@
 )
 
 ;; CadSetup:EnsureLineLayersLoaded - Ensures standard line layers from Db_Layers.lsp if missing
-(defun CadSetup:EnsureLineLayersLoaded ( / allData count row lName )
-  (setq allData (if (boundp '*CadSetup-Layers-Data*) *CadSetup-Layers-Data* nil)
-        count 0)
-  (if allData
-    (foreach row allData
-      (setq lName (if (nth 0 row) (vl-princ-to-string (nth 0 row)) ""))
-      (if (wcmatch (strcase lName) "R-LINE-*")
-        (if (CadSetup:EnsureLayerFromDb lName)
-          (setq count (1+ count))
-        )
-      )
-    )
-  )
-  count
+(defun CadSetup:EnsureLineLayersLoaded ()
+  (CadSetup:EnsurePatternLayersLoaded "R-LINE-*")
 )
 
 ;; CadSetup:EnsureMaterialLayersLoaded - Ensures standard material layers from Db_Layers.lsp if missing
-(defun CadSetup:EnsureMaterialLayersLoaded ( / allData count row lName )
-  (setq allData (if (boundp '*CadSetup-Layers-Data*) *CadSetup-Layers-Data* nil)
-        count 0)
-  (if allData
-    (foreach row allData
-      (setq lName (if (nth 0 row) (vl-princ-to-string (nth 0 row)) ""))
-      (if (wcmatch (strcase lName) "R-MAT-*")
-        (if (CadSetup:EnsureLayerFromDb lName)
-          (setq count (1+ count))
-        )
-      )
-    )
-  )
-  count
+(defun CadSetup:EnsureMaterialLayersLoaded ()
+  (CadSetup:EnsurePatternLayersLoaded "R-MAT-*")
 )
 
 ;; CadSetup:EnsureAnnotationLayersLoaded - Ensures standard annotation layers from Db_Layers.lsp if missing
-(defun CadSetup:EnsureAnnotationLayersLoaded ( / allData count row lName )
-  (setq allData (if (boundp '*CadSetup-Layers-Data*) *CadSetup-Layers-Data* nil)
-        count 0)
-  (if allData
-    (foreach row allData
-      (setq lName (if (nth 0 row) (vl-princ-to-string (nth 0 row)) ""))
-      (if (wcmatch (strcase lName) "R-ANNO-*")
-        (if (CadSetup:EnsureLayerFromDb lName)
-          (setq count (1+ count))
-        )
-      )
-    )
-  )
-  count
+(defun CadSetup:EnsureAnnotationLayersLoaded ()
+  (CadSetup:EnsurePatternLayersLoaded "R-ANNO-*")
 )
 
 ;; CadSetup:EnsureHardwareLayersLoaded - Ensures standard hardware layers from Db_Layers.lsp if missing
-(defun CadSetup:EnsureHardwareLayersLoaded ( / allData count row lName )
-  (setq allData (if (boundp '*CadSetup-Layers-Data*) *CadSetup-Layers-Data* nil)
-        count 0)
-  (if allData
-    (foreach row allData
-      (setq lName (if (nth 0 row) (vl-princ-to-string (nth 0 row)) ""))
-      (if (wcmatch (strcase lName) "R-HARD-*")
-        (if (CadSetup:EnsureLayerFromDb lName)
-          (setq count (1+ count))
-        )
-      )
-    )
-  )
-  count
+(defun CadSetup:EnsureHardwareLayersLoaded ()
+  (CadSetup:EnsurePatternLayersLoaded "R-HARD-*")
 )
 
 ;; CadSetup:DrawPolyline - Sets current layer and launches native Polyline command with atomic undo

@@ -114,12 +114,61 @@
 )
 
 ;; ===========================================================================
+;; LAYER GROUP FILTER MANAGEMENT
+;; ===========================================================================
+
+;; Default Layer Properties Manager group name for database-loaded layers
+(if (not (boundp '*DEFAULT-LAYER-GROUP*))
+  (setq *DEFAULT-LAYER-GROUP* "CadSetup")
+)
+
+;; CadSetup:GetDefaultLayerGroupName - Returns configured group name or nil if disabled
+(defun CadSetup:GetDefaultLayerGroupName ()
+  (if (and (boundp '*DEFAULT-LAYER-GROUP*)
+           (= (type *DEFAULT-LAYER-GROUP*) 'STR)
+           (> (strlen *DEFAULT-LAYER-GROUP*) 0))
+    *DEFAULT-LAYER-GROUP*
+    nil
+  )
+)
+
+;; CadSetup:AddLayersToGroup - Adds a list of layer names to a Layer Properties Manager group filter
+;; Delegates to DotNet_LayerGroup.cs (CadSetup:NetAddLayersToGroup) when loaded.
+;; Returns integer count of newly added layers, or nil if unavailable/skipped.
+(defun CadSetup:AddLayersToGroup (groupName layerNames / cleanNames res)
+  (if (and groupName
+           (= (type groupName) 'STR)
+           (> (strlen groupName) 0)
+           layerNames
+           (listp layerNames)
+           (fboundp 'CadSetup:NetAddLayersToGroup))
+    (progn
+      (setq cleanNames nil)
+      (foreach lName layerNames
+        (if (and lName (= (type lName) 'STR) (> (strlen lName) 0))
+          (setq cleanNames (cons lName cleanNames))
+        )
+      )
+      (if cleanNames
+        (progn
+          (setq res (vl-catch-all-apply 'CadSetup:NetAddLayersToGroup
+                                        (list groupName (reverse cleanNames))))
+          (if (vl-catch-all-error-p res) nil res)
+        )
+        nil
+      )
+    )
+    nil
+  )
+)
+
+;; ===========================================================================
 ;; DATABASE LAYER LOADER
 ;; ===========================================================================
 
 ;; CadSetup:EnsureLayerFromDb - Loads and ensures layer with specifications from Database/Db_Layers.lsp
 ;; Returns T if layer exists or was successfully created from DB, nil otherwise.
-(defun CadSetup:EnsureLayerFromDb (layName / dbRow lName lCol lPlotCol lType lWt lPlot lHatch lHScale lHRot lTrans lLocked lDesc)
+(defun CadSetup:EnsureLayerFromDb (layName / dbRow lName lCol lPlotCol lType lWt lPlot lHatch lHScale lHRot lTrans lLocked lDesc grpName)
   (if (and layName (= (type layName) 'STR) (> (strlen layName) 0))
     (cond
       ;; Already exists in drawing database
@@ -144,7 +193,17 @@
              lTrans   (if (numberp (nth 9 dbRow)) (nth 9 dbRow) 0)
              lLocked  (nth 10 dbRow)
              lDesc    (if (nth 11 dbRow) (vl-princ-to-string (nth 11 dbRow)) ""))
-       (CadSetup:EnsureLayer lName lCol lPlotCol lType lWt lPlot lHatch lHScale lHRot lTrans lLocked lDesc)
+       (if (CadSetup:EnsureLayer lName lCol lPlotCol lType lWt lPlot lHatch lHScale lHRot lTrans lLocked lDesc)
+         (progn
+           (if (not *CadSetup-BatchLayerLoad*)
+             (if (setq grpName (CadSetup:GetDefaultLayerGroupName))
+               (CadSetup:AddLayersToGroup grpName (list lName))
+             )
+           )
+           T
+         )
+         nil
+       )
       )
       ;; Layer is not defined in Database/Db_Layers.lsp -> Refuse blind creation and notify
       (t
@@ -154,6 +213,32 @@
     )
     nil
   )
+)
+
+;; CadSetup:EnsurePatternLayersLoaded - Ensures all DB layers matching wildcard pattern exist
+;; and brings them into the default layer group in a single batch.
+(defun CadSetup:EnsurePatternLayersLoaded (pattern / *CadSetup-BatchLayerLoad* allData count row lName loadedNames grpName)
+  (setq *CadSetup-BatchLayerLoad* T
+        allData     (if (boundp '*CadSetup-Layers-Data*) *CadSetup-Layers-Data* nil)
+        count       0
+        loadedNames nil)
+  (if (and allData pattern (= (type pattern) 'STR))
+    (foreach row allData
+      (setq lName (if (nth 0 row) (vl-princ-to-string (nth 0 row)) ""))
+      (if (wcmatch (strcase lName) (strcase pattern))
+        (if (CadSetup:EnsureLayerFromDb lName)
+          (progn
+            (setq count (1+ count))
+            (setq loadedNames (cons lName loadedNames))
+          )
+        )
+      )
+    )
+  )
+  (if (and loadedNames (setq grpName (CadSetup:GetDefaultLayerGroupName)))
+    (CadSetup:AddLayersToGroup grpName (reverse loadedNames))
+  )
+  count
 )
 
 ;; ===========================================================================

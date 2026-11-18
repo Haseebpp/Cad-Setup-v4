@@ -7,7 +7,7 @@
 (vl-load-com)
 
 ;;; --------------------------------------------------------------------------
-;;; 1. AUTO BLOCK CREATION & UNIQUE BLOCK ENGINE (GB, DB, DSL, UB)
+;;; 1. AUTO BLOCK CREATION & UNIQUE BLOCK ENGINE (GB, DB, BIP, DSL, UB)
 ;;; --------------------------------------------------------------------------
 
 ;; CadSetup:FormatBlockTimestamp - Formats current date/time to "DD.MM.YYYY@HH.MM.SS"
@@ -275,6 +275,77 @@
       )
     )
   )
+)
+
+;; BIP : Block In-Place - Converts selected objects into an anonymous block in-place
+;; via CUTBASE / PASTEBLOCK with selectable bounding-box or custom base point.
+(defun c:BIP ( / *error* ss bbox minX minY maxX maxY kw basePt oldCmd oldOsm )
+  (defun *error* (msg)
+    (if oldOsm (setvar 'osmode oldOsm))
+    (if oldCmd (setvar 'cmdecho oldCmd))
+    (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*,*quit*")))
+      (princ (strcat "\n[BIP] Error: " msg))
+    )
+    (princ)
+  )
+
+  (setq oldCmd (getvar 'cmdecho)
+        oldOsm (getvar 'osmode))
+  (setvar 'cmdecho 0)
+
+  ;; 1. Prompt for selection (automatically uses PickFirst selection if already highlighted)
+  (princ "\nSelect objects to convert to block in-place [BIP]: ")
+  (if (setq ss (ssget ":L")) ; ":L" rejects objects on locked layers
+    (progn
+      ;; Calculate collective bounding box of selected objects in current UCS
+      (setq bbox (CadSetup:GetSsBoundingBox ss))
+      (if bbox
+        (progn
+          (setq minX (car (car bbox))
+                minY (cadr (car bbox))
+                maxX (car (cadr bbox))
+                maxY (cadr (cadr bbox)))
+
+          ;; 2. Prompt for Basepoint location (Default = BottomLeft)
+          (initget "BottomLeft BottomRight TopLeft TopRight Center Custom")
+          (setq kw (getkword "\nSpecify base point [BottomLeft/BottomRight/TopLeft/TopRight/Center/Custom] <BottomLeft>: "))
+          (if (not kw) (setq kw "BottomLeft"))
+
+          (setq basePt
+            (cond
+              ((= kw "BottomLeft")  (list minX minY 0.0))
+              ((= kw "BottomRight") (list maxX minY 0.0))
+              ((= kw "TopRight")    (list maxX maxY 0.0))
+              ((= kw "TopLeft")     (list minX maxY 0.0))
+              ((= kw "Center")      (list (/ (+ minX maxX) 2.0) (/ (+ minY maxY) 2.0) 0.0))
+              ((= kw "Custom")      (getpoint "\nPick custom base point: "))
+            )
+          )
+        )
+        (setq basePt (getpoint "\n[BIP] Could not compute bounding box. Pick custom base point: "))
+      )
+
+      ;; 3. Execute Clipboard Cut & Paste as Block
+      (if basePt
+        (progn
+          (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+          (setvar 'osmode 0) ; Disable OSnaps temporarily so PASTEBLOCK doesn't jump to nearby geometry
+          (command "_.CUTBASE" basePt ss ""
+                   "_.PASTEBLOCK" basePt)
+          (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+          (princ "\n[BIP] Block created in-place successfully.")
+        )
+        (princ "\n[BIP] Command cancelled: No base point specified.")
+      )
+    )
+    (princ "\n[BIP] No valid objects selected.")
+  )
+
+  ;; Restore system variables
+  (setvar 'osmode oldOsm)
+  (setvar 'cmdecho oldCmd)
+  (princ)
 )
 
 ;; DSL : Dynamic Stretch Linear - Auto-create dynamic block with Width & Height linear stretch (+ optional Top-Right Rotation grip)
@@ -1183,7 +1254,7 @@
 )
 
 ;; GUN : Group Unisolate - Regroup the GIS session objects into a block at World Origin and unisolate
-(defun c:GUN (/ *error* oldCmd oldAtt sess space marker ss all i e d parsed newVer newMod newName newEnt layName)
+(defun c:GUN (/ *error* oldCmd oldAtt sess space marker seed ss all i e d parsed newVer newMod newName newEnt layName)
   (defun *error* (msg)
     (if oldAtt (setvar 'attreq oldAtt))
     (if oldCmd (setvar 'cmdecho oldCmd))
@@ -1214,21 +1285,37 @@
     )
 
     (T
-     ;; 1. Collect surviving exploded objects
+     ;; 1. Collect surviving exploded objects and track the last surviving entity as tail seed
      (setq marker (cdr (assoc 'MARKER sess))
            ss     (ssadd))
      (foreach e (cdr (assoc 'ENTS sess))
-       (if (entget e) (ssadd e ss))
+       (if (entget e)
+         (progn
+           (ssadd e ss)
+           (setq seed e)
+         )
+       )
      )
 
-     ;; 2. Collect every object created after the explode in the same space
-     (if (setq all (ssget "_X" (list (cons 410 space))))
-       (repeat (setq i (sslength all))
-         (setq e (ssname all (setq i (1- i)))
-               d (entget e))
-         (if (and (/= (cdr (assoc 0 d)) "VIEWPORT")
+     ;; 2. Collect objects created after the explode via O(k) entnext tail walk
+     ;;    (falls back to ssget "_X" only if all original exploded objects were deleted)
+     (if seed
+       (while (setq seed (entnext seed))
+         (setq d (entget seed))
+         (if (and (not (member (cdr (assoc 0 d)) '("ATTRIB" "VERTEX" "SEQEND" "VIEWPORT")))
+                  (= (strcase (cdr (assoc 410 d))) (strcase space))
                   (CadSetup:HandleGreaterP (cdr (assoc 5 d)) marker))
-           (ssadd e ss)
+           (ssadd seed ss)
+         )
+       )
+       (if (setq all (ssget "_X" (list (cons 410 space))))
+         (repeat (setq i (sslength all))
+           (setq e (ssname all (setq i (1- i)))
+                 d (entget e))
+           (if (and (/= (cdr (assoc 0 d)) "VIEWPORT")
+                    (CadSetup:HandleGreaterP (cdr (assoc 5 d)) marker))
+             (ssadd e ss)
+           )
          )
        )
      )
@@ -1305,43 +1392,448 @@
 
 
 ;;; --------------------------------------------------------------------------
-;;; 1c. IN-PLACE REFERENCE EDITING (RA / REFEDITALL)
+;;; 1c. IN-PLACE BLOCK ISOLATION / SKETCHUP-STYLE COMPONENT EDITING (IB & IBNET)
 ;;; --------------------------------------------------------------------------
 ;; Workflow:
-;;   RA : Refedit All — In-place block / Xref editing with all objects editable.
-;;        Closes active refedit session (saving changes) if currently in one,
-;;        acquires target block (pre-selected or interactive pick), and opens
-;;        -REFEDIT with all objects checked out and attribute dialog suppressed.
+;;   IB    : SketchUp-style In-Place Block / Component / Xref editing powered by
+;;           AutoCAD native -REFEDIT orchestrated with a true nesting stack
+;;           (DotNet_IsolateBlock.cs -> RefEditIbEngine):
+;;           - Standard blocks, empty 0-entity blocks, ATTDEF blocks, Xrefs,
+;;             locked-layer blocks, and deeply nested [Deep] chains:
+;;             Drills inward with full step-back stack (Root -> A -> B -> C).
+;;           - Dynamic Blocks: Opens cleanly in BEDIT (and resumes parent on UN/BCLOSE).
+;;           - Unsupported transforms (non-uniform scale, MINSERT, *U anonymous):
+;;             Pre-flight rejected with clear message pointing to IBNET.
+;;   IBNET : Legacy custom DrawableOverrule engine (supports non-uniform scale,
+;;           sheared nested proxies, MINSERT, and *U anonymous blocks inline).
+;;   UN    : Step out 1 level (C -> B -> A -> Root), also on double-click outside.
+;;   UNA   : Cascade exit all levels back to Root.
+;;   IBD   : Discard current IB level edits and step back 1 level.
+;;   IBH   : Toggle "Hide Rest of Model" inside active IB / IBNET session.
 
-(defun c:RA ( / *error* GetGeomPt GetBlkName IsXref wasInRefedit ss ent hnd bname pt sel target oldexp oldos oldcmdecho)
-  (vl-load-com)
+;; Helper: Silently save & close an active native RefEdit session
+(defun CadSetup:IbCloseActiveRefedit ( / oldCmd oldExp )
+  (if (/= (getvar "REFEDITNAME") "")
+    (progn
+      (if (and (fboundp 'CadSetup:NetRefIbIsHideRest) (CadSetup:NetRefIbIsHideRest))
+        (command "_.UNISOLATEOBJECTS")
+      )
+      (if (fboundp 'CadSetup:NetRefIbBeforeClose)
+        (CadSetup:NetRefIbBeforeClose)
+      )
+      (setq oldCmd (getvar "CMDECHO")
+            oldExp (getvar "EXPERT"))
+      (setvar "CMDECHO" 0)
+      (setvar "EXPERT" 5)
+      (sssetfirst nil nil)
+      (command "_.refclose" "_S")
+      (while (> (getvar "CMDACTIVE") 0)
+        (command "_Y")
+      )
+      (setvar "EXPERT" oldExp)
+      (setvar "CMDECHO" oldCmd)
+    )
+  )
+  (= (getvar "REFEDITNAME") "")
+)
 
-  ;; Error handler to cleanly restore system variables if cancelled
+;; Helper: Silently discard & close an active native RefEdit session
+(defun CadSetup:IbDiscardActiveRefedit ( / oldCmd oldExp )
+  (if (/= (getvar "REFEDITNAME") "")
+    (progn
+      (if (and (fboundp 'CadSetup:NetRefIbIsHideRest) (CadSetup:NetRefIbIsHideRest))
+        (command "_.UNISOLATEOBJECTS")
+      )
+      (setq oldCmd (getvar "CMDECHO")
+            oldExp (getvar "EXPERT"))
+      (setvar "CMDECHO" 0)
+      (setvar "EXPERT" 5)
+      (sssetfirst nil nil)
+      (command "_.refclose" "_D")
+      (while (> (getvar "CMDACTIVE") 0)
+        (command "_Y")
+      )
+      (setvar "EXPERT" oldExp)
+      (setvar "CMDECHO" oldCmd)
+    )
+  )
+  (= (getvar "REFEDITNAME") "")
+)
+
+;; Helper: Isolate active -REFEDIT working set when IBH "Hide Rest of Model" is enabled
+(defun CadSetup:IbApplyHideRest ( / ss )
+  (if (and (fboundp 'CadSetup:NetRefIbGetWorkSetSs)
+           (setq ss (CadSetup:NetRefIbGetWorkSetSs)))
+    (progn
+      (sssetfirst nil nil)
+      (command "_.ISOLATEOBJECTS" ss "")
+      T
+    )
+    nil
+  )
+)
+
+;; Helper: Prompt-driven native -REFEDIT launcher (never leaks tokens to command line)
+(defun CadSetup:IbRunRefEdit ( targetEnt pt nextCount hasAtt / *error* tryOnce oldCmd oldExp oldOs oldNomutt oldPickFirst ok lastTrace allTraces missedRef zoomed )
   (defun *error* (msg)
-    (if oldos (setvar "OSMODE" oldos))
-    (if oldexp (setvar "EXPERT" oldexp))
-    (if oldcmdecho (setvar "CMDECHO" oldcmdecho))
-    (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
-      (princ (strcat "\nError: " msg))
+    (if zoomed       (vl-catch-all-apply 'command (list "_.ZOOM" "_P")))
+    (if oldPickFirst (setvar "PICKFIRST" oldPickFirst))
+    (if oldNomutt    (setvar "NOMUTT" oldNomutt))
+    (if oldOs        (setvar "OSMODE" oldOs))
+    (if oldExp       (setvar "EXPERT" oldExp))
+    (if oldCmd       (setvar "CMDECHO" oldCmd))
+    (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*,*quit*")))
+      (princ (strcat "\n[IB] RefEdit Error: " msg))
     )
     (princ)
   )
 
-  ;; Helper: Check if entity is an Xref
-  (defun IsXref (e / el blkName blkRec)
-    (if (and e (setq el (entget e)) (= (cdr (assoc 0 el)) "INSERT"))
+  (defun tryOnce ( mode doZoom / steps pr remNext refSent oldSize curPt )
+    (setq remNext   (if nextCount nextCount 0)
+          steps     0
+          refSent   nil
+          missedRef nil
+          lastTrace nil
+          zoomed    nil)
+
+    (if (and doZoom pt)
       (progn
-        (setq blkName (cdr (assoc 2 el)))
-        (if (setq blkRec (tblsearch "BLOCK" blkName))
-          (/= 0 (logand 4 (cdr (assoc 70 blkRec))))
-          nil
+        (setq oldSize (getvar "VIEWSIZE"))
+        (command "_.ZOOM" "_C" pt (max 1.0 (* 0.05 oldSize)))
+        (setq zoomed T)
+      )
+    )
+
+    (setq curPt pt)
+    (cond
+      ((and (= mode "LIST") targetEnt curPt) (setq refSent T) (command "_.-refedit" (list targetEnt curPt)))
+      ((and (= mode "PT") curPt)             (setq refSent T) (command "_.-refedit" curPt))
+      ((and (= mode "ENT") targetEnt)        (setq refSent T) (command "_.-refedit" targetEnt))
+      (T                                     (command "_.-refedit"))
+    )
+
+    (while (and (> (getvar "CMDACTIVE") 0) (< steps 32))
+      (setq steps     (1+ steps)
+            pr        (strcase (cond ((getvar "LASTPROMPT")) ("")))
+            lastTrace (cons pr lastTrace))
+      (cond
+        ((wcmatch pr "*SELECT REFERENCE*")
+         (if refSent
+           (progn
+             (setq missedRef T)
+             (command)
+           )
+           (progn
+             (setq refSent T)
+             (cond
+               ((and (= mode "LIST") targetEnt curPt) (command (list targetEnt curPt)))
+               ((and (= mode "PT") curPt)             (command curPt))
+               ((and (= mode "ENT") targetEnt)        (command targetEnt))
+               (T                                     (command))
+             )
+           )
+         )
         )
+        ((wcmatch pr "*OK/NEXT*,*NESTING LEVEL*")
+         (if (> remNext 0)
+           (progn (setq remNext (1- remNext)) (command "_Next"))
+           (command "_O")
+         )
+        )
+        ((wcmatch pr "*ALL/NESTED*")
+         (command "_A")
+        )
+        ((wcmatch pr "*ATTRIBUTE DEFINITION*")
+         (command (if (and hasAtt (> hasAtt 0)) "_Y" "_N"))
+        )
+        ((wcmatch pr "*AUTOMATICALLY SELECT*")
+         (command (if (wcmatch pr "*YES/NO*") "_Y" "_A"))
+        )
+        ((wcmatch pr "*YES/NO*")
+         (command "_Y")
+        )
+        ((wcmatch pr "*SELECT NESTED*")
+         (command "")
+        )
+        ((wcmatch pr "*ERROR*,*CANNOT*,*INVALID*,*NOT A VALID*")
+         (command)
+        )
+        (T
+         (command "")
+        )
+      )
+    )
+
+    (if zoomed
+      (progn
+        (setq zoomed nil)
+        (command "_.ZOOM" "_P")
+      )
+    )
+    (if (= (getvar "REFEDITNAME") "")
+      (progn
+        (setq allTraces (cons (list (if doZoom (strcat mode "+Z") mode) (reverse lastTrace)) allTraces))
+        nil
+      )
+      T
+    )
+  )
+
+  (setq oldCmd       (getvar "CMDECHO")
+        oldExp       (getvar "EXPERT")
+        oldOs        (getvar "OSMODE")
+        oldNomutt    (getvar "NOMUTT")
+        oldPickFirst (getvar "PICKFIRST"))
+
+  ;; Ensure AutoCAD locks non-working objects and dims background visibly
+  (vl-registry-write
+    (strcat "HKEY_CURRENT_USER\\" (vlax-product-key) "\\Profiles\\" (getvar "CPROFILE") "\\Dialogs\\RefeditDialog")
+    "LockObjects"
+    "1"
+  )
+  (if (or (null (getvar "XFADECTL")) (<= (getvar "XFADECTL") 0))
+    (setvar "XFADECTL" 50)
+  )
+
+  (sssetfirst nil nil)
+  (setvar "NOMUTT" 0)
+  (setvar "EXPERT" 5)
+  (setvar "OSMODE" 0)
+  ;; CMDECHO=1 ensures LASTPROMPT stays accurate for each -REFEDIT prompt
+  (setvar "CMDECHO" 1)
+
+  (setq ok        nil
+        allTraces nil)
+  ;; Attempt 1: Explicit (ename point) entsel pair
+  (if (and targetEnt pt)
+    (setq ok (tryOnce "LIST" nil))
+  )
+  ;; Attempt 2: Direct UCS pick point (avoids LISP list rejections on acedNEntSelP)
+  (if (and (not ok) pt)
+    (setq ok (tryOnce "PT" nil))
+  )
+  ;; Attempt 3: Tight zoom onto pt if viewport aperture missed geometry
+  (if (and (not ok) missedRef pt)
+    (setq ok (tryOnce "PT" T))
+  )
+  ;; Attempt 4: Bare ename (when non-nested root level)
+  (if (and (not ok) targetEnt (= (if nextCount nextCount 0) 0))
+    (setq ok (tryOnce "ENT" nil))
+  )
+
+  (setvar "PICKFIRST" oldPickFirst)
+  (setvar "NOMUTT" oldNomutt)
+  (setvar "OSMODE" oldOs)
+  (setvar "EXPERT" oldExp)
+  (setvar "CMDECHO" oldCmd)
+
+  (if (and (not ok) allTraces)
+    (princ (strcat "\n[IB -REFEDIT Trace]: " (vl-princ-to-string (reverse allTraces))))
+  )
+  ok
+)
+
+;; Helper: Execute -REFEDIT open from NetRefIb tuple (verb rootHandle ptUcs nextCount hasAtt targetName rehide breadcrumb level)
+(defun CadSetup:RefIbOpenFromParams ( res quiet / verb hnd target ptUcs nextCount hasAtt blkName rehide ok afterRes )
+  (if (and res (listp res)
+           (or (= (car res) "OPEN_REFEDIT") (= (car res) "REOPEN")))
+    (progn
+      (setq verb      (car res)
+            hnd       (cadr res)
+            ptUcs     (caddr res)
+            nextCount (cadddr res)
+            hasAtt    (nth 4 res)
+            blkName   (nth 5 res)
+            rehide    (nth 6 res)
+            target    (if (and hnd (/= hnd "")) (handent hnd) nil))
+      (setq ok (CadSetup:IbRunRefEdit target ptUcs nextCount hasAtt))
+      (setq afterRes (if (fboundp 'CadSetup:NetRefIbAfterOpen)
+                       (CadSetup:NetRefIbAfterOpen (if ok 1 0))
+                       nil))
+      (if (and ok rehide)
+        (CadSetup:IbApplyHideRest)
+      )
+      (if (and (not quiet) afterRes (listp afterRes) (cadr afterRes) (/= (cadr afterRes) ""))
+        (princ (strcat "\n" (vl-string-left-trim "\r\n" (cadr afterRes))))
+      )
+      ok
+    )
+    (progn
+      (if (and res (listp res) (= (car res) "ERR") (cadr res))
+        (princ (strcat "\n" (cadr res)))
       )
       nil
     )
   )
+)
 
-  ;; Helper: Get the true (effective) block name
+;; Helper: Dispatch structured instruction list returned by RefEditIbEngine (primary IB)
+(defun CadSetup:RefIbDispatchResult ( res / code a1 oldBlkLock )
+  (if (and res (listp res))
+    (progn
+      (setq code (car res)
+            a1   (cadr res))
+      (cond
+        ((or (= code "OPEN_REFEDIT") (= code "REOPEN"))
+         (CadSetup:RefIbOpenFromParams res nil)
+        )
+        ((= code "CLOSE_TO_DRILL")
+         (if (CadSetup:IbCloseActiveRefedit)
+           (if (fboundp 'CadSetup:NetRefIbResolvePending)
+             (CadSetup:RefIbOpenFromParams (CadSetup:NetRefIbResolvePending) nil)
+           )
+           (princ "\n[IB] Failed to save current level before drilling inward.")
+         )
+        )
+        ((= code "CLOSE_TO_SWITCH")
+         (if (CadSetup:IbCloseActiveRefedit)
+           (if (fboundp 'CadSetup:NetRefIbResolvePending)
+             (CadSetup:RefIbOpenFromParams (CadSetup:NetRefIbResolvePending) nil)
+           )
+           (princ "\n[IB] Failed to save current level before switching blocks.")
+         )
+        )
+        ((= code "CLOSE_TO_BEDIT")
+         (if (CadSetup:IbCloseActiveRefedit)
+           (progn
+             (setq oldBlkLock (getvar "BLOCKEDITLOCK"))
+             (setvar "BLOCKEDITLOCK" 0)
+             (princ (strcat "\n[IB] Dynamic Block: Opening \"" a1 "\" in Block Editor..."))
+             (command "._BEDIT" a1)
+             (if oldBlkLock (setvar "BLOCKEDITLOCK" oldBlkLock))
+           )
+           (princ "\n[IB] Failed to save current level before opening BEDIT.")
+         )
+        )
+        ((= code "CLOSE_TO_XOPEN")
+         (if (CadSetup:IbCloseActiveRefedit)
+           (progn
+             (if (fboundp 'CadSetup:NetRefIbAfterCloseOne)
+               (CadSetup:NetRefIbAfterCloseOne)
+             )
+             (if (and a1 (/= a1 ""))
+               (command "._XOPEN" a1)
+             )
+           )
+         )
+        )
+        ((= code "BEDIT")
+         (setq oldBlkLock (getvar "BLOCKEDITLOCK"))
+         (setvar "BLOCKEDITLOCK" 0)
+         (if (and a1 (/= a1 ""))
+           (progn
+             (princ (strcat "\n[IB] Dynamic Block: Opening \"" a1 "\" in Block Editor..."))
+             (command "._BEDIT" a1)
+           )
+           (command "._BEDIT")
+         )
+         (if oldBlkLock (setvar "BLOCKEDITLOCK" oldBlkLock))
+        )
+        ((= code "XOPEN")
+         (if (and a1 (/= a1 ""))
+           (command "._XOPEN" a1)
+         )
+        )
+        ((= code "OK")
+         (if a1 (princ a1))
+        )
+        ((= code "ERR")
+         (if a1 (princ (strcat "\n" (vl-string-left-trim "\r\n" a1))))
+        )
+        ((= code "NOOP")
+         nil
+        )
+      )
+    )
+  )
+)
+
+;; Helper: Dispatch structured instruction list returned by legacy IsolateBlockEngine (IBNET)
+(defun CadSetup:IbDispatchResult ( res / code a1 a2 a3 oldBlkLock )
+  (if (and res (listp res))
+    (progn
+      (setq code (car res)
+            a1   (cadr res)
+            a2   (caddr res)
+            a3   (cadddr res))
+      (cond
+        ((= code "OK")
+         (if a1 (princ a1))
+        )
+        ((= code "ERR")
+         (if a1 (princ (strcat "\n" a1)))
+        )
+        ((= code "NOOP")
+         nil
+        )
+        ((= code "BEDIT")
+         (setq oldBlkLock (getvar "BLOCKEDITLOCK"))
+         (setvar "BLOCKEDITLOCK" 0)
+         (if (and a1 (/= a1 ""))
+           (progn
+             (princ (strcat "\n[IB] Dynamic Block: Opening \"" a1 "\" in Block Editor..."))
+             (command "._BEDIT" a1)
+           )
+           (command "._BEDIT")
+         )
+         (if oldBlkLock (setvar "BLOCKEDITLOCK" oldBlkLock))
+        )
+        ((= code "XOPEN")
+         (if (and a1 (/= a1 ""))
+           (command "._XOPEN" a1)
+         )
+        )
+        ((= code "REFEDIT_HANDLE")
+         (CadSetup:IbRunRefEdit (handent a1) nil 0 a2)
+        )
+        ((= code "REFEDIT_PT")
+         (CadSetup:IbRunRefEdit nil a1 a2 a3)
+        )
+        ((= code "REFEDIT_SWITCH_HANDLE")
+         (if (CadSetup:IbCloseActiveRefedit)
+           (CadSetup:IbDispatchResult (CadSetup:NetIbEnterHandle a1))
+         )
+        )
+        ((= code "REFEDIT_CLOSE_TO_BEDIT")
+         (if (CadSetup:IbCloseActiveRefedit)
+           (progn
+             (setvar "BLOCKEDITLOCK" 0)
+             (princ (strcat "\n[IB] Dynamic Block: Opening \"" a1 "\" in Block Editor..."))
+             (command "._BEDIT" a1)
+           )
+         )
+        )
+        ((= code "REFEDIT_CLOSE_TO_NEXT")
+         (if (CadSetup:IbCloseActiveRefedit)
+           (CadSetup:IbRunRefEdit nil a1 a2 a3)
+         )
+        )
+      )
+    )
+  )
+)
+
+;; Pure-LISP emergency fallback if DotNet_IsolateBlock.cs is not loaded
+(defun CadSetup:IbFallbackLisp ( / *error* GetGeomPt GetBlkName IsDynamicBlk wasInRefedit ss ent d cols rows
+                                   hnd bname isDyn pt sel target oldCmd oldBlkLock )
+  (defun *error* (msg)
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*,*quit*")))
+      (princ (strcat "\n[IB] Error: " msg))
+    )
+    (princ)
+  )
+
+  (defun IsDynamicBlk (e / obj)
+    (if (and e (entget e) (= (cdr (assoc 0 (entget e))) "INSERT"))
+      (progn
+        (setq obj (vlax-ename->vla-object e))
+        (and (vlax-property-available-p obj 'IsDynamicBlock)
+             (= (vla-get-IsDynamicBlock obj) :vlax-true))
+      )
+    )
+  )
+
   (defun GetBlkName (e / obj)
     (setq obj (vlax-ename->vla-object e))
     (if (vlax-property-available-p obj 'EffectiveName)
@@ -1350,11 +1842,9 @@
     )
   )
 
-  ;; Helper: Find a real point on the nested block's visible geometry
-  ;; so -REFEDIT can hit it accurately after REFCLOSE merges it back.
   (defun GetGeomPt (insEnt / insData bName b0 dxf10 dxf210 dxf41 dxf42 dxf43 dxf50
-                            blkDef subEnt subObj minPt maxPt ptLocal
-                            c s x1 y1 z1 vx vy vz pWCS)
+                             blkDef subEnt subType pStart pEnd midParam ptLocal
+                             c s x1 y1 z1 vx vy vz pWCS minPt maxPt)
     (setq insData (entget insEnt)
           bName   (cdr (assoc 2 insData))
           dxf10   (cdr (assoc 10 insData))
@@ -1365,164 +1855,289 @@
           dxf50   (cdr (assoc 50 insData))
           blkDef  (tblobjname "BLOCK" bName)
           b0      (cdr (assoc 10 (entget blkDef)))
-          subEnt  (entnext blkDef)
-    )
-    ;; Loop through sub-entities inside the block definition to find a valid bounding box
+          subEnt  (entnext blkDef))
     (while (and subEnt (not ptLocal))
-      (if (and (not (member (cdr (assoc 0 (entget subEnt))) '("ATTDEF" "SEQEND")))
-               (/= (cdr (assoc 60 (entget subEnt))) 1)) ; Skip invisible geometry
-        (if (not (vl-catch-all-error-p
-                   (vl-catch-all-apply 'vla-getboundingbox
-                     (list (vlax-ename->vla-object subEnt) 'minPt 'maxPt))))
-          (setq ptLocal (vlax-safearray->list minPt))
+      (setq subType (cdr (assoc 0 (entget subEnt))))
+      (if (and (not (member subType '("ATTDEF" "SEQEND")))
+               (/= (cdr (assoc 60 (entget subEnt))) 1))
+        (if (and (not (vl-catch-all-error-p
+                        (setq pStart (vl-catch-all-apply 'vlax-curve-getStartParam (list subEnt)))))
+                 (not (vl-catch-all-error-p
+                        (setq pEnd (vl-catch-all-apply 'vlax-curve-getEndParam (list subEnt)))))
+                 pStart pEnd)
+          (progn
+            (setq midParam (if (wcmatch subType "*POLYLINE")
+                             (+ pStart (min 0.5 (* 0.5 (- pEnd pStart))))
+                             (* 0.5 (+ pStart pEnd))))
+            (setq ptLocal (vl-catch-all-apply 'vlax-curve-getPointAtParam (list subEnt midParam)))
+            (if (vl-catch-all-error-p ptLocal) (setq ptLocal nil))
+          )
         )
       )
       (setq subEnt (entnext subEnt))
     )
     (if ptLocal
       (progn
-        ;; Transform local block definition point to Modelspace UCS
         (setq ptLocal (mapcar '- ptLocal b0)
-              x1 (* (car ptLocal) dxf41)
-              y1 (* (cadr ptLocal) dxf42)
-              z1 (* (caddr ptLocal) dxf43)
-              c  (cos dxf50)
-              s  (sin dxf50)
-              vx (- (* x1 c) (* y1 s))
-              vy (+ (* x1 s) (* y1 c))
-              vz z1
-              pWCS (trans (mapcar '+ dxf10 (list vx vy vz)) dxf210 0)
-        )
-        (trans pWCS 0 1) ; Return in current UCS
+              x1 (* (car ptLocal) dxf41) y1 (* (cadr ptLocal) dxf42) z1 (* (caddr ptLocal) dxf43)
+              c (cos dxf50) s (sin dxf50)
+              vx (- (* x1 c) (* y1 s)) vy (+ (* x1 s) (* y1 c)) vz z1
+              pWCS (trans (mapcar '+ dxf10 (list vx vy vz)) dxf210 0))
+        (trans pWCS 0 1)
       )
-      ;; Fallback to bounding box of the insert itself
-      (if (not (vl-catch-all-error-p
-                 (vl-catch-all-apply 'vla-getboundingbox
-                   (list (vlax-ename->vla-object insEnt) 'minPt 'maxPt))))
-        (trans (vlax-safearray->list minPt) 0 1)
+      (if (not (vl-catch-all-error-p (vl-catch-all-apply 'vla-getboundingbox (list (vlax-ename->vla-object insEnt) 'minPt 'maxPt))))
+        (trans (mapcar '(lambda (a b) (* 0.5 (+ a b))) (vlax-safearray->list minPt) (vlax-safearray->list maxPt)) 0 1)
         (trans dxf10 dxf210 1)
       )
     )
   )
 
-  ;; -------------------------------------------------------------------------
-  ;; 1. Acquire target block/Xref (Pre-selected or Prompted)
-  ;; -------------------------------------------------------------------------
+  (setq oldCmd (getvar "CMDECHO"))
   (cond
-    ;; Case 1: Block was pre-selected (or double-clicked) before running RA
     ((setq ss (ssget "_I" '((0 . "INSERT"))))
-     (setq ent   (ssname ss 0)
-           hnd   (cdr (assoc 5 (entget ent)))
-           bname (GetBlkName ent)
-           pt    (GetGeomPt ent)
-     )
+     (setq ent (ssname ss 0)
+           pt  (GetGeomPt ent))
     )
-    ;; Case 2: Prompt user to click a block
-    ((setq sel (entsel "\nSelect block or Xref to Refedit All: "))
+    ((setq sel (entsel "\n[IB] Select block or Xref to isolate: "))
      (if (= (cdr (assoc 0 (entget (car sel)))) "INSERT")
-       (setq ent   (car sel)
-             hnd   (cdr (assoc 5 (entget ent)))
-             bname (GetBlkName ent)
-             pt    (cadr sel) ; Exact click point on the geometry
-       )
-       (princ "\nSelected object is not a block or Xref.")
+       (setq ent (car sel)
+             pt  (cadr sel))
+       (princ "\n[IB] Selected object is not a block or Xref.")
      )
     )
   )
 
-  ;; -------------------------------------------------------------------------
-  ;; 2. Close active Refedit (if open) and route to BEDIT or REFEDIT
-  ;; -------------------------------------------------------------------------
-  (if (or hnd pt)
+  (if ent
     (progn
-      (setq wasInRefedit (/= (getvar "REFEDITNAME") ""))
-      (setq oldcmdecho (getvar "CMDECHO")
-            oldexp     (getvar "EXPERT")
-            oldos      (getvar "OSMODE")
-      )
-      (setvar "CMDECHO" 0)
-      (setvar "EXPERT" 5)
-
-      ;; Clear selection set so REFCLOSE doesn't get blocked
-      (sssetfirst nil nil)
-
-      ;; If currently inside a REFEDIT session, save and exit silently
-      (if wasInRefedit
+      (setq d     (entget ent)
+            hnd   (cdr (assoc 5 d))
+            cols  (cdr (assoc 70 d))
+            rows  (cdr (assoc 71 d))
+            bname (GetBlkName ent)
+            isDyn (IsDynamicBlk ent))
+      (if (or (and cols (> cols 1)) (and rows (> rows 1)))
+        (princ "\n[IB] MINSERT arrays require DotNet_IsolateBlock.cs (run DNB to build).")
         (progn
-          (command "_.refclose" "_S")
-          (while (> (getvar "CMDACTIVE") 0) (command "_Y"))
-        )
-      )
-
-      ;; ---------------------------------------------------------------------
-      ;; 3. Open target block:
-      ;;    If double-clicked/selected inside Refedit: Open in Block Editor (BEDIT)
-      ;;    Otherwise (outside Refedit, or target is Xref): Open in -REFEDIT
-      ;; ---------------------------------------------------------------------
-      (if (and wasInRefedit (not (IsXref ent)))
-        (progn
-          ;; Double-clicked / selected a block while inside REFEDIT:
-          ;; Open in Block Editor (BEDIT) instead of nested Refedit
-          (setvar "OSMODE" oldos)
-          (setvar "EXPERT" oldexp)
-          (setvar "CMDECHO" oldcmdecho)
-          (setvar "BLOCKEDITLOCK" 0)
-          (if (and bname (/= bname ""))
+          (setq wasInRefedit (/= (getvar "REFEDITNAME") ""))
+          (if wasInRefedit (CadSetup:IbCloseActiveRefedit))
+          (if isDyn
             (progn
-              (princ (strcat "\n[RA] Inside Refedit: Opening '" bname "' in Block Editor..."))
+              (setq oldBlkLock (getvar "BLOCKEDITLOCK"))
+              (setvar "BLOCKEDITLOCK" 0)
               (command "._BEDIT" bname)
+              (if oldBlkLock (setvar "BLOCKEDITLOCK" oldBlkLock))
             )
-            (command "._BEDIT")
-          )
-        )
-        (progn
-          ;; Ensure AutoCAD locks objects not in working set via profile registry
-          (vl-registry-write
-            (strcat "HKEY_CURRENT_USER\\" (vlax-product-key) "\\Profiles\\" (getvar "CPROFILE") "\\Dialogs\\RefeditDialog")
-            "LockObjects"
-            "1"
-          )
-          ;; Ensure background objects visibly dim/fade (default to 50% if turned off)
-          (if (and (getvar "XFADECTL") (= (getvar "XFADECTL") 0))
-            (setvar "XFADECTL" 50)
-          )
-
-          (cond
-            ;; BRANCH A: Target was an external top-level block (Handle still exists)
-            ((and hnd (setq target (handent hnd)) (entget target))
-             (sssetfirst nil (ssadd target))
-             (command "_.-refedit" "_O" "_A" "_N")
-            )
-
-            ;; BRANCH B: Target was nested inside previous Refedit session
-            (pt
-             (setvar "OSMODE" 0) ; Disable Osnaps so point selection is exact
-             
-             ;; Start -REFEDIT at the nested block's geometry coordinate,
-             ;; step down with "_Next" to bypass the parent level, and accept:
-             (command "_.-refedit" pt "_Next" "_O" "_A" "_N")
-             
-             ;; Safety fallback: If the command is still active, clean up prompts
-             (while (> (getvar "CMDACTIVE") 0)
-               (command "")
-             )
+            (if (and hnd (setq target (handent hnd)) (entget target))
+              (CadSetup:IbRunRefEdit target nil 0 0)
+              (CadSetup:IbRunRefEdit nil pt 1 0)
             )
           )
-
-          ;; Restore system variables
-          (setvar "OSMODE" oldos)
-          (setvar "EXPERT" oldexp)
-          (setvar "CMDECHO" oldcmdecho)
         )
       )
+    )
+  )
+  (if oldCmd (setvar "CMDECHO" oldCmd))
+  (princ)
+)
+
+;; IB : Isolate Block — Primary -REFEDIT-orchestrated SketchUp-style component editor
+(defun c:IB ( / *error* oldCmd res )
+  (vl-load-com)
+  (defun *error* (msg)
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*,*quit*")))
+      (princ (strcat "\n[IB] Error: " msg))
+    )
+    (princ)
+  )
+
+  (setq oldCmd (getvar "CMDECHO"))
+  (setvar "CMDECHO" 0)
+
+  (cond
+    ;; Warn cleanly if legacy IBNET DrawableOverrule session is already open
+    ((and (fboundp 'CadSetup:NetIbIsActive) (CadSetup:NetIbIsActive))
+     (princ "\n[IB] Legacy IBNET session is active. Use IBNET to drill further or UN/UNA to exit first.")
+    )
+    ((fboundp 'CadSetup:NetRefIbEnter)
+     (setq res (CadSetup:NetRefIbEnter))
+     (CadSetup:RefIbDispatchResult res)
+    )
+    (T
+     (CadSetup:IbFallbackLisp)
+    )
+  )
+
+  (setvar "CMDECHO" oldCmd)
+  (princ)
+)
+
+;; IBNET : Legacy custom DrawableOverrule engine (non-uniform scale, MINSERT, *U, sheared proxies)
+(defun c:IBNET ( / *error* oldCmd res )
+  (vl-load-com)
+  (defun *error* (msg)
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*,*quit*")))
+      (princ (strcat "\n[IBNET] Error: " msg))
+    )
+    (princ)
+  )
+
+  (setq oldCmd (getvar "CMDECHO"))
+  (setvar "CMDECHO" 0)
+
+  (if (fboundp 'CadSetup:NetIbEnter)
+    (progn
+      (setq res (CadSetup:NetIbEnter))
+      (CadSetup:IbDispatchResult res)
+    )
+    (CadSetup:IbFallbackLisp)
+  )
+
+  (setvar "CMDECHO" oldCmd)
+  (princ)
+)
+
+;; IB-RESUME : Internal idle callback to resume suspended -REFEDIT stack after manual BCLOSE
+(defun c:IB-RESUME ( / *error* oldCmd res )
+  (defun *error* (msg)
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (princ)
+  )
+  (setq oldCmd (getvar "CMDECHO"))
+  (setvar "CMDECHO" 0)
+  (if (and (fboundp 'CadSetup:NetRefIbResumeBedit)
+           (= (getvar "REFEDITNAME") "")
+           (/= (getvar "BLOCKEDITOR") 1)
+           (setq res (CadSetup:NetRefIbResumeBedit)))
+    (CadSetup:RefIbOpenFromParams res nil)
+  )
+  (setvar "CMDECHO" oldCmd)
+  (princ)
+)
+
+;; IBD : Discard edits in active IB / IBNET level and step back 1 level
+(defun c:IBD ( / *error* oldCmd res discRes )
+  (defun *error* (msg)
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*,*quit*")))
+      (princ (strcat "\n[IBD] Error: " msg))
+    )
+    (princ)
+  )
+
+  (setq oldCmd (getvar "CMDECHO"))
+  (setvar "CMDECHO" 0)
+
+  (cond
+    ;; 1. Primary -REFEDIT session (with or without IB stack)
+    ((/= (getvar "REFEDITNAME") "")
+     (if (CadSetup:IbDiscardActiveRefedit)
+       (if (and (fboundp 'CadSetup:NetRefIbAfterDiscard)
+                (setq discRes (CadSetup:NetRefIbAfterDiscard)))
+         (if (= (car discRes) "REOPEN")
+           (if (CadSetup:RefIbOpenFromParams discRes T)
+             (princ (strcat "\n[IBD] Discarded changes -> stepped back to \"" (nth 5 discRes) "\" (" (nth 7 discRes) ")."))
+             (princ (strcat "\n[IBD] Discarded changes, but failed to reopen parent \"" (nth 5 discRes) "\"."))
+           )
+           (princ (strcat "\n[IBD] Discarded changes & exited \"" (cadr discRes) "\" to Root."))
+         )
+         (princ "\n[IBD] Discarded native RefEdit session.")
+       )
+       (princ "\n[IBD] Failed to discard active RefEdit session.")
+     )
+    )
+
+    ;; 2. Legacy IBNET session
+    ((and (fboundp 'CadSetup:NetIbDiscard) (setq res (CadSetup:NetIbDiscard)))
+     (princ (strcat "\n[IBD] " (cadr res) "."))
+    )
+
+    (T
+     (princ "\n[IBD] No active IB session to discard.")
+    )
+  )
+
+  (setvar "CMDECHO" oldCmd)
+  (princ)
+)
+
+;; IBH : Toggle SketchUp-style "Hide Rest of Model" during active IB / IBNET session
+(defun c:IBH ( / *error* oldCmd res )
+  (defun *error* (msg)
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (princ)
+  )
+
+  (setq oldCmd (getvar "CMDECHO"))
+  (setvar "CMDECHO" 0)
+
+  (cond
+    ((and (/= (getvar "REFEDITNAME") "")
+          (fboundp 'CadSetup:NetRefIbHasStack)
+          (CadSetup:NetRefIbHasStack)
+          (fboundp 'CadSetup:NetRefIbToggleHideRest))
+     (setq res (CadSetup:NetRefIbToggleHideRest))
+     (if (and res (car res))
+       (progn
+         (CadSetup:IbApplyHideRest)
+         (princ "\n[IBH] Hide Rest of Model: ON.")
+       )
+       (progn
+         (command "_.UNISOLATEOBJECTS")
+         (princ "\n[IBH] Hide Rest of Model: OFF.")
+       )
+     )
+    )
+
+    ((and (fboundp 'CadSetup:NetIbIsActive) (CadSetup:NetIbIsActive)
+          (fboundp 'CadSetup:NetIbToggleHideRest))
+     (setq res (CadSetup:NetIbToggleHideRest))
+     (if (= res "NO_SESSION")
+       (princ "\n[IBH] No active IB session.")
+     )
+    )
+
+    (T
+     (princ "\n[IBH] No active IB session.")
+    )
+  )
+
+  (setvar "CMDECHO" oldCmd)
+  (princ)
+)
+
+;; IBSTATUS : Display current IB / IBNET nesting stack status
+(defun c:IBSTATUS ( / st refName )
+  (setq refName (getvar "REFEDITNAME"))
+  (cond
+    ((and (fboundp 'CadSetup:NetRefIbStatus) (setq st (CadSetup:NetRefIbStatus)))
+     (princ (strcat "\n[IB -REFEDIT] Level " (itoa (car st)) ": " (cadr st)
+                    " | Hide Rest: " (if (caddr st) "ON" "OFF")
+                    (if (cadddr st) " [Suspended in BEDIT]" "")))
+    )
+    ((and refName (/= refName ""))
+     (princ (strcat "\n[IB -REFEDIT] Native RefEdit active: \"" refName "\"."))
+    )
+    ((and (fboundp 'CadSetup:NetIbStatus) (setq st (CadSetup:NetIbStatus)))
+     (princ (strcat "\n[IBNET] Level " (itoa (car st)) ": " (cadr st)
+                    " | Hide Rest: " (if (caddr st) "ON" "OFF")))
+    )
+    (T
+     (princ "\n[IB] At root canvas (no active IB session).")
     )
   )
   (princ)
 )
 
-;; Command Aliases for In-Place Refedit All
-(defun c:REFEDITALL  () (c:RA))
-(defun c:REFEDIT-ALL () (c:RA))
+;; Command Aliases for Isolate Block (Primary -REFEDIT & Legacy IBNET)
+(defun c:IB-LEGACY     () (c:IBNET))
+(defun c:ISOLATEBLOCK  () (c:IB))
+(defun c:ISOLATE-BLOCK () (c:IB))
+(defun c:REFEDITALL    () (c:IB))
+(defun c:REFEDIT-ALL   () (c:IB))
+(defun c:IB-DISCARD    () (c:IBD))
+(defun c:IB-HIDE       () (c:IBH))
 
 
 ;;; --------------------------------------------------------------------------
@@ -2434,6 +3049,6 @@
 
 
 (if *CadSetup-Debug*
-  (princ "\n[03_Blocks.lsp] Block creation (GB/G, DB, DSL, UB [Unique Block]), transforms (RB, RBH/RH, RBV/RV), and Visual Joinery Palette loaded.")
+  (princ "\n[03_Blocks.lsp] Block creation (GB/G, DB, BIP, DSL, UB [Unique Block]), transforms (RB, RBH/RH, RBV/RV), and Visual Joinery Palette loaded.")
 )
 (princ)

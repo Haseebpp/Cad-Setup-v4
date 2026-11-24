@@ -30,9 +30,9 @@
 ;; 2. TIERED ARCHITECTURAL SUITE LOADER
 ;; ===========================================================================
 
-;; Helper: Loads all *.lsp files from a subdirectory sorted alphabetically
+;; Helper: Loads all *.lsp files from a subdirectory (and nested project subfolders) sorted alphabetically
 ;; Returns list: (successCount errorCount)
-(defun CadSetup:LoadFolder (subDirName label / baseDir folderPath files fName fullPath res count errCount)
+(defun CadSetup:LoadFolder (subDirName label / baseDir folderPath files subDirs subDir subRes fName fullPath res count errCount)
   (setq baseDir (CadSetup:GetDir))
   (setq count 0 errCount 0)
   (if (and baseDir (vl-file-directory-p baseDir))
@@ -63,6 +63,18 @@
                 )
               )
             )
+          )
+
+          ;; Recursively load nested command project subfolders (sorted alphabetically)
+          (setq subDirs (vl-remove-if
+                          (function (lambda (d) (or (= d ".") (= d ".."))))
+                          (vl-directory-files folderPath nil -1)))
+          (setq subDirs (vl-sort subDirs (function (lambda (a b) (< (strcase a) (strcase b))))))
+          (foreach subDir subDirs
+            (setq subRes (CadSetup:LoadFolder (strcat subDirName "\\" subDir)
+                                              (strcat label " / " subDir)))
+            (setq count    (+ count (car subRes))
+                  errCount (+ errCount (cadr subRes)))
           )
         )
         (progn

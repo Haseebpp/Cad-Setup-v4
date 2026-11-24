@@ -388,10 +388,10 @@
 
 ;; CadSetup:CloseActiveEditor - Single-pass silent save & close for RefEdit, Block Editor, or IB.
 ;; Returns (T statusMsg), (nil errMsg), or nil when no editor is active.
-(defun CadSetup:CloseActiveEditor ( / refName res refRes ok )
+(defun CadSetup:CloseActiveEditor ( / refName refRes ok )
   (setq refName (getvar "REFEDITNAME"))
   (cond
-    ;; 1. Active RefEdit session (blocks and external Xrefs, plus primary IB -REFEDIT stack)
+    ;; 1. Active RefEdit session (blocks and external Xrefs, plus IB -REFEDIT stack)
     ((and refName (/= refName ""))
      (if (and (fboundp 'CadSetup:NetRefIbIsHideRest) (CadSetup:NetRefIbIsHideRest))
        (command "_.UNISOLATEOBJECTS")
@@ -406,37 +406,21 @@
        (command "_Y")
      )
      (if (= (getvar "REFEDITNAME") "")
-       (cond
-         ;; Primary -REFEDIT IB stack: reopen parent level or report exit to Root
-         ((and (fboundp 'CadSetup:NetRefIbAfterCloseOne)
-               (setq refRes (CadSetup:NetRefIbAfterCloseOne)))
-          (if (= (car refRes) "REOPEN")
-            (progn
-              (setq ok (if (fboundp 'CadSetup:RefIbOpenFromParams)
-                         (CadSetup:RefIbOpenFromParams refRes T)
-                         nil))
-              (if ok
-                (list T (strcat "IB stepped back -> L" (itoa (nth 8 refRes)) " \"" (nth 5 refRes) "\" (" (nth 7 refRes) ")"))
-                (list nil (strcat "Failed to reopen parent block \"" (nth 5 refRes) "\""))
-              )
-            )
-            (if (and (fboundp 'CadSetup:NetIbResumeAfterExternal)
-                     (setq res (CadSetup:NetIbResumeAfterExternal))
-                     (car res))
-              (list T (strcat "RefEdit saved & closed -> " (cadr res)))
-              (list T (strcat "IB saved & closed \"" (cadr refRes) "\" to Root"))
-            )
-          )
+       (if (and (fboundp 'CadSetup:NetRefIbAfterCloseOne)
+                (setq refRes (CadSetup:NetRefIbAfterCloseOne)))
+         (if (= (car refRes) "REOPEN")
+           (progn
+             (setq ok (if (fboundp 'CadSetup:RefIbOpenFromParams)
+                        (CadSetup:RefIbOpenFromParams refRes T)
+                        nil))
+             (if ok
+               (list T (strcat "IB stepped back -> L" (itoa (nth 8 refRes)) " \"" (nth 5 refRes) "\" (" (nth 7 refRes) ")"))
+               (list nil (strcat "Failed to reopen parent block \"" (nth 5 refRes) "\""))
+             )
+           )
+           (list T (strcat "IB saved & closed \"" (cadr refRes) "\" to Root"))
          )
-         ;; Legacy IBNET external-Xref resume or plain manual RefEdit
-         ((and (fboundp 'CadSetup:NetIbResumeAfterExternal)
-               (setq res (CadSetup:NetIbResumeAfterExternal))
-               (car res))
-          (list T (strcat "RefEdit saved & closed -> " (cadr res)))
-         )
-         (T
-          (list T "RefEdit saved & closed")
-         )
+         (list T "RefEdit saved & closed")
        )
        (list nil "Failed to close active RefEdit session")
      )
@@ -456,33 +440,21 @@
        (command "._BCLOSE" "_Yes")
      )
      (if (/= (getvar "BLOCKEDITOR") 1)
-       (cond
-         ((and (fboundp 'CadSetup:NetRefIbResumeBedit)
-               (setq refRes (CadSetup:NetRefIbResumeBedit)))
-          (setq ok (if (fboundp 'CadSetup:RefIbOpenFromParams)
-                     (CadSetup:RefIbOpenFromParams refRes T)
-                     nil))
-          (if ok
-            (list T (strcat "Block Editor saved & closed -> IB L" (itoa (nth 8 refRes)) " \"" (nth 5 refRes) "\" (" (nth 7 refRes) ")"))
-            (list nil (strcat "Block Editor closed, failed to resume IB \"" (nth 5 refRes) "\""))
-          )
+       (if (and (fboundp 'CadSetup:NetRefIbResumeBedit)
+                (setq refRes (CadSetup:NetRefIbResumeBedit)))
+         (progn
+           (setq ok (if (fboundp 'CadSetup:RefIbOpenFromParams)
+                      (CadSetup:RefIbOpenFromParams refRes T)
+                      nil))
+           (if ok
+             (list T (strcat "Block Editor saved & closed -> IB L" (itoa (nth 8 refRes)) " \"" (nth 5 refRes) "\" (" (nth 7 refRes) ")"))
+             (list nil (strcat "Block Editor closed, failed to resume IB \"" (nth 5 refRes) "\""))
+           )
          )
-         ((and (fboundp 'CadSetup:NetIbResumeAfterExternal)
-               (setq res (CadSetup:NetIbResumeAfterExternal))
-               (car res))
-          (list T (strcat "Block Editor saved & closed -> " (cadr res)))
-         )
-         (T
-          (list T "Block Editor saved & closed")
-         )
+         (list T "Block Editor saved & closed")
        )
        (list nil "Failed to close Block Editor")
      )
-    )
-
-    ;; 3. Active legacy IBNET session (step out 1 level)
-    ((and (fboundp 'CadSetup:NetIbIsActive) (CadSetup:NetIbIsActive))
-     (CadSetup:NetIbStepOut)
     )
 
     (T nil)
@@ -548,7 +520,7 @@
 )
 
 ;; CadSetup:RunUnisolate - Core runner for UN (step-out) and UNA (cascade to root).
-(defun CadSetup:RunUnisolate (cascade / *error* tag oldCmd oldExp edRes ibRes ibActive innerIso aborted
+(defun CadSetup:RunUnisolate (cascade / *error* tag oldCmd oldExp edRes ibActive innerIso aborted
                                         isoRes isoHandled isoActions vpActions summary)
   (setq tag (if cascade "UNA" "UN"))
 
@@ -565,13 +537,12 @@
         oldExp (getvar "EXPERT"))
   (setvar "CMDECHO" 0)
 
-  (setq ibActive (or (/= (getvar "REFEDITNAME") "")
-                     (and (fboundp 'CadSetup:NetIbIsActive) (CadSetup:NetIbIsActive))))
+  (setq ibActive (/= (getvar "REFEDITNAME") ""))
   (setq innerIso (or *CadSetup-ObjIso-Active*
                      (and (boundp '*CadSetup-GIS-Session*) *CadSetup-GIS-Session*)))
 
   (cond
-    ;; Cascade Mode (UNA): close external editor -> clear inner isolations -> exit all IB levels -> clear outer isolations -> exit viewport
+    ;; Cascade Mode (UNA): close active editor (RefEdit/BEDIT) straight to Root -> clear isolations -> exit viewport
     (cascade
      ;; Signal -REFEDIT stack (and any suspended BEDIT) to exit straight to Root without intermediate reopens
      (if (fboundp 'CadSetup:NetRefIbPrepareExitAll)
@@ -594,7 +565,7 @@
        )
      )
 
-     ;; 2. Clear any inner GIS / Object / Layer isolation before committing IB
+     ;; 2. Clear any GIS / Object / Layer isolation
      (if (not aborted)
        (progn
          (setq isoRes     (CadSetup:ClearIsolations T)
@@ -604,20 +575,7 @@
        )
      )
 
-     ;; 3. Exit all remaining IB levels in bottom-up order
-     (if (and (not aborted) (fboundp 'CadSetup:NetIbHasFrames) (CadSetup:NetIbHasFrames))
-       (progn
-         (setq ibRes (CadSetup:NetIbExitAll))
-         (if ibRes
-           (if (car ibRes)
-             (setq summary (append summary (list (cadr ibRes))))
-             (progn (setq aborted T) (princ (strcat "\n[" tag "] " (cadr ibRes) ".")))
-           )
-         )
-       )
-     )
-
-     ;; 4. Exit VPMAX / floating viewport
+     ;; 3. Exit VPMAX / floating viewport
      (if (not aborted)
        (progn
          (setq vpActions (CadSetup:ExitViewport))

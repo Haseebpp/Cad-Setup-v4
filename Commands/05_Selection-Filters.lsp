@@ -19,6 +19,10 @@
 (defun c:SL  () (CadSetup:FilterSelection "SL"  "LEADER,MULTILEADER" T   "Leader"))
 (defun c:SLI () (CadSetup:FilterSelection "SLI" "LEADER,MULTILEADER" nil "Leader"))
 
+;; Dimensions & Leaders (Standard & Multileader): SRL = Isolate, SRLI = Exclude
+(defun c:SRL  () (CadSetup:FilterSelection "SRL"  "DIMENSION,LEADER,MULTILEADER" T   "Dimension/Leader"))
+(defun c:SRLI () (CadSetup:FilterSelection "SRLI" "DIMENSION,LEADER,MULTILEADER" nil "Dimension/Leader"))
+
 ;; Block References: SB = Isolate, SBI = Exclude
 (defun c:SB  () (CadSetup:FilterSelection "SB"  "INSERT"             T   "Block"))
 (defun c:SBI () (CadSetup:FilterSelection "SBI" "INSERT"             nil "Block"))

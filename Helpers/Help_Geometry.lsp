@@ -273,21 +273,45 @@
   (reverse names)
 )
 
-;; CadSetup:ScaleExistsP - Fast predicate checking if scale name exists in drawing
-(defun CadSetup:ScaleExistsP (scaleName / names found)
+;; CadSetup:FormatScaleNumber - Formats positive numeric scale component cleanly (e.g. 50 -> "50", 2.5 -> "2.5")
+(defun CadSetup:FormatScaleNumber (val / s)
+  (if (and (numberp val) (> val 0.0))
+    (if (equal val (float (fix (+ val 0.5))) 1e-6)
+      (itoa (fix (+ val 0.5)))
+      (progn
+        (setq s (rtos (float val) 2 6))
+        (if (vl-string-search "." s)
+          (setq s (vl-string-right-trim "." (vl-string-right-trim "0" s)))
+        )
+        (if (= (substr s 1 1) ".")
+          (setq s (strcat "0" s))
+        )
+        s
+      )
+    )
+    ""
+  )
+)
+
+;; CadSetup:FindCanonicalScaleName - Returns exact scale name in ACAD_SCALELIST matching scaleName (case-insensitive)
+(defun CadSetup:FindCanonicalScaleName (scaleName / names match)
   (if (and scaleName (= (type scaleName) 'STR))
     (progn
       (setq names (CadSetup:GetScaleListNames))
-      (setq found nil)
       (foreach n names
-        (if (= (strcase n) (strcase scaleName))
-          (setq found T)
+        (if (and (not match) (= (strcase n) (strcase scaleName)))
+          (setq match n)
         )
       )
-      found
+      match
     )
     nil
   )
+)
+
+;; CadSetup:ScaleExistsP - Fast predicate checking if scale name exists in drawing
+(defun CadSetup:ScaleExistsP (scaleName)
+  (if (CadSetup:FindCanonicalScaleName scaleName) T nil)
 )
 
 ;; CadSetup:EnsureAnnoScale - Ensures scale exists in drawing; registers it if missing
@@ -308,7 +332,9 @@
       )
       (if (or (null paperUnits) (<= paperUnits 0.0)) (setq paperUnits 1.0))
       (if (or (null drawingUnits) (<= drawingUnits 0.0)) (setq drawingUnits 1.0))
-      (setq ratioStr (strcat (rtos paperUnits 2 0) ":" (rtos drawingUnits 2 0)))
+      (setq ratioStr (strcat (CadSetup:FormatScaleNumber paperUnits)
+                             ":"
+                             (CadSetup:FormatScaleNumber drawingUnits)))
       (command "._-scalelistedit" "_add" scaleName ratioStr "_exit")
       (while (> (getvar "CMDACTIVE") 0)
         (command "_exit")
@@ -326,6 +352,193 @@
     (progn
       (setq res (vl-catch-all-apply 'setvar (list "CANNOSCALE" scaleName)))
       (not (vl-catch-all-error-p res))
+    )
+    nil
+  )
+)
+
+;; CadSetup:GetScaleRatioFromList - Resolves paperUnits/drawingUnits ratio for a scale name
+;; Reads DXF 140/141 from ACAD_SCALELIST, falling back to parsing "P:D" directly.
+(defun CadSetup:GetScaleRatioFromList (scaleName / dict item sEnt sName pUnit dUnit ratio colonPos pVal dVal)
+  (if (and scaleName (= (type scaleName) 'STR) (> (strlen scaleName) 0))
+    (progn
+      (setq dict (dictsearch (namedobjdict) "ACAD_SCALELIST"))
+      (if dict
+        (foreach item dict
+          (if (and (null ratio) (= (car item) 350))
+            (progn
+              (setq sEnt  (entget (cdr item))
+                    sName (cdr (assoc 300 sEnt))
+                    pUnit (cdr (assoc 140 sEnt))
+                    dUnit (cdr (assoc 141 sEnt)))
+              (if (and sName (= (strcase sName) (strcase scaleName))
+                       (numberp pUnit) (numberp dUnit) (> pUnit 0.0) (> dUnit 0.0))
+                (setq ratio (/ (float pUnit) (float dUnit)))
+              )
+            )
+          )
+        )
+      )
+      (if (and (null ratio) (setq colonPos (vl-string-search ":" scaleName)))
+        (progn
+          (setq pVal (atof (substr scaleName 1 colonPos))
+                dVal (atof (substr scaleName (+ colonPos 2))))
+          (if (and (> pVal 0.0) (> dVal 0.0))
+            (setq ratio (/ (float pVal) (float dVal)))
+          )
+        )
+      )
+      ratio
+    )
+    nil
+  )
+)
+
+;; CadSetup:ResizeViewportFrame - Proportionally scales a viewport's Paper Space frame (or clipped boundary)
+;; by (newRatio / oldRatio) around its Paper Space center so the same Model Space area remains framed.
+;; Returns T if resized, nil otherwise.
+(defun CadSetup:ResizeViewportFrame (vpEnt vpObj oldRatio newRatio
+                                     / scaleFactor ed clipEnt clipEd clipLay clipObj vpCenter oldW oldH)
+  (if (and vpObj (not (vl-catch-all-error-p vpObj))
+           (numberp oldRatio) (> oldRatio 1e-9)
+           (numberp newRatio) (> newRatio 1e-9))
+    (progn
+      (setq scaleFactor (/ (float newRatio) (float oldRatio)))
+      (if (and (> scaleFactor 1e-6) (not (equal scaleFactor 1.0 1e-6)))
+        (progn
+          (if (not (and vpEnt (= (type vpEnt) 'ENAME)))
+            (setq vpEnt (vl-catch-all-apply 'vlax-vla-object->ename (list vpObj)))
+          )
+          (setq ed      (if (and vpEnt (not (vl-catch-all-error-p vpEnt)) (= (type vpEnt) 'ENAME))
+                          (entget vpEnt)
+                          nil)
+                clipEnt (if ed (cdr (assoc 340 ed)) nil))
+          (if (and clipEnt (= (type clipEnt) 'ENAME) (setq clipEd (entget clipEnt)))
+            ;; Clipped/polygonal viewport: scale the linked clipping boundary entity
+            (progn
+              (setq clipLay (tblsearch "LAYER" (cdr (assoc 8 clipEd))))
+              (if (not (and clipLay (= (logand (cdr (assoc 70 clipLay)) 4) 4)))
+                (progn
+                  (setq clipObj  (vl-catch-all-apply 'vlax-ename->vla-object (list clipEnt))
+                        vpCenter (cdr (assoc 10 ed)))
+                  (if (and clipObj (not (vl-catch-all-error-p clipObj)) vpCenter)
+                    (progn
+                      (vl-catch-all-apply 'vla-scaleentity
+                        (list clipObj (vlax-3d-point vpCenter) scaleFactor))
+                      T
+                    )
+                    nil
+                  )
+                )
+                nil
+              )
+            )
+            ;; Standard rectangular viewport: scale Width and Height around viewport Center
+            (progn
+              (setq oldW (vl-catch-all-apply 'vla-get-width (list vpObj))
+                    oldH (vl-catch-all-apply 'vla-get-height (list vpObj)))
+              (if (and (not (vl-catch-all-error-p oldW)) (numberp oldW) (> oldW 1e-6)
+                       (not (vl-catch-all-error-p oldH)) (numberp oldH) (> oldH 1e-6))
+                (progn
+                  (vl-catch-all-apply 'vla-put-width  (list vpObj (* oldW scaleFactor)))
+                  (vl-catch-all-apply 'vla-put-height (list vpObj (* oldH scaleFactor)))
+                  T
+                )
+                nil
+              )
+            )
+          )
+        )
+        nil
+      )
+    )
+    nil
+  )
+)
+
+;; CadSetup:SyncViewToAnnoScale - Syncs active Model Space CANNOSCALE or zooms active floating Viewport
+;; Inside a floating viewport (TILEMODE=0, CVPORT>1), sets CANNOSCALE and zooms CustomScale to match,
+;; optionally resizes the viewport's Paper Space frame proportionally (when resizeFrame is T),
+;; and temporarily unlocks/re-locks locked viewports automatically.
+;; Returns: 'MODEL | 'VIEWPORT | 'VIEWPORT-RELOCKED | 'PSPACE | nil
+(defun CadSetup:SyncViewToAnnoScale (scaleName resizeFrame
+                                     / tile cv actVP vpEnt oldRatio lockVal wasLocked ratio zoomErr oldEcho)
+  (if (and scaleName (= (type scaleName) 'STR) (> (strlen scaleName) 0))
+    (progn
+      (setq tile (getvar "TILEMODE")
+            cv   (getvar "CVPORT"))
+      (cond
+        ;; 1. Active floating Layout Viewport (TILEMODE=0, CVPORT>1)
+        ((and (= tile 0) (> cv 1))
+         (setq actVP     (CadSetup:GetActiveViewportObject)
+               ratio     (CadSetup:GetScaleRatioFromList scaleName)
+               wasLocked nil
+               oldRatio  nil)
+         (if actVP
+           (progn
+             ;; Capture original CustomScale before modifying viewport
+             (setq oldRatio (vl-catch-all-apply 'vla-get-customscale (list actVP)))
+             (if (or (vl-catch-all-error-p oldRatio) (not (numberp oldRatio)) (<= oldRatio 1e-9))
+               (setq oldRatio nil)
+             )
+             (setq lockVal (vl-catch-all-apply 'vla-get-displaylocked (list actVP)))
+             (if (and (not (vl-catch-all-error-p lockVal)) (= lockVal :vlax-true))
+               (progn
+                 (setq wasLocked T)
+                 (vl-catch-all-apply 'vla-put-displaylocked (list actVP :vlax-false))
+               )
+             )
+           )
+         )
+         ;; Apply annotative scale and zoom viewport to exact custom scale ratio
+         (CadSetup:SetAnnoScale scaleName)
+         (if (and ratio (> ratio 1e-9))
+           (progn
+             (if actVP
+               (setq zoomErr (vl-catch-all-apply 'vla-put-customscale (list actVP ratio)))
+               (setq zoomErr (vl-catch-all-apply 'error (list "no-vp")))
+             )
+             (if (vl-catch-all-error-p zoomErr)
+               (progn
+                 (setq oldEcho (getvar "CMDECHO"))
+                 (setvar "CMDECHO" 0)
+                 (command "_.ZOOM" (strcat (rtos ratio 2 10) "xp"))
+                 (setvar "CMDECHO" oldEcho)
+               )
+             )
+             ;; Ensure CANNOSCALE stays synced after CustomScale zoom
+             (if (/= (strcase (CadSetup:GetAnnoScaleName)) (strcase scaleName))
+               (CadSetup:SetAnnoScale scaleName)
+             )
+             ;; Proportionally resize active viewport's Paper Space frame if enabled
+             (if (and resizeFrame actVP oldRatio)
+               (progn
+                 (setq vpEnt (vl-catch-all-apply 'vlax-vla-object->ename (list actVP)))
+                 (if (vl-catch-all-error-p vpEnt) (setq vpEnt nil))
+                 (CadSetup:ResizeViewportFrame vpEnt actVP oldRatio ratio)
+                 (vl-catch-all-apply 'vla-update (list actVP))
+                 (if (and vpEnt (= (type vpEnt) 'ENAME)) (entupd vpEnt))
+               )
+             )
+           )
+         )
+         ;; Always restore viewport display lock if it was locked
+         (if (and wasLocked actVP)
+           (vl-catch-all-apply 'vla-put-displaylocked (list actVP :vlax-true))
+         )
+         (if wasLocked 'VIEWPORT-RELOCKED 'VIEWPORT)
+        )
+
+        ;; 2. Model Space (TILEMODE=1)
+        ((= tile 1)
+         (if (CadSetup:SetAnnoScale scaleName) 'MODEL nil)
+        )
+
+        ;; 3. Paper Space outside viewports (TILEMODE=0, CVPORT=1)
+        (t
+         (if (CadSetup:SetAnnoScale scaleName) 'PSPACE nil)
+        )
+      )
     )
     nil
   )
@@ -561,51 +774,353 @@
   )
 )
 
-;; CadSetup:SetEntitySingleAnnoScale - Sets entity's annotative scale to targetScale and deletes all other scales
-(defun CadSetup:SetEntitySingleAnnoScale (ent targetScale / vlaEnt curScales otherScales s)
-  (if (and ent (= (type ent) 'ENAME) targetScale (= (type targetScale) 'STR))
+;; CadSetup:SetViewportAnnoScale - Applies an annotative & custom scale to a Paper Space Viewport entity
+;; Temporarily unlocks DisplayLocked viewports, sets AnnotationScale (from ACAD_SCALELIST) and CustomScale,
+;; optionally resizes the viewport frame (or clipped boundary) by (newRatio / oldRatio) around its center
+;; so the same Model Space area remains framed, and automatically re-locks if it was locked.
+;; Returns: 'UPDATED | 'UPDATED-RELOCKED | 'FAILED
+(defun CadSetup:SetViewportAnnoScale (vpEnt scaleName resizeFrame
+                                      / ed vpObj lockVal wasLocked oldRatio ratio scaleFactor
+                                        propRes curCustom custRes clipEnt clipEd clipLay clipObj
+                                        vpCenter oldW oldH ok)
+  (if (and vpEnt
+           (= (type vpEnt) 'ENAME)
+           (setq ed (entget vpEnt))
+           (= (cdr (assoc 0 ed)) "VIEWPORT")
+           (> (cdr (assoc 69 ed)) 1)
+           scaleName
+           (= (type scaleName) 'STR)
+           (> (strlen scaleName) 0))
     (progn
-      ;; 1. Ensure entity is annotative
-      (setq vlaEnt (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
-      (if (and (not (vl-catch-all-error-p vlaEnt)) vlaEnt)
-        (if (vlax-property-available-p vlaEnt 'Annotative)
-          (if (/= (vla-get-annotative vlaEnt) :vlax-true)
-            (vla-put-annotative vlaEnt :vlax-true)
+      (setq vpObj     (vl-catch-all-apply 'vlax-ename->vla-object (list vpEnt))
+            wasLocked nil
+            ok        nil)
+      (if (and vpObj (not (vl-catch-all-error-p vpObj)))
+        (progn
+          ;; Capture original CustomScale before any modification (for proportional frame resize)
+          (setq oldRatio (vl-catch-all-apply 'vla-get-customscale (list vpObj)))
+          (if (or (vl-catch-all-error-p oldRatio) (not (numberp oldRatio)) (<= oldRatio 1e-9))
+            (setq oldRatio nil)
+          )
+
+          ;; 1. Temporarily unlock viewport if DisplayLocked is enabled
+          (setq lockVal (vl-catch-all-apply 'vla-get-displaylocked (list vpObj)))
+          (if (and (not (vl-catch-all-error-p lockVal)) (= lockVal :vlax-true))
+            (progn
+              (setq wasLocked T)
+              (vl-catch-all-apply 'vla-put-displaylocked (list vpObj :vlax-false))
+            )
+          )
+
+          ;; 2. Select the exact scale from the viewport's AnnotationScale list
+          (if (fboundp 'setpropertyvalue)
+            (progn
+              (setq propRes (vl-catch-all-apply 'setpropertyvalue (list vpEnt "AnnotationScale" scaleName)))
+              (if (not (vl-catch-all-error-p propRes))
+                (setq ok T)
+              )
+            )
+          )
+
+          ;; 3. Ensure CustomScale matches the exact paperUnits/drawingUnits ratio
+          (setq ratio (CadSetup:GetScaleRatioFromList scaleName))
+          (if (and ratio (> ratio 1e-9))
+            (progn
+              (setq curCustom (vl-catch-all-apply 'vla-get-customscale (list vpObj)))
+              (if (or (vl-catch-all-error-p curCustom)
+                      (not (numberp curCustom))
+                      (not (equal curCustom ratio 1e-6)))
+                (progn
+                  (setq custRes (vl-catch-all-apply 'vla-put-customscale (list vpObj ratio)))
+                  (if (not (vl-catch-all-error-p custRes))
+                    (setq ok T)
+                  )
+                  ;; Re-bind AnnotationScale name if CustomScale update changed it
+                  (if (fboundp 'setpropertyvalue)
+                    (vl-catch-all-apply 'setpropertyvalue (list vpEnt "AnnotationScale" scaleName))
+                  )
+                )
+              )
+            )
+          )
+
+          ;; 4. Proportionally resize viewport frame (or clipped boundary) around its Paper Space center
+          (if (and ok resizeFrame oldRatio ratio (> ratio 1e-9))
+            (CadSetup:ResizeViewportFrame vpEnt vpObj oldRatio ratio)
+          )
+
+          (vl-catch-all-apply 'vla-update (list vpObj))
+          (entupd vpEnt)
+
+          ;; 5. Restore DisplayLocked if it was originally locked
+          (if wasLocked
+            (vl-catch-all-apply 'vla-put-displaylocked (list vpObj :vlax-true))
           )
         )
       )
+      (cond
+        ((and ok wasLocked) 'UPDATED-RELOCKED)
+        (ok                 'UPDATED)
+        (t                  'FAILED)
+      )
+    )
+    'FAILED
+  )
+)
 
-      ;; 2. Ensure targetScale is defined in drawing scale list
+;; CadSetup:GetEntityPrimaryAnnoScale - Returns the primary/first annotative scale name of an entity
+;; Supports floating VIEWPORT entities (DXF 69 > 1) and any annotative entity.
+(defun CadSetup:GetEntityPrimaryAnnoScale (ent / ed etype vpId scs sc)
+  (if (and ent (= (type ent) 'ENAME) (setq ed (entget ent)))
+    (progn
+      (setq etype (cdr (assoc 0 ed)))
+      (cond
+        ((and (= etype "VIEWPORT")
+              (setq vpId (cdr (assoc 69 ed)))
+              (> vpId 1))
+         (setq sc (CadSetup:GetViewportScaleName ent))
+         (if (and sc (= (type sc) 'STR) (> (strlen sc) 0)) sc nil)
+        )
+        ((CadSetup:IsEntityAnnotative ent)
+         (setq scs (CadSetup:GetEntityAnnoScales ent)
+               sc  (if scs (car scs) nil))
+         (if (and sc (= (type sc) 'STR) (> (strlen sc) 0)) sc nil)
+        )
+        (t nil)
+      )
+    )
+    nil
+  )
+)
+
+;; CadSetup:IsEntityAnnotative - Reliably checks whether an entity is currently annotative
+;; Supports DIMENSION, LEADER, MULTILEADER, TEXT, MTEXT, TOLERANCE, HATCH, ATTDEF, INSERT
+(defun CadSetup:IsEntityAnnotative (ent / propVal vlaEnt annoProp xd appData)
+  (if (and ent (= (type ent) 'ENAME))
+    (progn
+      ;; 1. Modern AutoCAD property accessor (covers Dims, MLeaders, Text, MText, Hatch, Blocks)
+      (if (fboundp 'getpropertyvalue)
+        (setq propVal (vl-catch-all-apply 'getpropertyvalue (list ent "Annotative")))
+      )
+      (cond
+        ((and (not (vl-catch-all-error-p propVal)) (numberp propVal))
+         (= propVal 1))
+        ((and (not (vl-catch-all-error-p propVal)) (= (type propVal) 'STR))
+         (= (strcase propVal) "YES"))
+        (t
+         ;; 2. ActiveX Annotative property fallback
+         (setq vlaEnt (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+         (if (and vlaEnt (not (vl-catch-all-error-p vlaEnt))
+                  (vlax-property-available-p vlaEnt 'Annotative))
+           (progn
+             (setq annoProp (vl-catch-all-apply 'vla-get-annotative (list vlaEnt)))
+             (and (not (vl-catch-all-error-p annoProp)) (= annoProp :vlax-true))
+           )
+           ;; 3. Extension dictionary scales or AcadAnnotative XDATA fallback
+           (or
+             (> (length (CadSetup:GetEntityAnnoScales ent)) 0)
+             (and (setq xd (assoc -3 (entget ent '("AcadAnnotative"))))
+                  (setq appData (assoc "AcadAnnotative" (cdr xd)))
+                  (= (cdr (assoc 1070 (cdr appData))) 1))
+           )
+         )
+        )
+      )
+    )
+    nil
+  )
+)
+
+;; CadSetup:SetEntityAnnotative - Enables or disables the Annotative property on an entity
+;; Never call on INSERT (block references inherit annotativity from their block definition).
+(defun CadSetup:SetEntityAnnotative (ent flag / intVal res vlaEnt)
+  (if (and ent (= (type ent) 'ENAME))
+    (progn
+      (setq intVal (if flag 1 0))
+      (if (fboundp 'setpropertyvalue)
+        (setq res (vl-catch-all-apply 'setpropertyvalue (list ent "Annotative" intVal)))
+        (setq res (vl-catch-all-apply 'error (list "no-setpropertyvalue")))
+      )
+      (if (vl-catch-all-error-p res)
+        (progn
+          (setq vlaEnt (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+          (if (and vlaEnt (not (vl-catch-all-error-p vlaEnt))
+                   (vlax-property-available-p vlaEnt 'Annotative))
+            (vl-catch-all-apply 'vla-put-annotative
+              (list vlaEnt (if flag :vlax-true :vlax-false)))
+          )
+        )
+      )
+      (if flag
+        (CadSetup:IsEntityAnnotative ent)
+        (not (CadSetup:IsEntityAnnotative ent))
+      )
+    )
+    nil
+  )
+)
+
+;; CadSetup:ModifyEntityAnnoScales - Replace, add, or remove annotative scales on an entity
+;; mode: 'REPLACE | 'ADD | 'REMOVE
+;; targetScales: list of canonical scale name strings (must already exist in drawing for REPLACE/ADD)
+;; autoConvert: T to enable Annotative=Yes on non-annotative non-block entities (ignored in REMOVE)
+;; Returns status symbol: 'UPDATED | 'UNCHANGED | 'SKIPPED-NON-ANNO | 'PROTECTED-LAST-SCALE | 'PARTIAL-PROTECTED | 'FAILED
+(defun CadSetup:ModifyEntityAnnoScales (ent mode targetScales autoConvert
+                                         / etype isAnno converted curScales added removed
+                                           sc hasAnyTarget toRemove matches keepScale curCanno)
+  (if (and ent (= (type ent) 'ENAME) (listp targetScales) (> (length targetScales) 0))
+    (progn
+      (setq etype     (cdr (assoc 0 (entget ent)))
+            isAnno    (CadSetup:IsEntityAnnotative ent)
+            converted nil
+            added     0
+            removed   0)
+
+      ;; 1. Annotative guard & optional auto-conversion
+      (cond
+        ;; Already annotative
+        (isAnno nil)
+        ;; Non-annotative in REMOVE mode or INSERT block -> always skip
+        ((or (eq mode 'REMOVE) (= etype "INSERT") (not autoConvert))
+         (setq isAnno nil))
+        ;; Non-annotative with autoConvert enabled -> turn Annotative ON
+        (t
+         (if (CadSetup:SetEntityAnnotative ent T)
+           (setq isAnno T converted T)
+           (setq isAnno nil)
+         )
+        )
+      )
+
+      (cond
+        ((not isAnno)
+         (if (and autoConvert (/= etype "INSERT") (not (eq mode 'REMOVE)))
+           'FAILED
+           'SKIPPED-NON-ANNO
+         )
+        )
+
+        ;; 2. REPLACE mode: add all targetScales, then delete all other scales
+        ((eq mode 'REPLACE)
+         (setq curScales (CadSetup:GetEntityAnnoScales ent))
+         (foreach sc targetScales
+           (if (not (vl-some '(lambda (x) (= (strcase x) (strcase sc))) curScales))
+             (progn
+               (command "._-objectscale" ent "" "_Add" sc "")
+               (while (> (getvar "CMDACTIVE") 0) (command ""))
+               (setq added (1+ added))
+             )
+           )
+         )
+         ;; Refresh and verify at least one target scale is attached before deleting others
+         (setq curScales (CadSetup:GetEntityAnnoScales ent))
+         (setq hasAnyTarget
+           (vl-some '(lambda (c)
+                       (vl-some '(lambda (tSc) (= (strcase c) (strcase tSc))) targetScales))
+                    curScales))
+         (if hasAnyTarget
+           (progn
+             (setq toRemove
+               (vl-remove-if
+                 '(lambda (c)
+                    (vl-some '(lambda (tSc) (= (strcase c) (strcase tSc))) targetScales))
+                 curScales))
+             (foreach sc toRemove
+               (command "._-objectscale" ent "" "_Delete" sc "")
+               (while (> (getvar "CMDACTIVE") 0) (command ""))
+               (setq removed (1+ removed))
+             )
+             (if (or converted (> added 0) (> removed 0))
+               (progn (entupd ent) 'UPDATED)
+               'UNCHANGED
+             )
+           )
+           'FAILED
+         )
+        )
+
+        ;; 3. ADD mode: append targetScales without removing existing scales
+        ((eq mode 'ADD)
+         (setq curScales (CadSetup:GetEntityAnnoScales ent))
+         (foreach sc targetScales
+           (if (not (vl-some '(lambda (x) (= (strcase x) (strcase sc))) curScales))
+             (progn
+               (command "._-objectscale" ent "" "_Add" sc "")
+               (while (> (getvar "CMDACTIVE") 0) (command ""))
+               (setq added (1+ added))
+             )
+           )
+         )
+         (if (or converted (> added 0))
+           (progn (entupd ent) 'UPDATED)
+           'UNCHANGED
+         )
+        )
+
+        ;; 4. REMOVE mode: delete matching targetScales while preserving at least 1 scale
+        ((eq mode 'REMOVE)
+         (setq curScales (CadSetup:GetEntityAnnoScales ent))
+         (setq matches
+           (vl-remove-if-not
+             '(lambda (c)
+                (vl-some '(lambda (tSc) (= (strcase c) (strcase tSc))) targetScales))
+             curScales))
+         (cond
+           ((null matches)
+            'UNCHANGED)
+           ;; All attached scales matched -> protect at least 1 scale (AutoCAD requires >= 1)
+           ((>= (length matches) (length curScales))
+            (if (<= (length curScales) 1)
+              'PROTECTED-LAST-SCALE
+              (progn
+                (setq curCanno (CadSetup:GetAnnoScaleName))
+                (setq keepScale
+                  (if (vl-some '(lambda (x) (= (strcase x) (strcase curCanno))) curScales)
+                    (car (vl-remove-if-not '(lambda (x) (= (strcase x) (strcase curCanno))) curScales))
+                    (car curScales)
+                  ))
+                (setq toRemove (vl-remove-if '(lambda (x) (= (strcase x) (strcase keepScale))) matches))
+                (foreach sc toRemove
+                  (command "._-objectscale" ent "" "_Delete" sc "")
+                  (while (> (getvar "CMDACTIVE") 0) (command ""))
+                  (setq removed (1+ removed))
+                )
+                (if (> removed 0) (entupd ent))
+                'PARTIAL-PROTECTED
+              )
+            )
+           )
+           ;; Safe to delete all matched scales
+           (t
+            (foreach sc matches
+              (command "._-objectscale" ent "" "_Delete" sc "")
+              (while (> (getvar "CMDACTIVE") 0) (command ""))
+              (setq removed (1+ removed))
+            )
+            (entupd ent)
+            'UPDATED
+           )
+         )
+        )
+
+        (t 'FAILED)
+      )
+    )
+    'FAILED
+  )
+)
+
+;; CadSetup:SetEntitySingleAnnoScale - Sets entity's annotative scale to targetScale and deletes all other scales
+(defun CadSetup:SetEntitySingleAnnoScale (ent targetScale / canon status)
+  (if (and ent (= (type ent) 'ENAME) targetScale (= (type targetScale) 'STR))
+    (progn
       (if (not (CadSetup:ScaleExistsP targetScale))
         (CadSetup:EnsureAnnoScale targetScale nil nil)
       )
-
-      ;; 3. Query existing scales attached to entity
-      (setq curScales (CadSetup:GetEntityAnnoScales ent))
-
-      ;; 4. If targetScale is not already attached, add it
-      (if (not (vl-some '(lambda (x) (= (strcase x) (strcase targetScale))) curScales))
-        (progn
-          (command "._-objectscale" ent "" "_Add" targetScale "")
-          (while (> (getvar "CMDACTIVE") 0)
-            (command "")
-          )
-        )
-      )
-
-      ;; 5. Refresh attached scales list and delete all other scales
-      (setq curScales (CadSetup:GetEntityAnnoScales ent))
-      (setq otherScales (vl-remove-if '(lambda (x) (= (strcase x) (strcase targetScale))) curScales))
-
-      (foreach s otherScales
-        (command "._-objectscale" ent "" "_Delete" s "")
-        (while (> (getvar "CMDACTIVE") 0)
-          (command "")
-        )
-      )
-
-      (entupd ent)
-      T
+      (setq canon (CadSetup:FindCanonicalScaleName targetScale))
+      (if (not canon) (setq canon targetScale))
+      (setq status (CadSetup:ModifyEntityAnnoScales ent 'REPLACE (list canon) T))
+      (or (eq status 'UPDATED) (eq status 'UNCHANGED))
     )
     nil
   )

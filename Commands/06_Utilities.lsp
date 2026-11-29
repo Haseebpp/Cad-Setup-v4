@@ -2,7 +2,7 @@
 ;;; 06_Utilities.lsp - Drawing Cleanup, Measurement, System Fixes & Utilities
 ;;; Layer: Commands (Priority 06)
 ;;; Author   : Haseeb
-;;; Commands : TC, BBOX, FH, FV, CTRANS, CDIMSCALE (CSCALE, CANNO, CDSCALE), FL0, HSCALE (HSC), HROT (HR), PUA (QA), FIXSELECT, FIXBOX, WF, WR, LOAD-STYLES (LST)
+;;; Commands : TC, BBOX, FH, FV, CTRANS, CANNO (CA), FL0, HSCALE (HSC), HROT (HR), PUA (QA), FIXSELECT, FIXBOX, WF, WR, LOAD-STYLES (LST)
 ;;; ==========================================================================
 
 (vl-load-com)
@@ -439,133 +439,833 @@
 )
 
 
-;; CDIMSCALE : Change Dimension Annotative Scale by Viewport Scale
-;; Sets selected dimensions' annotative scale to match the target viewport and deletes all other scales.
-;; Aliases: CSCALE, CANNO, CDSCALE, CDANNO
-(defun c:CDIMSCALE ( / *error* oldCmd ss dimSS i ent vpEnt ssVp j vpTest foundVP targetScale count )
-  (setq oldCmd (getvar "CMDECHO"))
+;; ---------------------------------------------------------------------------
+;; CANNO (Alias: CA) : Advanced Annotative Scale Manager
+;; ---------------------------------------------------------------------------
+;; Direct numeric/ratio input, append/remove/replace modes, multi-scale lists,
+;; Viewport/Match/Inspect/List/Reset actions, Pickfirst support, and inline
+;; per-drawing Settings (S).
+;; ---------------------------------------------------------------------------
+
+(defun _Canno-InitSettings (resetFlag)
+  (if (or resetFlag (not (boundp '*CadSetup-Canno-Initialized*)))
+    (setq *CadSetup-Canno-Filter*      "ALL" ; "ALL" or "DIMS"
+          *CadSetup-Canno-AutoConvert* nil   ; nil=Off (skip non-annotative), T=On
+          *CadSetup-Canno-SyncCanno*   T     ; T=On (sync Model CANNOSCALE / zoom active VP on Replace), nil=Off
+          *CadSetup-Canno-KeepSel*     T     ; T=On (keep Pickfirst highlight), nil=Off
+          *CadSetup-Canno-AutoCreate*  T     ; T=On (auto-register missing scales), nil=Off
+          *CadSetup-Canno-AutoReset*   T     ; T=On (run ANNORESET after scale changes), nil=Off
+          *CadSetup-Canno-VpResize*    T     ; T=On (proportionally resize viewport frame on scale change), nil=Off
+          *CadSetup-Canno-Initialized* T)
+  )
+)
+
+(defun _Canno-Join (sep items / out)
+  (if items
+    (progn
+      (setq out (car items))
+      (foreach it (cdr items)
+        (setq out (strcat out sep it))
+      )
+      out
+    )
+    ""
+  )
+)
+
+(defun _Canno-SplitByComma (str / pos res)
+  (while (setq pos (vl-string-search "," str))
+    (setq res (cons (vl-string-trim " \t" (substr str 1 pos)) res)
+          str (substr str (+ pos 2)))
+  )
+  (reverse (cons (vl-string-trim " \t" str) res))
+)
+
+(defun _Canno-ParsePositiveNum (s / len i ch dotCount digitCount ok val)
+  (setq s (vl-string-trim " \t" s))
+  (if (and s (> (setq len (strlen s)) 0))
+    (progn
+      (setq i 1 dotCount 0 digitCount 0 ok T)
+      (while (and ok (<= i len))
+        (setq ch (substr s i 1))
+        (cond
+          ((and (>= (ascii ch) 48) (<= (ascii ch) 57))
+           (setq digitCount (1+ digitCount)))
+          ((= ch ".")
+           (setq dotCount (1+ dotCount))
+           (if (> dotCount 1) (setq ok nil)))
+          (t (setq ok nil))
+        )
+        (setq i (1+ i))
+      )
+      (if (and ok (> digitCount 0))
+        (progn
+          (setq val (atof s))
+          (if (> val 0.0) val nil)
+        )
+        nil
+      )
+    )
+    nil
+  )
+)
+
+(defun _Canno-ParseScaleList (rawStr / tokens valid result tok colonPos pVal dVal scStr)
+  (setq tokens (_Canno-SplitByComma rawStr)
+        valid  T
+        result nil)
+  (foreach tok tokens
+    (setq scStr nil)
+    (if valid
+      (if (= tok "")
+        (setq valid nil)
+        (if (setq colonPos (vl-string-search ":" tok))
+          (progn
+            (setq pVal (_Canno-ParsePositiveNum (substr tok 1 colonPos))
+                  dVal (_Canno-ParsePositiveNum (substr tok (+ colonPos 2))))
+            (if (and pVal dVal (null (vl-string-search ":" (substr tok (+ colonPos 2)))))
+              (setq scStr (strcat (CadSetup:FormatScaleNumber pVal) ":" (CadSetup:FormatScaleNumber dVal)))
+              (setq valid nil)
+            )
+          )
+          (progn
+            (setq dVal (_Canno-ParsePositiveNum tok))
+            (if dVal
+              (setq scStr (strcat "1:" (CadSetup:FormatScaleNumber dVal)))
+              (setq valid nil)
+            )
+          )
+        )
+      )
+    )
+    (if (and valid scStr (not (vl-some '(lambda (x) (= (strcase x) (strcase scStr))) result)))
+      (setq result (append result (list scStr)))
+    )
+  )
+  (if (and valid result) result nil)
+)
+
+(defun _Canno-GetCurrentScale ( / sc)
+  (setq sc (getvar "CANNOSCALE"))
+  (if (and (= (getvar "TILEMODE") 0) (> (getvar "CVPORT") 1)
+           (or (null sc) (= sc "")))
+    (setq sc (CadSetup:GetViewportScaleName (CadSetup:GetActiveViewportObject)))
+  )
+  (if (and sc (= (type sc) 'STR) (> (strlen sc) 0))
+    sc
+    "1:1"
+  )
+)
+
+(defun _Canno-EntityFilterPattern (forceAll)
+  (if (or forceAll (= *CadSetup-Canno-Filter* "ALL"))
+    "*DIMENSION,LEADER,MULTILEADER,TEXT,MTEXT,TOLERANCE,HATCH,ATTDEF,INSERT"
+    "*DIMENSION,LEADER,MULTILEADER"
+  )
+)
+
+(defun _Canno-PrintSettings ()
+  (princ (strcat
+    "\n[CANNO Settings] "
+    "Filter=" (if (= *CadSetup-Canno-Filter* "ALL") "All" "Dims")
+    " | Convert=" (if *CadSetup-Canno-AutoConvert* "On" "Off")
+    " | Sync=" (if *CadSetup-Canno-SyncCanno* "On" "Off")
+    " | Keep=" (if *CadSetup-Canno-KeepSel* "On" "Off")
+    " | AutoCreate=" (if *CadSetup-Canno-AutoCreate* "On" "Off")
+    " | AutoReset=" (if *CadSetup-Canno-AutoReset* "On" "Off")
+    " | VpResize=" (if *CadSetup-Canno-VpResize* "On" "Off")))
+)
+
+(defun _Canno-SettingsLoop ( / done opt)
+  (setq done nil)
+  (while (not done)
+    (_Canno-PrintSettings)
+    (initget "Filter Convert Sync Keep Autocreate Reset Vpresize Defaults eXit")
+    (setq opt (getkword "\n[CANNO Settings] Toggle [Filter/Convert/Sync/Keep/Autocreate/Reset/Vpresize/Defaults/eXit] <eXit>: "))
+    (cond
+      ((or (null opt) (= opt "eXit"))
+       (setq done T))
+      ((= opt "Filter")
+       (setq *CadSetup-Canno-Filter*
+             (if (= *CadSetup-Canno-Filter* "ALL") "DIMS" "ALL")))
+      ((= opt "Convert")
+       (setq *CadSetup-Canno-AutoConvert* (not *CadSetup-Canno-AutoConvert*)))
+      ((= opt "Sync")
+       (setq *CadSetup-Canno-SyncCanno* (not *CadSetup-Canno-SyncCanno*)))
+      ((= opt "Keep")
+       (setq *CadSetup-Canno-KeepSel* (not *CadSetup-Canno-KeepSel*)))
+      ((= opt "Autocreate")
+       (setq *CadSetup-Canno-AutoCreate* (not *CadSetup-Canno-AutoCreate*)))
+      ((= opt "Reset")
+       (setq *CadSetup-Canno-AutoReset* (not *CadSetup-Canno-AutoReset*)))
+      ((= opt "Vpresize")
+       (setq *CadSetup-Canno-VpResize* (not *CadSetup-Canno-VpResize*)))
+      ((= opt "Defaults")
+       (_Canno-InitSettings T)
+       (princ "\n[CANNO] Settings restored to defaults."))
+    )
+  )
+)
+
+(defun _Canno-ListDrawingScales ( / scales curSc formatted)
+  (setq scales (CadSetup:GetScaleListNames)
+        curSc  (_Canno-GetCurrentScale))
+  (if scales
+    (progn
+      (setq formatted
+        (mapcar '(lambda (s)
+                   (if (= (strcase s) (strcase curSc))
+                     (strcat "[" s "*]")
+                     s))
+                scales))
+      (princ (strcat "\n[CANNO] Drawing scales (" (itoa (length scales)) ", * = current): "
+                     (_Canno-Join ", " formatted)))
+    )
+    (princ "\n[CANNO] No scales found in drawing scale list.")
+  )
+)
+
+(defun _Canno-SplitSelection (rawSS forceAll / pat annoSS vpSS i ent ed etype vpId)
+  (setq pat    (_Canno-EntityFilterPattern forceAll)
+        annoSS (ssadd)
+        vpSS   (ssadd))
+  (if (and rawSS (> (sslength rawSS) 0))
+    (progn
+      (setq i 0)
+      (while (< i (sslength rawSS))
+        (setq ent   (ssname rawSS i)
+              ed    (entget ent)
+              etype (if ed (cdr (assoc 0 ed)) nil))
+        (cond
+          ((and etype (= etype "VIEWPORT")
+                (setq vpId (cdr (assoc 69 ed)))
+                (> vpId 1))
+           (ssadd ent vpSS))
+          ((and etype (wcmatch etype pat))
+           (ssadd ent annoSS))
+        )
+        (setq i (1+ i))
+      )
+    )
+  )
+  (list annoSS vpSS)
+)
+
+(defun _Canno-AcquireSelection (preSS promptMsg forceAll includeVPs / split annoSS vpSS filterPat ss)
+  (if (and preSS (> (sslength preSS) 0))
+    (progn
+      (sssetfirst nil nil)
+      (setq split  (_Canno-SplitSelection preSS forceAll)
+            annoSS (nth 0 split)
+            vpSS   (nth 1 split))
+    )
+    (setq annoSS (ssadd)
+          vpSS   (ssadd))
+  )
+  (if (or (> (sslength annoSS) 0)
+          (and includeVPs (> (sslength vpSS) 0)))
+    (list annoSS (if includeVPs vpSS (ssadd)))
+    (progn
+      (princ promptMsg)
+      (setq filterPat (if includeVPs
+                        (strcat (_Canno-EntityFilterPattern forceAll) ",VIEWPORT")
+                        (_Canno-EntityFilterPattern forceAll)))
+      (setq ss (ssget (list (cons 0 filterPat))))
+      (if ss
+        (progn
+          (setq split (_Canno-SplitSelection ss forceAll))
+          (list (nth 0 split) (if includeVPs (nth 1 split) (ssadd)))
+        )
+        (list (ssadd) (ssadd))
+      )
+    )
+  )
+)
+
+(defun _Canno-GetPreviewScale (preSS / split annoSS vpSS i n sc)
+  (setq sc nil)
+  (if (and preSS (> (sslength preSS) 0))
+    (progn
+      (setq split  (_Canno-SplitSelection preSS nil)
+            annoSS (nth 0 split)
+            vpSS   (nth 1 split))
+      (cond
+        ;; 1. First annotative object's primary scale (respects active Filter)
+        ((> (sslength annoSS) 0)
+         (setq i 0 n (sslength annoSS))
+         (while (and (< i n) (null sc))
+           (setq sc (CadSetup:GetEntityPrimaryAnnoScale (ssname annoSS i))
+                 i  (1+ i))
+         )
+        )
+        ;; 2. Viewports-only selection: first viewport's scale
+        ((> (sslength vpSS) 0)
+         (setq sc (CadSetup:GetEntityPrimaryAnnoScale (ssname vpSS 0)))
+        )
+      )
+    )
+  )
+  sc
+)
+
+(defun _Canno-InspectVPs (vpSS / n i ent ed lay vpObj lockVal lockTag sc)
+  (setq n (if vpSS (sslength vpSS) 0))
+  (if (> n 0)
+    (progn
+      (princ (strcat "\n[CANNO] Inspecting " (itoa n) " viewport(s):"))
+      (setq i 0)
+      (while (< i n)
+        (setq ent     (ssname vpSS i)
+              ed      (entget ent)
+              lay     (cdr (assoc 8 ed))
+              vpObj   (vl-catch-all-apply 'vlax-ename->vla-object (list ent))
+              lockVal (if (and vpObj (not (vl-catch-all-error-p vpObj)))
+                        (vl-catch-all-apply 'vla-get-displaylocked (list vpObj))
+                        nil)
+              lockTag (if (and (not (vl-catch-all-error-p lockVal)) (= lockVal :vlax-true))
+                        "Locked"
+                        "Unlocked")
+              sc      (CadSetup:GetViewportScaleName ent))
+        (princ (strcat "\n  - VIEWPORT [" lay "] (" lockTag "): "
+                       (if sc sc "(unknown scale)")))
+        (setq i (1+ i))
+      )
+    )
+  )
+)
+
+(defun _Canno-InspectSS (ss / n i ent ed etype lay isAnno scs key groups pair)
+  (setq n (if ss (sslength ss) 0))
+  (if (= n 0)
+    (princ "\n[CANNO] No annotative-capable objects selected to inspect.")
+    (if (<= n 15)
+      (progn
+        (princ (strcat "\n[CANNO] Inspecting " (itoa n) " object(s):"))
+        (setq i 0)
+        (while (< i n)
+          (setq ent    (ssname ss i)
+                ed     (entget ent)
+                etype  (cdr (assoc 0 ed))
+                lay    (cdr (assoc 8 ed))
+                isAnno (CadSetup:IsEntityAnnotative ent)
+                scs    (if isAnno (CadSetup:GetEntityAnnoScales ent) nil))
+          (princ (strcat "\n  - " etype " [" lay "]: "
+                         (if isAnno
+                           (if scs (_Canno-Join ", " scs) "(Annotative, no scales)")
+                           "Non-annotative")))
+          (setq i (1+ i))
+        )
+      )
+      (progn
+        (setq groups nil i 0)
+        (while (< i n)
+          (setq ent    (ssname ss i)
+                ed     (entget ent)
+                etype  (cdr (assoc 0 ed))
+                isAnno (CadSetup:IsEntityAnnotative ent)
+                scs    (if isAnno (CadSetup:GetEntityAnnoScales ent) nil)
+                key    (strcat etype " -> "
+                               (if isAnno
+                                 (if scs (_Canno-Join ", " scs) "(Annotative, no scales)")
+                                 "Non-annotative")))
+          (if (setq pair (assoc key groups))
+            (setq groups (subst (cons key (1+ (cdr pair))) pair groups))
+            (setq groups (append groups (list (cons key 1))))
+          )
+          (setq i (1+ i))
+        )
+        (princ (strcat "\n[CANNO] Inspected " (itoa n) " object(s) (grouped):"))
+        (foreach pair groups
+          (princ (strcat "\n  - (" (itoa (cdr pair)) "x) " (car pair)))
+        )
+      )
+    )
+  )
+)
+
+(defun _Canno-ResolveTargetScales (rawScales mode / canonList createdList missingList sc canon)
+  (setq canonList nil createdList nil missingList nil)
+  (foreach sc rawScales
+    (setq canon (CadSetup:FindCanonicalScaleName sc))
+    (cond
+      (canon
+       (setq canonList (append canonList (list canon))))
+      ((eq mode 'REMOVE)
+       (setq canonList (append canonList (list sc))))
+      (*CadSetup-Canno-AutoCreate*
+       (CadSetup:EnsureAnnoScale sc nil nil)
+       (setq canon (CadSetup:FindCanonicalScaleName sc))
+       (if canon
+         (progn
+           (setq canonList   (append canonList (list canon))
+                 createdList (append createdList (list canon)))
+         )
+         (setq missingList (append missingList (list sc)))
+       ))
+      (t
+       (setq missingList (append missingList (list sc))))
+    )
+  )
+  (list canonList createdList missingList)
+)
+
+(defun _Canno-IsLockedLayer (ent / ed layRec)
+  (and (setq ed (entget ent))
+       (setq layRec (tblsearch "LAYER" (cdr (assoc 8 ed))))
+       (= (logand (cdr (assoc 70 layRec)) 4) 4))
+)
+
+(defun c:CANNO ( / *error* oldCmd oldAnnoVis preSS preSplit previewScale curScale promptDefault
+                   done rawInput trimInput upperInput
+                   action mode targetScales vpPick vpEnt vpScale srcPick srcEnt srcScales
+                   resolved canonScales createdScales missingScales
+                   selSplit targetSS vpSS combSS n i ent status modSS keepSS resetSS
+                   cntUpdated cntUnchanged cntNonAnno cntLocked cntProtected cntFailed cntRelocked
+                   modeLabel extras syncRes targetVpScale )
+  (_Canno-InitSettings nil)
+  (setq oldCmd     (getvar "CMDECHO")
+        oldAnnoVis (getvar "ANNOALLVISIBLE"))
 
   (defun *error* (msg)
-    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if oldAnnoVis (vl-catch-all-apply 'setvar (list "ANNOALLVISIBLE" oldAnnoVis)))
+    (if oldCmd     (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd)))
     (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
     (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
-      (princ (strcat "\n[CDIMSCALE] Error: " msg))
+      (princ (strcat "\n[CANNO] Error: " msg))
     )
     (princ)
   )
 
-  (setvar "CMDECHO" 0)
-
-  ;; 1. Support implied pre-selection (Pickfirst) or prompt for dimensions
-  (setq ss (ssget "_I"))
-  (setq dimSS (ssadd))
-
-  (if (and ss (> (sslength ss) 0))
+  ;; Capture Pickfirst selection BEFORE prompting so Settings/List never loses it
+  (setq preSS        (ssget "_I")
+        previewScale (_Canno-GetPreviewScale preSS))
+  (if (and preSS (> (sslength preSS) 0))
     (progn
-      (setq i 0)
-      (while (< i (sslength ss))
-        (setq ent (ssname ss i))
-        (if (wcmatch (cdr (assoc 0 (entget ent))) "*DIMENSION,LEADER,MULTILEADER")
-          (ssadd ent dimSS)
-        )
-        (setq i (1+ i))
+      (setq preSplit (_Canno-SplitSelection preSS nil))
+      (if (and (= (sslength (nth 0 preSplit)) 0) (> (sslength (nth 1 preSplit)) 0))
+        (princ (strcat "\n[CANNO] " (itoa (sslength (nth 1 preSplit))) " viewport(s) pre-selected"
+                       (if previewScale (strcat " (current: " previewScale ").") ".")))
+        (princ (strcat "\n[CANNO] " (itoa (sslength preSS)) " pre-selected object(s)"
+                       (if previewScale (strcat " (first: " previewScale ").") ".")))
       )
-      (sssetfirst nil nil) ; Clear active selection highlights
     )
   )
 
-  (if (= (sslength dimSS) 0)
-    (progn
-      (setvar "CMDECHO" oldCmd)
-      (princ "\nSelect dimensions to match viewport annotative scale [CDIMSCALE]: ")
-      (setq dimSS (ssget '((0 . "*DIMENSION,LEADER,MULTILEADER"))))
-      (setvar "CMDECHO" 0)
-    )
-  )
+  ;; 1. Main interactive prompt loop (Settings & List return here cleanly)
+  (setq done nil action nil mode nil targetScales nil)
+  (while (not done)
+    (setq curScale      (_Canno-GetCurrentScale)
+          previewScale  (_Canno-GetPreviewScale preSS)
+          promptDefault (if previewScale previewScale curScale))
+    (setq rawInput
+      (getstring nil
+        (strcat "\n[CANNO] Scale (N/+N/-N/N,N/P:D) [Viewport/Match/Inspect/List/Reset/Settings] <"
+                promptDefault ">: ")))
+    (setq trimInput  (if rawInput (vl-string-trim " \t" rawInput) "")
+          upperInput (strcase trimInput))
 
-  (if (and dimSS (> (sslength dimSS) 0))
-    (progn
-      ;; 2. Determine target scale from Viewport
-      (setq targetScale nil)
+    (cond
+      ;; Empty Enter -> replace with inline default (first pre-selected object's scale, or current CANNOSCALE)
+      ((= upperInput "")
+       (setq action 'APPLY mode 'REPLACE targetScales (list promptDefault) done T))
 
-      (cond
-        ;; A. Inside active floating viewport (Layout tab with cvport > 1)
-        ((and (= (getvar "TILEMODE") 0) (> (getvar "CVPORT") 1))
-         (setq targetScale (getvar "CANNOSCALE"))
-         (if (or (null targetScale) (= targetScale ""))
-           (setq targetScale (CadSetup:GetViewportScaleName (CadSetup:GetActiveViewportObject)))
-         )
-         (if targetScale
-           (princ (strcat "\n[CDIMSCALE] Inheriting scale from active viewport: \"" targetScale "\""))
-         )
-        )
+      ;; "+" -> append current drawing CANNOSCALE
+      ((= upperInput "+")
+       (setq action 'APPLY mode 'ADD targetScales (list curScale) done T))
 
-        ;; B. In Paper Space outside viewports (cvport = 1)
-        ((and (= (getvar "TILEMODE") 0) (= (getvar "CVPORT") 1))
-         (setvar "CMDECHO" oldCmd)
-         (setq vpEnt (car (entsel "\nSelect viewport to inherit annotative scale from <Enter for layout default>: ")))
-         (setvar "CMDECHO" 0)
-         (if (and vpEnt (= (cdr (assoc 0 (entget vpEnt))) "VIEWPORT"))
-           (setq targetScale (CadSetup:GetViewportScaleName vpEnt))
-           ;; Fallback: auto-detect floating viewport on current layout tab
-           (progn
-             (setq ssVp (ssget "_X" (list '(0 . "VIEWPORT") (cons 410 (getvar "CTAB")))))
-             (if ssVp
-               (progn
-                 (setq j 0
-                       foundVP nil)
-                 (while (and (< j (sslength ssVp)) (not foundVP))
-                   (setq vpTest (ssname ssVp j))
-                   (if (> (cdr (assoc 69 (entget vpTest))) 1)
-                     (setq foundVP vpTest)
-                   )
-                   (setq j (1+ j))
-                 )
-                 (if foundVP
-                   (setq targetScale (CadSetup:GetViewportScaleName foundVP))
-                 )
-               )
+      ;; "-" -> remove current drawing CANNOSCALE
+      ((= upperInput "-")
+       (setq action 'APPLY mode 'REMOVE targetScales (list curScale) done T))
+
+      ;; Settings submenu
+      ((member upperInput '("S" "SET" "SETTINGS"))
+       (_Canno-SettingsLoop))
+
+      ;; List drawing scales
+      ((member upperInput '("L" "LIST" "?"))
+       (_Canno-ListDrawingScales))
+
+      ;; Inspect objects
+      ((member upperInput '("I" "INSPECT"))
+       (setq action 'INSPECT done T))
+
+      ;; Reset annotative positions (ANNORESET)
+      ((member upperInput '("R" "RESET"))
+       (setq action 'RESET done T))
+
+      ;; Viewport inherit (V / +V / -V)
+      ((member upperInput '("V" "VP" "VIEWPORT" "+V" "+VP" "+VIEWPORT" "-V" "-VP" "-VIEWPORT"))
+       (setq mode (cond
+                    ((= (substr upperInput 1 1) "+") 'ADD)
+                    ((= (substr upperInput 1 1) "-") 'REMOVE)
+                    (t 'REPLACE)))
+       (sssetfirst nil nil)
+       (setq vpPick (entsel "\n[CANNO] Select viewport to inherit annotative scale from: "))
+       (if (and vpPick (setq vpEnt (car vpPick)) (= (cdr (assoc 0 (entget vpEnt))) "VIEWPORT"))
+         (progn
+           (setq vpScale (CadSetup:GetViewportScaleName vpEnt))
+           (if (and vpScale (= (type vpScale) 'STR) (> (strlen vpScale) 0))
+             (progn
+               (princ (strcat "\n[CANNO] Viewport scale resolved: \"" vpScale "\""))
+               (setq action 'APPLY targetScales (list vpScale) done T)
              )
+             (princ "\n[CANNO] Could not resolve annotative scale from that viewport.")
            )
          )
-         (if targetScale
-           (princ (strcat "\n[CDIMSCALE] Viewport scale resolved to: \"" targetScale "\""))
+         (princ "\n[CANNO] No valid viewport selected.")
+       ))
+
+      ;; Match source annotative object (M / +M / -M)
+      ((member upperInput '("M" "MATCH" "+M" "+MATCH" "-M" "-MATCH"))
+       (setq mode (cond
+                    ((= (substr upperInput 1 1) "+") 'ADD)
+                    ((= (substr upperInput 1 1) "-") 'REMOVE)
+                    (t 'REPLACE)))
+       (sssetfirst nil nil)
+       (setq srcPick (entsel "\n[CANNO] Select source annotative object to match scales from: "))
+       (if (and srcPick (setq srcEnt (car srcPick)))
+         (if (and (CadSetup:IsEntityAnnotative srcEnt)
+                  (setq srcScales (CadSetup:GetEntityAnnoScales srcEnt))
+                  (> (length srcScales) 0))
+           (progn
+             (princ (strcat "\n[CANNO] Matched scale(s): " (_Canno-Join ", " srcScales)))
+             (setq action 'APPLY targetScales srcScales done T)
+           )
+           (princ "\n[CANNO] Picked object is not annotative or has no scales.")
          )
-        )
+         (princ "\n[CANNO] No source object selected.")
+       ))
 
-        ;; C. In Model Space tab (TILEMODE = 1)
-        (t
-         (setq targetScale (getvar "CANNOSCALE"))
-         (princ (strcat "\n[CDIMSCALE] Using current model annotative scale: \"" targetScale "\""))
-        )
-      )
-
-      ;; 3. Apply target scale to selected dimensions and strip other scales
-      (if (and targetScale (= (type targetScale) 'STR) (> (strlen targetScale) 0))
-        (progn
-          (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
-
-          (setq count 0
-                i 0)
-          (while (< i (sslength dimSS))
-            (setq ent (ssname dimSS i))
-            (if (CadSetup:SetEntitySingleAnnoScale ent targetScale)
-              (setq count (1+ count))
-            )
-            (setq i (1+ i))
-          )
-
-          (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
-
-          (princ (strcat "\n[CDIMSCALE] Success: Updated " (itoa count)
-                         " dimension(s) to scale \"" targetScale "\" (all other scales removed)."))
-        )
-        (princ "\n[CDIMSCALE] Error: Could not determine viewport annotative scale.")
-      )
+      ;; Direct numeric / ratio / comma-list input (with optional leading + or -)
+      (t
+       (cond
+         ((= (substr trimInput 1 1) "+")
+          (setq mode 'ADD
+                targetScales (_Canno-ParseScaleList (substr trimInput 2))))
+         ((= (substr trimInput 1 1) "-")
+          (setq mode 'REMOVE
+                targetScales (_Canno-ParseScaleList (substr trimInput 2))))
+         (t
+          (setq mode 'REPLACE
+                targetScales (_Canno-ParseScaleList trimInput)))
+       )
+       (if targetScales
+         (setq action 'APPLY done T)
+         (princ (strcat "\n[CANNO] Invalid input \"" trimInput
+                        "\". Enter N, +N, -N, N,N, P:D, or [V/M/I/L/R/S]."))
+       ))
     )
-    (princ "\n[CDIMSCALE] No dimensions selected.")
   )
 
+  ;; 2. Execute selected action
+  (cond
+    ;; --- INSPECT ---
+    ((eq action 'INSPECT)
+     (setq selSplit (_Canno-AcquireSelection preSS "\nSelect objects or viewports to inspect scales [CANNO]: " T T)
+           targetSS (nth 0 selSplit)
+           vpSS     (nth 1 selSplit))
+     (cond
+       ((and (= (sslength targetSS) 0) (= (sslength vpSS) 0))
+        (princ "\n[CANNO] No annotative-capable objects or viewports selected to inspect."))
+       (t
+        (if (> (sslength targetSS) 0) (_Canno-InspectSS targetSS))
+        (if (> (sslength vpSS) 0) (_Canno-InspectVPs vpSS))
+        (if *CadSetup-Canno-KeepSel*
+          (progn
+            (setq combSS (ssadd) i 0)
+            (while (< i (sslength targetSS)) (ssadd (ssname targetSS i) combSS) (setq i (1+ i)))
+            (setq i 0)
+            (while (< i (sslength vpSS)) (ssadd (ssname vpSS i) combSS) (setq i (1+ i)))
+            (if (> (sslength combSS) 0) (sssetfirst nil combSS))
+          )
+        )
+       )
+     )
+    )
+
+    ;; --- RESET (ANNORESET) ---
+    ((eq action 'RESET)
+     (setq selSplit (_Canno-AcquireSelection preSS
+                      (strcat "\nSelect " (if (= *CadSetup-Canno-Filter* "ALL") "annotative objects" "dimensions/leaders")
+                              " to reset positions [CANNO]: ")
+                      nil nil)
+           targetSS (nth 0 selSplit))
+     (if (and targetSS (> (sslength targetSS) 0))
+       (progn
+         (setq resetSS (ssadd) cntLocked 0 cntNonAnno 0 i 0 n (sslength targetSS))
+         (while (< i n)
+           (setq ent (ssname targetSS i) i (1+ i))
+           (cond
+             ((_Canno-IsLockedLayer ent)
+              (setq cntLocked (1+ cntLocked)))
+             ((not (CadSetup:IsEntityAnnotative ent))
+              (setq cntNonAnno (1+ cntNonAnno)))
+             (t (ssadd ent resetSS))
+           )
+         )
+         (if (> (sslength resetSS) 0)
+           (progn
+             (setvar "CMDECHO" 0)
+             (setvar "ANNOALLVISIBLE" 1)
+             (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+             (command "._ANNORESET" resetSS "")
+             (while (> (getvar "CMDACTIVE") 0) (command ""))
+             (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+             (setvar "ANNOALLVISIBLE" oldAnnoVis)
+             (setvar "CMDECHO" oldCmd)
+             (if *CadSetup-Canno-KeepSel* (sssetfirst nil resetSS))
+             (princ (strcat "\n[CANNO] Reset annotative positions on " (itoa (sslength resetSS)) " object(s)."
+                            (if (> cntNonAnno 0) (strcat " (" (itoa cntNonAnno) " non-annotative skipped)") "")
+                            (if (> cntLocked 0) (strcat " (" (itoa cntLocked) " on locked layer skipped)") "")))
+           )
+           (princ (strcat "\n[CANNO] No unlocked annotative objects to reset."
+                          (if (> cntNonAnno 0) (strcat " (" (itoa cntNonAnno) " non-annotative)") "")
+                          (if (> cntLocked 0) (strcat " (" (itoa cntLocked) " locked)") "")))
+         )
+       )
+       (princ "\n[CANNO] No matching objects selected.")
+     )
+    )
+
+    ;; --- APPLY (REPLACE / ADD / REMOVE) ---
+    ((eq action 'APPLY)
+     ;; Resolve & auto-create scales BEFORE prompting for objects so AutoCreate=Off fails fast
+     (setvar "CMDECHO" 0)
+     (setq resolved      (_Canno-ResolveTargetScales targetScales mode)
+           canonScales   (nth 0 resolved)
+           createdScales (nth 1 resolved)
+           missingScales (nth 2 resolved))
+     (setvar "CMDECHO" oldCmd)
+
+     (if missingScales
+       (princ (strcat "\n[CANNO] Scale(s) not defined in drawing: " (_Canno-Join ", " missingScales)
+                      " (AutoCreate is Off — enable in Settings)."))
+       (progn
+         (if createdScales
+           (princ (strcat "\n[CANNO] Registered new scale(s): " (_Canno-Join ", " createdScales)))
+         )
+         (setq modeLabel (cond
+                           ((eq mode 'ADD)    "add")
+                           ((eq mode 'REMOVE) "remove")
+                           (t                 "set")))
+         (setq selSplit
+           (_Canno-AcquireSelection preSS
+             (strcat "\nSelect "
+                     (if (= *CadSetup-Canno-Filter* "ALL") "objects/viewports" "dimensions/leaders/viewports")
+                     " to " modeLabel " scale(s) [" (_Canno-Join ", " canonScales) "]"
+                     (if (and *CadSetup-Canno-SyncCanno* (eq mode 'REPLACE))
+                       " (or Enter to sync view only)"
+                       "")
+                     ": ")
+             nil T))
+         (setq targetSS (nth 0 selSplit)
+               vpSS     (nth 1 selSplit))
+
+         (setq syncRes nil)
+         (cond
+           ;; A. Annotative objects selected (takes precedence in mixed selections so Paper Space window-selects stay safe)
+           ((and targetSS (> (sslength targetSS) 0))
+            (setvar "CMDECHO" 0)
+            (setvar "ANNOALLVISIBLE" 1)
+            (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+
+            (setq modSS        (ssadd)
+                  keepSS       (ssadd)
+                  cntUpdated   0
+                  cntUnchanged 0
+                  cntNonAnno   0
+                  cntLocked    0
+                  cntProtected 0
+                  cntFailed    0
+                  i            0
+                  n            (sslength targetSS))
+
+            (while (< i n)
+              (setq ent (ssname targetSS i) i (1+ i))
+              (if (_Canno-IsLockedLayer ent)
+                (setq cntLocked (1+ cntLocked))
+                (progn
+                  (setq status (CadSetup:ModifyEntityAnnoScales ent mode canonScales *CadSetup-Canno-AutoConvert*))
+                  (cond
+                    ((eq status 'UPDATED)
+                     (setq cntUpdated (1+ cntUpdated))
+                     (ssadd ent modSS)
+                     (ssadd ent keepSS))
+                    ((eq status 'PARTIAL-PROTECTED)
+                     (setq cntUpdated   (1+ cntUpdated)
+                           cntProtected (1+ cntProtected))
+                     (ssadd ent modSS)
+                     (ssadd ent keepSS))
+                    ((eq status 'UNCHANGED)
+                     (setq cntUnchanged (1+ cntUnchanged))
+                     (ssadd ent keepSS))
+                    ((eq status 'PROTECTED-LAST-SCALE)
+                     (setq cntProtected (1+ cntProtected))
+                     (ssadd ent keepSS))
+                    ((eq status 'SKIPPED-NON-ANNO)
+                     (setq cntNonAnno (1+ cntNonAnno)))
+                    (t
+                     (setq cntFailed (1+ cntFailed)))
+                  )
+                )
+              )
+            )
+
+            ;; Optional Auto-Reset positions on modified objects
+            (if (and *CadSetup-Canno-AutoReset* (> (sslength modSS) 0))
+              (progn
+                (command "._ANNORESET" modSS "")
+                (while (> (getvar "CMDACTIVE") 0) (command ""))
+              )
+            )
+
+            ;; Optional Sync active Model Space CANNOSCALE or zoom/resize active floating Viewport (Replace mode only)
+            (if (and *CadSetup-Canno-SyncCanno*
+                     (eq mode 'REPLACE)
+                     canonScales)
+              (setq syncRes (CadSetup:SyncViewToAnnoScale (car canonScales) *CadSetup-Canno-VpResize*))
+            )
+
+            (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+            (setvar "ANNOALLVISIBLE" oldAnnoVis)
+            (setvar "CMDECHO" oldCmd)
+
+            ;; Keep modified/eligible objects selected if configured
+            (if (and *CadSetup-Canno-KeepSel* (> (sslength keepSS) 0))
+              (sssetfirst nil keepSS)
+            )
+
+            ;; Build concise summary message
+            (setq extras nil)
+            (if (> cntUnchanged 0)
+              (setq extras (append extras (list (strcat (itoa cntUnchanged) " already matched")))))
+            (if (> cntNonAnno 0)
+              (setq extras (append extras (list (strcat (itoa cntNonAnno) " non-annotative skipped")))))
+            (if (> cntLocked 0)
+              (setq extras (append extras (list (strcat (itoa cntLocked) " locked skipped")))))
+            (if (> cntProtected 0)
+              (setq extras (append extras (list (strcat (itoa cntProtected) " last-scale protected")))))
+            (if (> cntFailed 0)
+              (setq extras (append extras (list (strcat (itoa cntFailed) " failed")))))
+            (if (and *CadSetup-Canno-AutoReset* (> cntUpdated 0))
+              (setq extras (append extras (list "positions reset"))))
+            (cond
+              ((eq syncRes 'VIEWPORT-RELOCKED)
+               (setq extras (append extras (list (strcat "VP zoomed to " (car canonScales) " & re-locked")))))
+              ((eq syncRes 'VIEWPORT)
+               (setq extras (append extras (list (strcat "VP zoomed to " (car canonScales))))))
+              ((or (eq syncRes 'MODEL) (eq syncRes 'PSPACE))
+               (setq extras (append extras (list (strcat "CANNOSCALE=" (car canonScales))))))
+            )
+
+            (princ (strcat "\n[CANNO] "
+                           (cond
+                             ((eq mode 'ADD)    "Added ")
+                             ((eq mode 'REMOVE) "Removed ")
+                             (t                 "Set "))
+                           "[" (_Canno-Join ", " canonScales) "] on "
+                           (itoa cntUpdated) " object(s)."
+                           (if extras (strcat " (" (_Canno-Join "; " extras) ")") "")))
+           )
+
+           ;; B. Viewports-only selection: apply single scale directly to selected Paper Space viewport(s)
+           ((and vpSS (> (sslength vpSS) 0))
+            (if (or (eq mode 'ADD) (eq mode 'REMOVE))
+              (progn
+                (if *CadSetup-Canno-KeepSel* (sssetfirst nil vpSS))
+                (princ "\n[CANNO] Viewports only support a single scale — enter a scale without +/- (e.g. 50).")
+              )
+              (progn
+                (setq targetVpScale (car canonScales)
+                      keepSS        (ssadd)
+                      cntUpdated    0
+                      cntRelocked   0
+                      cntLocked     0
+                      cntFailed     0
+                      i             0
+                      n             (sslength vpSS))
+
+                (setvar "CMDECHO" 0)
+                (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+
+                (while (< i n)
+                  (setq ent (ssname vpSS i) i (1+ i))
+                  (if (_Canno-IsLockedLayer ent)
+                    (setq cntLocked (1+ cntLocked))
+                    (progn
+                      (setq status (CadSetup:SetViewportAnnoScale ent targetVpScale *CadSetup-Canno-VpResize*))
+                      (cond
+                        ((eq status 'UPDATED-RELOCKED)
+                         (setq cntUpdated  (1+ cntUpdated)
+                               cntRelocked (1+ cntRelocked))
+                         (ssadd ent keepSS))
+                        ((eq status 'UPDATED)
+                         (setq cntUpdated (1+ cntUpdated))
+                         (ssadd ent keepSS))
+                        (t
+                         (setq cntFailed (1+ cntFailed)))
+                      )
+                    )
+                  )
+                )
+
+                (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+                (setvar "CMDECHO" oldCmd)
+
+                (if (and *CadSetup-Canno-KeepSel* (> (sslength keepSS) 0))
+                  (sssetfirst nil keepSS)
+                )
+
+                (setq extras nil)
+                (if (> (length canonScales) 1)
+                  (setq extras (append extras (list (strcat "used first scale " targetVpScale)))))
+                (if (and *CadSetup-Canno-VpResize* (> cntUpdated 0))
+                  (setq extras (append extras (list "frame resized"))))
+                (if (> cntRelocked 0)
+                  (setq extras (append extras (list (strcat (itoa cntRelocked) " unlocked & re-locked")))))
+                (if (> cntLocked 0)
+                  (setq extras (append extras (list (strcat (itoa cntLocked) " on locked layer skipped")))))
+                (if (> cntFailed 0)
+                  (setq extras (append extras (list (strcat (itoa cntFailed) " failed")))))
+
+                (princ (strcat "\n[CANNO] Set " (itoa cntUpdated) " viewport(s) to scale [" targetVpScale "]."
+                               (if extras (strcat " (" (_Canno-Join "; " extras) ")") "")))
+              )
+            )
+           )
+
+           ;; C. Empty selection: if Sync is On in Replace mode, still sync Model Space / zoom active Viewport
+           (t
+            (if (and *CadSetup-Canno-SyncCanno* (eq mode 'REPLACE) canonScales)
+              (progn
+                (setvar "CMDECHO" 0)
+                (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+                (setq syncRes (CadSetup:SyncViewToAnnoScale (car canonScales) *CadSetup-Canno-VpResize*))
+                (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+                (setvar "CMDECHO" oldCmd)
+                (cond
+                  ((eq syncRes 'VIEWPORT-RELOCKED)
+                   (princ (strcat "\n[CANNO] Viewport zoomed & scale set to " (car canonScales) " (re-locked).")))
+                  ((eq syncRes 'VIEWPORT)
+                   (princ (strcat "\n[CANNO] Viewport zoomed & scale set to " (car canonScales) ".")))
+                  ((or (eq syncRes 'MODEL) (eq syncRes 'PSPACE))
+                   (princ (strcat "\n[CANNO] Active CANNOSCALE set to " (car canonScales) ".")))
+                  (t
+                   (princ (strcat "\n[CANNO] Could not sync view scale to " (car canonScales) ".")))
+                )
+              )
+              (princ (strcat "\n[CANNO] No matching "
+                             (if (= *CadSetup-Canno-Filter* "ALL") "annotative-capable objects or viewports" "dimensions/leaders/viewports")
+                             " selected."))
+            )
+           )
+         )
+       )
+     )
+    )
+  )
+
+  (setvar "ANNOALLVISIBLE" oldAnnoVis)
   (setvar "CMDECHO" oldCmd)
   (princ)
 )

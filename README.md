@@ -234,7 +234,9 @@ Isolate or exclude entity categories in one click without touching layer freeze/
 
 | **Dimensions** | `SR` | `SRI` |
 
-| **Leaders & Multileaders** | `SL` | `SLI` |
+| **Leaders & Multileaders** | `SL` | `SLI` |
+
+| **Dimensions & Leaders** | `SRL` | `SRLI` |
 
 | **Text & MText** | `ST` | `STI` |
 
@@ -448,7 +450,7 @@ Located in [Core/01_Undo-Manager.lsp](file:///d:/HASEEB/Cad-Setup-v4/Core/01_Und
 
 | `PUA` / `QA` | Purge / Audit | Deep database purge & audit |
 
-| `CSCALE` / `CANNO` | `CDIMSCALE` | Sync selected dimensions' annotative scale to viewport scale & strip all others |
+| `CA` | `CANNO` | Advanced annotative scale manager: direct `N`/`+N`/`-N`/`N,N`/`P:D`, current scale (`Enter`/`+`/`-`), Viewport/Match/Inspect/List/Reset & inline Settings |
 
 | `UN` | Smart Unisolate | Step-out 1 level per press: save/close RefEdit or Block Editor -> clear isolations (GIS/Object/Layer) -> exit VPMAX/floating viewport |
 
@@ -512,7 +514,7 @@ Cad-Setup-v4/
 
 │   ├── 05_Selection-Filters.lsp# Instant entity filters (SR, SL, ST, SB, SX, SHT/SH, SP, SLN, SCIR, SVP, STB, SW, SA)
 
-│   ├── 06_Utilities.lsp        # Geometry utilities (TC, BBOX, FH, FV, CTRANS, CDIMSCALE/CSCALE, FL0, PUA, LST)
+│   ├── 06_Utilities.lsp        # Geometry utilities (TC, BBOX, FH, FV, CTRANS, CANNO/CA, FL0, PUA, LST)
 
 │   ├── 07_Copy-Utilities.lsp   # Smart duplication & cloning (CIP, COPYSEG/CS)
 

@@ -166,7 +166,7 @@ d:\HASEEB\Cad-Setup-v4\
 
 │   ├── 05_Selection-Filters.lsp; Fast selection isolators (SR, SL, ST, SB, SX, SHT/SH, SP, SLN, SCIR, SVP, STB, SW, SA)
 
-│   ├── 06_Utilities.lsp        ; Geometry calculation & repair (TC, BBOX, CTRANS, CDIMSCALE/CSCALE, FL0, HSCALE/HSC, HROT/HR, PUA, WF, WR, LST)
+│   ├── 06_Utilities.lsp        ; Geometry calculation & repair (TC, BBOX, CTRANS, CANNO/CA, FL0, HSCALE/HSC, HROT/HR, PUA, WF, WR, LST)
 
 │   ├── 07_Copy-Utilities.lsp   ; Smart duplication & segment cloning (CIP, COPYSEG/CS)
 

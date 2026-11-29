@@ -66,8 +66,8 @@
   ;; -------------------------------------------------------------------------
   ("LWDISPLAY"          0          "Display"     "Default lineweight display OFF for drafting performance")
   ("TRANSPARENCYDISPLAY" 1         "Display"     "Render entity and layer transparency")
-  ("MSLTSCALE"          1          "Display"     "Scale linetypes by annotative scale in modelspace")
-  ("PSLTSCALE"          1          "Display"     "Scale linetypes uniformly across paperspace viewports")
+  ("MSLTSCALE"          0          "Display"     "Do not scale linetypes by annotative scale in modelspace (OFF)")
+  ("PSLTSCALE"          0          "Display"     "Do not scale linetypes by viewport scale in paperspace (OFF)")
   ("LTSCALE"            1.0        "Display"     "Global linetype scale factor")
   ("ANNOALLVISIBLE"     1          "Display"     "Keep annotative elements visible during drafting")
   ("CELWEIGHT"          -1         "Display"     "Lock new entity lineweight to ByLayer (-1)")

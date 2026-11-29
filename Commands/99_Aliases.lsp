@@ -719,10 +719,7 @@
 (defun c:DC  () (initcommandversion) (command "_.DIMCONTINUE") (princ)) ; DC  -> Chain-continue from previous dimension extension line
 (defun c:DE  () (initcommandversion) (command "_.DIMEDIT")     (princ)) ; DE  -> Edit dimension text / orientation
 (defun c:TE  () (initcommandversion) (command "_.TEXTEDIT")    (princ)) ; TE  -> Edit MText, DText, or Dimension string
-(defun c:CSCALE    () (c:CDIMSCALE))                                    ; CSCALE    -> Change Dimension Annotative Scale by Viewport Scale (CDIMSCALE)
-(defun c:CANNO     () (c:CDIMSCALE))                                    ; CANNO     -> Change Dimension Annotative Scale (CDIMSCALE)
-(defun c:CDSCALE   () (c:CDIMSCALE))                                    ; CDSCALE   -> Change Dimension Annotative Scale (CDIMSCALE)
-(defun c:CDANNO    () (c:CDIMSCALE))                                    ; CDANNO    -> Change Dimension Annotative Scale (CDIMSCALE)
+(defun c:CA  () (c:CANNO))                                              ; CA  -> Advanced Annotative Scale Manager (CANNO)
 
 ;;; --- PRODUCTIVITY & FILE UTILITIES ----------------------------------------
 ;; Helper: Seamlessly run QSAVE / SAVEASCOPY while inside an IB -REFEDIT stack

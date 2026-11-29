@@ -1,0 +1,89 @@
+Category,Key,Label,Type,Current,Profile_Auto_Balanced,Profile_Shop_Dense,Profile_Research_Lab,Min,Max,Options,Description
+AutoPipeline,auto-select-mode,Selection Mode,ENUM,PICKFIRST_OR_PROMPT,PICKFIRST_OR_PROMPT,PICKFIRST_OR_PROMPT,AUTO_ALL,,,PICKFIRST_OR_PROMPT|AUTO_ALL|PROMPT,How A2D-AUTO acquires 3D blocks and solids
+AutoPipeline,auto-cluster-loose,Cluster Loose Solids,BOOL,1,1,1,1,0,1,0|1,Split disconnected loose 3D solid groups into separate jobs
+AutoPipeline,cluster-gap-ratio,Loose Cluster Gap Ratio,REAL,0.35,0.35,0.30,0.40,0.05,2.0,,BBox expansion ratio of median solid span for 3D spatial clustering
+AutoPipeline,auto-report-log,Print Math Telemetry,BOOL,1,1,1,1,0,1,0|1,Print PCA/Entropy/Symmetry/Packing summary after A2D-AUTO
+AutoPipeline,auto-telemetry-csv,Append Telemetry CSV,BOOL,1,0,1,1,0,1,0|1,Append quantitative run metrics to Logs/a2d-auto_telemetry.csv
+Sheet,paper-id,Paper Size,ENUM,ISO_A1_L,ISO_A1_L,ISO_A3_L,ISO_A1_L,,,ISO_A0_L|ISO_A1_L|ISO_A2_L|ISO_A3_L|ISO_A3_P|ISO_A4_L|ISO_A4_P|ANSI_D_L|CUSTOM,Default paper size (or fallback when auto-paper-select=0)
+Sheet,auto-paper-select,Auto Select Paper Size,BOOL,0,0,0,1,0,1,0|1,Evaluate candidate papers in auto-paper-pool and pick optimal sheet
+Sheet,auto-paper-pool,Candidate Paper Pool,STR,ISO_A3_L|ISO_A2_L|ISO_A1_L|ISO_A0_L,ISO_A3_L|ISO_A2_L|ISO_A1_L,ISO_A3_L|ISO_A2_L,ISO_A3_L|ISO_A2_L|ISO_A1_L|ISO_A0_L,,,,Pipe-separated PaperIDs evaluated when auto-paper-select=1
+Sheet,auto-min-scale,Min Legible Scale,REAL,0.02,0.02,0.02,0.025,0.001,1.0,,Preferred minimum projection scale (0.02=1:50) for auto paper selection
+Sheet,custom-sheet-w,Custom Sheet Width (mm),REAL,841.0,841.0,420.0,841.0,100.0,5000.0,,Custom paper width when paper-id is CUSTOM
+Sheet,custom-sheet-h,Custom Sheet Height (mm),REAL,594.0,594.0,297.0,594.0,100.0,5000.0,,Custom paper height when paper-id is CUSTOM
+Sheet,sheet-2d-suffix,2D Sheet Name Suffix,STR,_2D,_2D,_2D,_2D,,,,Layout suffix for 2D viewport sheets
+Sheet,scale-mode,Scale Mode,ENUM,AUTO,AUTO,AUTO,AUTO,,,AUTO|FIXED,Auto-fit optimal engineering scale or lock fixed scale
+Sheet,fixed-scale,Locked Scale,STR,1:10,1:10,1:20,1:10,,,2:1|1:1|1:2|1:5|1:10|1:20|1:25|1:50|1:100,Used when scale-mode is FIXED
+Sheet,proj-angle,Projection Angle,INT,3,3,3,1,1,3,1|3,3=Third-Angle (ANSI) | 1=First-Angle (ISO)
+Sheet,titleblock-mode,Titleblock Mode,ENUM,PROCEDURAL,PROCEDURAL,PROCEDURAL,PROCEDURAL,,,PROCEDURAL|CUSTOM_BLOCK,Built-in ISO frame or user block/DWG
+Sheet,titleblock-block,Custom Titleblock Name/Path,STR,NONE,NONE,NONE,NONE,,,,Block name in DWG or .dwg file path
+Sheet,auto-pdf-setup,Auto PDF Plot Setup,BOOL,1,1,1,1,0,1,0|1,Configure DWG To PDF.pc3 media size on layouts
+Views,views-enabled,Primary Views,STR,FRONT|TOP|RIGHT|ISO,FRONT|TOP|RIGHT|ISO,FRONT|TOP|RIGHT|ISO,FRONT|TOP|RIGHT|ISO,,,,Base pipe-separated enabled views (FRONT TOP RIGHT LEFT BACK BOTTOM ISO)
+Views,auto-adaptive-views,Symmetry View Adaptation,BOOL,1,1,0,1,0,1,0|1,Prune redundant flat views or add LEFT/BACK on asymmetric assemblies
+Views,auto-add-asym-views,Add Asymmetric Views,BOOL,1,0,0,1,0,1,0|1,Automatically include LEFT/BACK when bilateral symmetry < threshold
+Views,auto-sym-thresh,High Symmetry Threshold,REAL,0.88,0.88,0.90,0.85,0.50,1.0,,Symmetry score above which mirror views are redundant
+Views,auto-asym-add-thresh,Asymmetry Add Threshold,REAL,0.55,0.55,0.50,0.62,0.10,0.90,,Symmetry score below which opposite ortho views (LEFT/BACK) are added
+Views,auto-flat-prune-ratio,Flat Panel Prune Ratio,REAL,0.04,0.04,0.03,0.05,0.005,0.25,,Depth/span ratio below which thin side/top profiles may be simplified
+Views,show-hidden,Show Hidden Lines,BOOL,1,1,1,1,0,1,0|1,Project hidden lines (PH-* -> A2D-HIDDEN)
+Views,color-mode,Entity Color Mode,ENUM,SOLID_COLOR,SOLID_COLOR,SOLID_COLOR,SOLID_COLOR,,,SOLID_COLOR|BYLAYER,Preserve 3D solid RGB/ACI colors or force ByLayer
+Views,enable-2d-sheets,Create 2D Sheets,BOOL,1,1,1,1,0,1,0|1,Generate <Base>_2D viewport layout(s)
+Views,enable-3d-sheet,Create 3D Sheet,BOOL,1,1,1,1,0,1,0|1,Generate <Base>_3D presentation layout
+Views,vs-3d-primary,Primary 3D Visual Style,STR,Shaded with edges,Shaded with edges,Shaded with edges,Realistic,,,Shaded with edges|Conceptual|Realistic|Shaded|X-Ray|Wireframe,Visual style for Hero 3D viewport
+Views,max-explode-depth,Max Block Explode Depth,INT,16,16,16,16,1,64,,Maximum recursive block nesting depth
+Views,max-color-solprof,Max Color SOLPROF Groups,INT,48,48,48,64,1,128,,Max distinct colors before fallback matching
+AutoMath,auto-gci-w-entropy,GCI Weight: Entropy,REAL,0.35,0.35,0.35,0.40,0.0,1.0,,Weight of 3D Shannon voxel entropy in Geometric Complexity Index
+AutoMath,auto-gci-w-count,GCI Weight: Part Count,REAL,0.30,0.30,0.30,0.25,0.0,1.0,,Weight of log solid count in Geometric Complexity Index
+AutoMath,auto-gci-w-void,GCI Weight: Void Ratio,REAL,0.15,0.15,0.15,0.15,0.0,1.0,,Weight of (1 - fillDensity) in Geometric Complexity Index
+AutoMath,auto-gci-w-disp,GCI Weight: Size Dispersion,REAL,0.20,0.20,0.20,0.20,0.0,1.0,,Weight of log-size dispersion in Geometric Complexity Index
+AutoMath,auto-gci-nref,GCI Reference Part Count,INT,32,32,32,24,4,200,,Reference assembly solid count N_ref where log count term saturates to 1.0
+AutoMath,auto-adaptive-budget,Adaptive Sec/Det Budget,BOOL,1,1,0,1,0,1,0|1,Modulate max sections and details dynamically from Geometric Complexity Index
+Sections,auto-sections,Auto-Detect Sections,BOOL,1,1,1,1,0,1,0|1,Enable KDE + occlusion automatic section detection
+Sections,section-axes,Auto Section Axes,STR,X|Y,X|Y,X|Y,X|Y|Z,,,,Pipe-separated allowed axes for auto section cuts (X Y Z)
+Sections,kde-samples,KDE Sample Resolution,INT,64,64,64,96,16,256,,1D Silverman KDE grid samples
+Sections,section-min-occ,Min Solid Occlusions,INT,2,2,2,1,1,20,,Minimum solids crossed for auto section cut
+Sections,section-thresh,Section Score Threshold,REAL,1.30,1.30,1.20,1.10,0.1,10.0,,Minimum KDE x ln(1+occ) score
+Sections,sec-edge-weight,Section Edge Gradient Weight,REAL,0.35,0.35,0.25,0.50,0.0,3.0,,Bonus weight for solid boundary transitions at candidate cut plane
+Sections,max-sections,Max Auto Sections,INT,3,3,3,5,0,10,,Maximum automatic section cuts
+Sections,hatch-pattern,Section Hatch Pattern,STR,ANSI31,ANSI31,ANSI31,ANSI31,,,,AutoCAD hatch pattern for cut faces
+Sections,hatch-scale-mm,Section Hatch Scale (mm),REAL,1.8,1.8,1.5,1.6,0.2,20.0,,Paper-space target hatch scale in mm
+Details,auto-details,Auto-Detect Details,BOOL,1,1,1,1,0,1,0|1,Enable DBSCAN micro-feature detail cutouts
+Details,detail-planes,Auto Detail Planes,STR,FRONT|TOP,FRONT,FRONT,FRONT|TOP|RIGHT,,,,Pipe-separated views scanned by DBSCAN detail detector (FRONT TOP RIGHT)
+Details,detail-shape,Detail Callout Shape,ENUM,BOX,BOX,BOX,BOX,,,BOX|CIRCLE,Rectangular popup box or circular cutout
+Details,micro-ratio,Micro-Feature Ratio,REAL,0.20,0.20,0.22,0.25,0.05,0.60,,Max solid size ratio relative to assembly span
+Details,dbscan-eps-ratio,DBSCAN Radius Ratio,REAL,0.12,0.12,0.12,0.14,0.02,0.40,,Neighborhood epsilon ratio of view span
+Details,dbscan-minpts,DBSCAN Min Points,INT,3,3,3,2,2,20,,Minimum cluster size for detail detection
+Details,detail-thresh,Detail Density Threshold,REAL,10.5,10.5,9.5,8.5,1.0,50.0,,Minimum DBSCAN density index
+Details,max-details,Max Auto Details,INT,3,3,3,5,0,12,,Maximum automatic detail boxes
+Details,detail-default-mag,Default Detail Magnification,REAL,3.0,3.0,3.0,4.0,1.5,12.0,,Default magnification multiplier for popup boxes
+Details,clip-segments,Circle XCLIP Segments,INT,36,36,36,36,12,72,,Polygon segments for circular XCLIP
+Dims,dim-density,Dimension Density (%),INT,0,0,0,0,0,100,,Base dimension density (used directly when auto-adaptive-dim=0)
+Dims,auto-adaptive-dim,Adaptive Dimension Density,BOOL,0,0,0,0,0,1,0|1,Scale dim-density automatically between auto-dim-min and auto-dim-max using GCI
+Dims,auto-dim-min,Adaptive Dim Min (%),INT,25,25,40,30,0,100,,Minimum dimension density for simple assemblies
+Dims,auto-dim-max,Adaptive Dim Max (%),INT,90,90,95,100,0,100,,Maximum dimension density for complex assemblies
+Dims,dim-saliency-mode,Datum Saliency Mode,ENUM,HYBRID_VOL,HYBRID_VOL,HYBRID_VOL,HYBRID_VOL,,,COUNT|HYBRID_VOL,Rank chain datums by frequency COUNT or frequency+volume HYBRID_VOL
+Dims,dim-vol-weight,Datum Volume Weight,REAL,0.45,0.45,0.35,0.60,0.0,2.0,,Log-volume saliency multiplier in HYBRID_VOL datum clustering
+Dims,dim-style-mode,Dimension Style,ENUM,ARCH_TICK,ARCH_TICK,ARCH_TICK,ISO_ARROW,,,ARCH_TICK|ISO_ARROW,Architectural ticks vs ISO arrows
+Dims,dim-scopes,Dimension Scopes,STR,PRIMARY|HOLES,PRIMARY|HOLES,PRIMARY|SECTION|HOLES,PRIMARY|SECTION|DETAIL|HOLES,,,,Pipe-separated views receiving auto-dimensions
+Dims,dim-txt-h,Dim Text Height (mm),REAL,2.8,2.8,2.6,2.8,1.5,8.0,,Paper-space dimension text height in mm
+Dims,dim-arrow-sz,Dim Arrow/Tick Size (mm),REAL,2.5,2.5,2.3,2.5,1.0,8.0,,Paper-space arrow or tick size in mm
+Dims,dim-tier1-off,Dim Tier 1 Offset (mm),REAL,15.0,15.0,14.0,15.0,6.0,40.0,,First chain dimension offset from view in mm
+Dims,dim-tier2-off,Dim Tier 2 Offset (mm),REAL,26.0,26.0,24.0,26.0,12.0,60.0,,Overall dimension tier offset from view in mm
+Dims,dim-min-gap-mm,Dim Min Gap Override (mm),REAL,13.0,13.0,10.0,12.0,4.0,40.0,,Base minimum datum spacing in mm (scaled by density)
+Dims,dim-max-chains,Max Chain Datums,INT,6,6,10,8,2,30,,Max datum steps per axis (scaled by density)
+Dims,dim-max-cyls,Max Cylinder Callouts,INT,3,3,5,4,0,20,,Max diametric hole/boss callouts per view
+Leaders,enable-leaders,Auto-Generate Leaders,BOOL,0,0,0,0,0,1,0|1,Enable automated MLEADER generation
+Leaders,leader-mode,Leader Content Mode,ENUM,MATERIAL_THK,MATERIAL_THK,BOM_BALLOON,MATERIAL_THK,,,MATERIAL_THK|PART_NAME|BOM_BALLOON,Callout content template
+Leaders,leader-scopes,Leader View Scopes,STR,PRIMARY|SECTION,PRIMARY|SECTION,PRIMARY|SECTION,PRIMARY|SECTION,,,,Pipe-separated views receiving automated leaders
+Leaders,leader-dedup,Deduplicate Leaders per View,BOOL,1,1,1,1,0,1,0|1,Avoid repeating identical callout labels in the same view
+Leaders,leader-max-per-view,Max Leaders per View,INT,8,8,10,10,1,30,,Maximum leader callouts per view
+Leaders,leader-bom-table,Place BOM Schedule Table,BOOL,0,0,1,0,0,1,0|1,Generate parts/material schedule table in Model Space
+Optimizer,voxel-res,Voxel Entropy Grid,INT,5,5,5,6,3,12,,3D voxel grid resolution for Shannon entropy
+Optimizer,pack-gap-mm,Sheet Packing Gap (mm),REAL,16.0,16.0,14.0,16.0,4.0,40.0,,Minimum whitespace gap between packed views on sheet
+Optimizer,target-fill-ratio,Target Sheet Fill Ratio,REAL,0.76,0.76,0.78,0.80,0.40,0.92,,Target packing density ratio
+Optimizer,sa-iterations,Simulated Annealing Iters,INT,48,48,56,72,8,128,,Stochastic SA packing iterations
+Optimizer,relax-iterations,Whitespace Relax Iters,INT,16,16,16,24,4,48,,Gauss-Seidel centroidal relaxation passes
+Optimizer,opt-w-waste,Energy Weight: Whitespace,REAL,3.8,3.8,3.8,4.2,0.0,20.0,,Global optimizer penalty weight for (1 - avgFill)
+Optimizer,opt-w-s1fill,Energy Weight: Sheet1 Deficit,REAL,1.6,1.6,1.6,1.8,0.0,20.0,,Global optimizer penalty weight when Sheet 1 fill < opt-s1fill-target
+Optimizer,opt-w-sheets,Energy Weight: Extra Sheets,REAL,0.55,0.55,0.45,0.65,0.0,10.0,,Global optimizer penalty per continuation sheet
+Optimizer,opt-w-prim,Energy Weight: Primary Size,REAL,1.15,1.15,1.15,1.10,0.0,10.0,,Global optimizer penalty when primary macro-block < opt-prim-target
+Optimizer,opt-s1fill-target,Sheet 1 Fill Target,REAL,0.68,0.68,0.70,0.72,0.30,0.90,,Minimum desired Sheet 1 fill ratio before penalty applies
+Optimizer,opt-prim-target,Primary Area Target,REAL,0.34,0.34,0.34,0.36,0.15,0.65,,Minimum desired primary view area fraction on Sheet 1

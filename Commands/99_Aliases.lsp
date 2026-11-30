@@ -802,10 +802,8 @@
 (defun c:3              () (c:GL))                             ; 3              -> Workflow Key 3: Structural Grid Generator
 (defun c:GLS            () (CadSetup:DrawSingleGridLine) (princ)) ; GLS         -> Single Structural Grid Line
 (defun c:GL1            () (CadSetup:DrawSingleGridLine) (princ)) ; GL1         -> Single Structural Grid Line
-(defun c:4              () (c:LL))                             ; 4              -> Workflow Key 4: Line Layer / Polyline
-(defun c:5              () (c:ML))                             ; 5              -> Workflow Key 5: Material Layer / Rectangle
-(defun c:6              () (c:AD))                             ; 6              -> Workflow Key 6: Annotation Layer Suite
-(defun c:7              () (c:HD))                             ; 7              -> Workflow Key 7: Hardware Layer Suite
+(defun c:4              () (c:AD))                             ; 4              -> Workflow Key 4: Drafting & Annotations Suite (R-ANNO-*)
+(defun c:5              () (c:ML))                             ; 5              -> Workflow Key 5: Materials & Elements Suite (R-MAT-*)
 (defun c:-              () (c:`))                              ; -              -> R-Layer Selector
 (defun c:R-             () (c:`))                              ; R-             -> R-Layer Selector
 (defun c:RLAY           () (c:`))                              ; RLAY           -> R-Layer Selector
@@ -813,8 +811,8 @@
 (defun c:THL            () (c:TOGGLE-HELP-LINE))               ; THL            -> Toggle 01-HELP-LINE layer ON/OFF
 (defun c:RL             () (c:LOAD-LAYERS))                    ; RL             -> Load/Sync standard layers from database
 (defun c:RELOAD-LAYERS  () (c:LOAD-LAYERS))                    ; RELOAD-LAYERS  -> Load/Sync standard layers from database
-(defun c:DCL            () (c:LOAD-DEFAULT-CURRENT-LAYERS))    ; DCL            -> Apply default CLAYER/DIMLAYER/HPLAYER
-(defun c:DEFAULT-LAYERS () (c:LOAD-DEFAULT-CURRENT-LAYERS))    ; DEFAULT-LAYERS -> Apply default CLAYER/DIMLAYER/HPLAYER
+(defun c:DCL            () (c:LOAD-DEFAULT-CURRENT-LAYERS))    ; DCL            -> Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR
+(defun c:DEFAULT-LAYERS () (c:LOAD-DEFAULT-CURRENT-LAYERS))    ; DEFAULT-LAYERS -> Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR
 (defun c:BLL            () (c:BUILD-LAYER-LEGEND))             ; BLL            -> Draw model-space layer legend
 (defun c:LAYER-LEGEND   () (c:BUILD-LAYER-LEGEND))             ; LAYER-LEGEND   -> Draw model-space layer legend
 (defun c:RSV            () (c:APPLY-SYSVARS))                  ; RSV            -> Re-apply recommended system variables

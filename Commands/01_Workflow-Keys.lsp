@@ -10,7 +10,7 @@
 ;;;     1. NO SELECTION: Automatic layer creation, target layer isolation/switching,
 ;;;        and drafting tools (PL, REC, Grid, Viewport, Construction lines).
 ;;;     2. SELECTION ACTIVE (Pickfirst): Instantly reassigns all selected entities
-;;;        to the chosen target layer (Keys 1-3 to dedicated layers, Keys 4-7 & `
+;;;        to the chosen target layer (Keys 1-3 to dedicated layers, Keys 4-5 & `
 ;;;        to category/R-layer lists via prompt/dialog), preserving CLAYER and
 ;;;        retaining active selection for immediate follow-up commands (Move, Copy, Scale, etc.).
 ;;;
@@ -22,10 +22,8 @@
 ;;;   [HL-XLINES] : Direct Help Line with Infinite Xlines (sets HLMODE=2 and launches HL)
 ;;;   [2] / VP : Viewport Boundary (Draws frame on "02-VIEW-PORT" / Reassigns selection to "02-VIEW-PORT")
 ;;;   [3] / GL : Grid Line & System Generator (DCL grid maker / Reassigns selection to "03-GRID-LINE")
-;;;   [4] / LL : Line Layer (Interactive DCL selector / Reassigns selection to R-LINE-* layer)
-;;;   [5] / ML : Material Layer (Interactive DCL selector / Reassigns selection to R-MAT-* layer)
-;;;   [6] / AD : Annotation & Dim Suite (Interactive DCL selector / Reassigns selection to R-ANNO-* layer)
-;;;   [7] / HD : Fittings & Hardware (Interactive DCL selector / Reassigns selection to R-HARD-* layer)
+;;;   [4] / AD / LL : Drafting & Annotations (Interactive DCL selector / Reassigns selection to R-ANNO-* layer)
+;;;   [5] / ML / HD : Materials & Elements (Interactive DCL selector / Reassigns selection to R-MAT-* layer)
 ;;;   [8] / BL : Blocks & Components (Visual DCL insertion palette for standard joinery blocks)
 ;;;   [-] / R- : R-Layer Selector (Interactive DCL inspector / Reassigns selection to R-* layer)
 ;;;
@@ -39,12 +37,13 @@
 (setq *WF-LAYER-HL* "01-HELP-LINE")     ;; Key 1: Construction / Help Line
 (setq *WF-LAYER-VP* "02-VIEW-PORT")     ;; Key 2: Viewport Boundary & Metadata
 (setq *WF-LAYER-GL* "03-GRID-LINE")     ;; Key 3: Structural / Layout Grid Line
-(setq *WF-LAYER-LL* nil)                ;; Key 4: Active Line Layer (set dynamically)
-(setq *WF-LAYER-ML* nil)                ;; Key 5: Active Material Layer (set dynamically)
-(setq *WF-LAYER-AD* nil)                ;; Key 6: Active Annotation Layer (set dynamically)
-(setq *WF-LAYER-HD* nil)                ;; Key 7: Active Hardware Layer (set dynamically)
+(setq *WF-LAYER-AD* nil)                ;; Key 4: Active Drafting & Annotation Layer (set dynamically)
+(setq *WF-LAYER-LL* nil)                ;; Legacy alias synced with *WF-LAYER-AD*
+(setq *WF-LAYER-ML* nil)                ;; Key 5: Active Material & Element Layer (set dynamically)
 (setq *WF-LAYER-RL* nil)                ;; Key -: Active R-Layer (set dynamically)
-(setq *WF-TOOL-RL* "Polyline")          ;; Key -: Default drawing tool ("Polyline" or "Rectangle")
+(setq *WF-TOOL-AD*  "Polyline")         ;; Key 4: Default tool ("Polyline", "Rectangle", or "Current")
+(setq *WF-TOOL-ML*  "Rectangle")        ;; Key 5: Default tool ("Polyline", "Rectangle", or "Current")
+(setq *WF-TOOL-RL*  "Polyline")         ;; Key -: Default tool ("Polyline", "Rectangle", or "Current")
 
 ;; Help Line Generation Mode (HLMODE):
 ;;   0 = Only Guide Points visible (clears all lines and xlines)
@@ -1699,7 +1698,7 @@
 
 ;; Legacy wrappers for backward compatibility
 (defun CadSetup:GetDrawingLineLayers ()
-  (CadSetup:GetDrawingLayersByPattern "R-LINE-*")
+  (CadSetup:GetDrawingLayersByPattern "R-ANNO-*")
 )
 
 (defun CadSetup:GetDrawingMaterialLayers ()
@@ -1710,28 +1709,29 @@
   (CadSetup:GetDrawingLayersByPattern "R-*")
 )
 
-;; CadSetup:EnsureLineLayersLoaded - Ensures standard line layers from Db_Layers.lsp if missing
+;; CadSetup:EnsureLineLayersLoaded - Backward-compatible wrapper (now R-ANNO-*)
 (defun CadSetup:EnsureLineLayersLoaded ()
-  (CadSetup:EnsurePatternLayersLoaded "R-LINE-*")
+  (CadSetup:EnsurePatternLayersLoaded "R-ANNO-*")
 )
 
-;; CadSetup:EnsureMaterialLayersLoaded - Ensures standard material layers from Db_Layers.lsp if missing
+;; CadSetup:EnsureMaterialLayersLoaded - Ensures standard material & element layers from Db_Layers.lsp
 (defun CadSetup:EnsureMaterialLayersLoaded ()
   (CadSetup:EnsurePatternLayersLoaded "R-MAT-*")
 )
 
-;; CadSetup:EnsureAnnotationLayersLoaded - Ensures standard annotation layers from Db_Layers.lsp if missing
+;; CadSetup:EnsureAnnotationLayersLoaded - Ensures standard drafting & annotation layers from Db_Layers.lsp
 (defun CadSetup:EnsureAnnotationLayersLoaded ()
   (CadSetup:EnsurePatternLayersLoaded "R-ANNO-*")
 )
 
-;; CadSetup:EnsureHardwareLayersLoaded - Ensures standard hardware layers from Db_Layers.lsp if missing
+;; CadSetup:EnsureHardwareLayersLoaded - Backward-compatible wrapper (now R-MAT-*)
 (defun CadSetup:EnsureHardwareLayersLoaded ()
-  (CadSetup:EnsurePatternLayersLoaded "R-HARD-*")
+  (CadSetup:EnsurePatternLayersLoaded "R-MAT-*")
 )
 
 ;; CadSetup:DrawPolyline - Sets current layer and launches native Polyline command with atomic undo
-(defun CadSetup:DrawPolyline (layName / *error* oldEcho)
+;; and Smart Auto-Hatch when the resulting polyline is closed on a layer with a hatch definition.
+(defun CadSetup:DrawPolyline (layName / *error* oldEcho lastEnt plEnt plObj dbRow hPat hScl hRot hObj)
   (defun *error* (msg)
     (if oldEcho (setvar "CMDECHO" oldEcho))
     (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
@@ -1742,24 +1742,66 @@
   )
 
   (setq oldEcho (getvar "CMDECHO"))
-  (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+  (setvar "CMDECHO" 0)
   (CadSetup:SetCurrentLayerSafe layName)
-  (setq *WF-LAYER-LL* layName
-        *WF-LAYER-RL* layName)
+  (setq *WF-LAYER-RL* layName)
+  (if (wcmatch (strcase layName) "R-ANNO-*")
+    (setq *WF-LAYER-AD* layName
+          *WF-LAYER-LL* layName)
+  )
+  (if (wcmatch (strcase layName) "R-MAT-*")
+    (setq *WF-LAYER-ML* layName)
+  )
   (princ (strcat "\n[PL] Current layer set to: " layName))
+
+  ;; Lookup layer's preset hatching specifications from active in-memory DB
+  (setq dbRow (if (boundp 'CadSetup:GetLayerData) (CadSetup:GetLayerData layName) nil))
+  (if (null dbRow)
+    (setq dbRow (assoc (strcase layName) (if (boundp '*CadSetup-Layers-Data*) *CadSetup-Layers-Data* nil)))
+  )
+  (if dbRow
+    (setq hPat (if (nth 6 dbRow) (vl-princ-to-string (nth 6 dbRow)) "NONE")
+          hScl (if (numberp (nth 7 dbRow)) (nth 7 dbRow) 1.0)
+          hRot (if (numberp (nth 8 dbRow)) (nth 8 dbRow) 0.0))
+    (setq hPat "NONE" hScl 1.0 hRot 0.0)
+  )
+
+  (if (and *CadSetup-AutoHatch-Enabled* hPat (/= (strcase hPat) "NONE") (/= hPat ""))
+    (princ (strcat "\n[PL Smart Auto-Hatch: ON if closed] Pattern: " hPat " | Scale: " (rtos hScl 2 2) " | Rot: " (rtos hRot 2 1) " deg | Target: " layName " (Color 8)"))
+  )
+
+  (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+  (setq lastEnt (entlast))
   (setvar "CMDECHO" 1)
   (initcommandversion)
   (command "_.PLINE")
   (while (> (getvar "CMDACTIVE") 0)
     (command pause)
   )
+  (setvar "CMDECHO" 0)
+
+  (setq plEnt (entlast))
+  (if (and plEnt (not (eq plEnt lastEnt))
+           *CadSetup-AutoHatch-Enabled*
+           hPat (/= (strcase hPat) "NONE") (/= hPat "")
+           (boundp 'CadSetup:HatchBoundaryWithMaterial))
+    (progn
+      (setq plObj (vl-catch-all-apply 'vlax-ename->vla-object (list plEnt)))
+      (if (and plObj (not (vl-catch-all-error-p plObj)) (= (type plObj) 'VLA-OBJECT))
+        (if (setq hObj (CadSetup:HatchBoundaryWithMaterial plObj layName))
+          (princ (strcat "\n[Auto-Hatch] Filled closed polyline with " hPat " (Scale " (rtos hScl 2 2) ") on " layName " (Color 8)."))
+        )
+      )
+    )
+  )
+
   (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
   (setvar "CMDECHO" oldEcho)
   (princ)
 )
 
 ;; CadSetup:DrawRectangle - Draws rectangle on specified layer using latest default Rectangle command with Dynamic Input and Smart Auto-Hatch
-(defun CadSetup:DrawRectangle (layName / *error* oldEcho lastEnt rectEnt rectObj dbRow hPat hScl hRot hTrans hTargetLay hObj)
+(defun CadSetup:DrawRectangle (layName / *error* oldEcho lastEnt rectEnt rectObj dbRow hPat hScl hRot hObj)
   (defun *error* (msg)
     (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
     (if oldEcho (setvar "CMDECHO" oldEcho))
@@ -1772,8 +1814,14 @@
   (setq oldEcho (getvar "CMDECHO"))
   (setvar "CMDECHO" 0)
   (CadSetup:SetCurrentLayerSafe layName)
-  (setq *WF-LAYER-ML* layName
-        *WF-LAYER-RL* layName)
+  (setq *WF-LAYER-RL* layName)
+  (if (wcmatch (strcase layName) "R-MAT-*")
+    (setq *WF-LAYER-ML* layName)
+  )
+  (if (wcmatch (strcase layName) "R-ANNO-*")
+    (setq *WF-LAYER-AD* layName
+          *WF-LAYER-LL* layName)
+  )
   (princ (strcat "\n[REC] Current layer set to: " layName))
 
   ;; Lookup layer's preset hatching specifications from active in-memory DB
@@ -1782,23 +1830,14 @@
     (setq dbRow (assoc (strcase layName) (if (boundp '*CadSetup-Layers-Data*) *CadSetup-Layers-Data* nil)))
   )
   (if dbRow
-    (setq hPat   (if (nth 6 dbRow) (vl-princ-to-string (nth 6 dbRow)) "NONE")
-          hScl   (if (numberp (nth 7 dbRow)) (nth 7 dbRow) 1.0)
-          hRot   (if (numberp (nth 8 dbRow)) (nth 8 dbRow) 0.0)
-          hTrans (if (numberp (nth 9 dbRow)) (nth 9 dbRow) 0))
-    (setq hPat "NONE" hScl 1.0 hRot 0.0 hTrans 0)
-  )
-
-  ;; Target hatch layer: dedicated R-HTCH-GENR or system HPLAYER
-  (setq hTargetLay (if (and (boundp '*DEFAULT-HPLAYER*) *DEFAULT-HPLAYER* (/= *DEFAULT-HPLAYER* ""))
-                     *DEFAULT-HPLAYER*
-                     "R-HTCH-GENR"))
-  (if (and *CadSetup-AutoHatch-Enabled* (boundp 'CadSetup:EnsureLayerReady))
-    (CadSetup:EnsureLayerReady hTargetLay)
+    (setq hPat (if (nth 6 dbRow) (vl-princ-to-string (nth 6 dbRow)) "NONE")
+          hScl (if (numberp (nth 7 dbRow)) (nth 7 dbRow) 1.0)
+          hRot (if (numberp (nth 8 dbRow)) (nth 8 dbRow) 0.0))
+    (setq hPat "NONE" hScl 1.0 hRot 0.0)
   )
 
   (if (and *CadSetup-AutoHatch-Enabled* hPat (/= (strcase hPat) "NONE") (/= hPat ""))
-    (princ (strcat "\n[REC Smart Auto-Hatch: ON] Pattern: " hPat " | Scale: " (rtos hScl 2 2) " | Rot: " (rtos hRot 2 1) " deg | Target: " hTargetLay))
+    (princ (strcat "\n[REC Smart Auto-Hatch: ON] Pattern: " hPat " | Scale: " (rtos hScl 2 2) " | Rot: " (rtos hRot 2 1) " deg | Target: " layName " (Color 8)"))
     (princ "\n[REC Smart Auto-Hatch: OFF or Pattern is NONE]")
   )
 
@@ -1821,18 +1860,12 @@
                (/= hPat ""))
         (progn
           (setq rectObj (vlax-ename->vla-object rectEnt))
-          (if rectObj
+          (if (and rectObj (boundp 'CadSetup:HatchBoundaryWithMaterial))
             (progn
-              ;; Generate associative hatch on dedicated hatch layer
-              (setq hObj (CadSetup:CreateHatch rectObj hPat hScl hRot nil hTargetLay))
+              ;; Generate associative hatch on boundary's layer with Color 8 + 0.05 mm lineweight
+              (setq hObj (CadSetup:HatchBoundaryWithMaterial rectObj layName))
               (if hObj
-                (progn
-                  ;; Apply material transparency if specified (> 0)
-                  (if (and (numberp hTrans) (> hTrans 0))
-                    (CadSetup:SetEntityTransparency hObj hTrans)
-                  )
-                  (princ (strcat "\n[Auto-Hatch] Filled boundary with " hPat " (Scale " (rtos hScl 2 2) ") on " hTargetLay "."))
-                )
+                (princ (strcat "\n[Auto-Hatch] Filled boundary with " hPat " (Scale " (rtos hScl 2 2) ") on " layName " (Color 8)."))
                 (princ (strcat "\n[Auto-Hatch Warning] Failed to generate hatch pattern '" hPat "'."))
               )
             )
@@ -1895,14 +1928,10 @@
         (progn
           (princ (strcat "\n[UDLS] Loading layers for pattern '" filterPattern "' from database..."))
           (cond
-            ((wcmatch (strcase filterPattern) "*LINE*")
-             (CadSetup:EnsureLineLayersLoaded))
             ((wcmatch (strcase filterPattern) "*MAT*")
              (CadSetup:EnsureMaterialLayersLoaded))
             ((wcmatch (strcase filterPattern) "*ANNO*")
              (CadSetup:EnsureAnnotationLayersLoaded))
-            ((wcmatch (strcase filterPattern) "*HARD*")
-             (CadSetup:EnsureHardwareLayersLoaded))
             (t
              (if (boundp 'CadSetup:EnsurePatternLayersLoaded)
                (CadSetup:EnsurePatternLayersLoaded filterPattern)
@@ -1967,10 +1996,11 @@
         (CadSetup:SetCurrentLayerSafe selLayer)
         (setq *WF-LAYER-RL* selLayer)
         (if (wcmatch (strcase selLayer) "R-ANNO-*")
-          (setq *WF-LAYER-AD* selLayer)
+          (setq *WF-LAYER-AD* selLayer
+                *WF-LAYER-LL* selLayer)
         )
-        (if (wcmatch (strcase selLayer) "R-HARD-*")
-          (setq *WF-LAYER-HD* selLayer)
+        (if (wcmatch (strcase selLayer) "R-MAT-*")
+          (setq *WF-LAYER-ML* selLayer)
         )
         (princ (strcat "\n[UDLS] Current layer set to: " selLayer))
         (list :current selLayer)
@@ -1984,13 +2014,9 @@
 ;; CadSetup:GetLayerPromptSuffix - Extracts clean command-line suffix for layer prompt
 (defun CadSetup:GetLayerPromptSuffix (layName filterPattern)
   (cond
-    ((wcmatch (strcase filterPattern) "*LINE*")
-     (if (> (strlen layName) 7) (substr layName 8) layName))
     ((wcmatch (strcase filterPattern) "*MAT*")
      (if (> (strlen layName) 6) (substr layName 7) layName))
     ((wcmatch (strcase filterPattern) "*ANNO*")
-     (if (> (strlen layName) 7) (substr layName 8) layName))
-    ((wcmatch (strcase filterPattern) "*HARD*")
      (if (> (strlen layName) 7) (substr layName 8) layName))
     ((wcmatch (strcase filterPattern) "R-*")
      (if (> (strlen layName) 2) (substr layName 3) layName))
@@ -2002,8 +2028,8 @@
 ;; CadSetup:PromptAndAssignLayer - Generalized interactive layer selector & assignment for pre-selected objects
 ;; Parameters:
 ;;   ss            : Implied selection set (ssget "_I") or picked selection set
-;;   filterPattern : Layer wildcard pattern (e.g. "R-LINE-*", "R-MAT-*", "R-ANNO-*", "R-HARD-*", "R-*")
-;;   categoryLabel : Human-readable category string (e.g. "Line", "Material", "Annotation", "Hardware", "R-Layer")
+;;   filterPattern : Layer wildcard pattern (e.g. "R-ANNO-*", "R-MAT-*", "R-*")
+;;   categoryLabel : Human-readable category string (e.g. "Annotation", "Material", "R-Layer")
 ;;   showHatch     : Boolean flag whether to show hatch specs in DCL dialog (T for materials/R-layers, nil otherwise)
 (defun CadSetup:PromptAndAssignLayer (ss filterPattern categoryLabel showHatch /
                                       matchingLayers kwMap promptStr kwStr suffix kw opt chosenLayer)
@@ -2084,169 +2110,131 @@
 
 
 ;;; --------------------------------------------------------------------------
-;;; 5. COMMAND ENTRY POINTS (LL, ML, -, 4, 5, R-, RLAY)
+;;; 5. COMMAND ENTRY POINTS (AD/LL [4], ML/HD [5], `/- [R-*])
 ;;; --------------------------------------------------------------------------
 
-;; c:LL - Line Layer / Polyline Workflow Entry Point
-(defun c:LL ( / ss lineLayers promptStr kwStr kwMap suffix kw opt chosenLayer )
+;; CadSetup:RunLayerCategoryPrompt - Unified command-line + UDLS dispatcher for R-ANNO-*, R-MAT-*, and R-*.
+;; Provides uniform tool mode switching (PL / REC / Current) plus optional AutoHatch toggle.
+(defun CadSetup:RunLayerCategoryPrompt (filterPattern dialogTitle categoryLabel tagLabel toolVarSym defaultTool showHatch /
+                                        ss *error* layers curTool loopPrompt kwMap promptStr kwStr
+                                        lay suffix kw opt chosenLayer dbRow desc)
   (setq ss (ssget "_I"))
   (if (and ss (> (sslength ss) 0))
-    (CadSetup:PromptAndAssignLayer ss "R-LINE-*" "Line" nil)
+    (CadSetup:PromptAndAssignLayer ss filterPattern categoryLabel showHatch)
     (progn
-      (setq lineLayers (CadSetup:GetDrawingLayersByPattern "R-LINE-*"))
+      (defun *error* (msg)
+        (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+        (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*")))
+          (princ (strcat "\n[" tagLabel "] Error: " msg))
+        )
+        (princ)
+      )
 
-      (if (null lineLayers)
-        (CadSetup:OpenLayerSelector "R-LINE-*" "Line Layer Selection && Property Inspector" "PL" nil)
+      (if (or (null (eval toolVarSym)) (= (eval toolVarSym) ""))
+        (set toolVarSym defaultTool)
+      )
+      (setq curTool (eval toolVarSym))
+
+      (setq layers (CadSetup:GetDrawingLayersByPattern filterPattern))
+
+      (if (null layers)
+        (CadSetup:OpenLayerSelector filterPattern dialogTitle curTool showHatch)
         (progn
-          ;; Build Command-Line Keywords and Prompt Map
-          (setq kwMap '(("DIALOG" . "DIALOG") ("D" . "DIALOG")))
-          (setq promptStr "\nSelect Line [Dialog")
-          (setq kwStr "Dialog D")
-
-          (foreach lay lineLayers
-            (setq suffix (if (> (strlen lay) 7) (substr lay 8) lay))
-            (setq kw (strcase (vl-string-translate " " "_" suffix)))
-            (setq kwMap (cons (cons kw lay) kwMap))
-            (setq promptStr (strcat promptStr "/" suffix))
-            (setq kwStr (strcat kwStr " " kw))
-          )
-          (setq promptStr (strcat promptStr "] <Dialog>: "))
-
-          (initget kwStr)
-          (setq opt (getkword promptStr))
-
-          (if (or (null opt) (= (strcase opt) "DIALOG") (= (strcase opt) "D"))
-            (CadSetup:OpenLayerSelector "R-LINE-*" "Line Layer Selection && Property Inspector" "PL" nil)
-            (progn
-              (setq chosenLayer (cdr (assoc (strcase (vl-string-translate " " "_" opt)) kwMap)))
-              (if chosenLayer
-                (CadSetup:DrawPolyline chosenLayer)
-                (princ (strcat "\n[LL] Unrecognized line layer: " opt))
+          (setq loopPrompt T)
+          (while loopPrompt
+            (setq curTool (eval toolVarSym))
+            (setq kwMap '(("DIALOG" . "DIALOG") ("D" . "DIALOG")
+                          ("PL" . :TOOL-PL) ("POLYLINE" . :TOOL-PL)
+                          ("REC" . :TOOL-REC) ("RECTANGLE" . :TOOL-REC)
+                          ("CURRENT" . :TOOL-CUR) ("CUR" . :TOOL-CUR)))
+            (setq kwStr "Dialog D PL Polyline REC Rectangle Current CUR")
+            (if showHatch
+              (progn
+                (setq kwMap (cons '("AUTOHATCH" . :TOGGLE-AH)
+                                  (cons '("AH" . :TOGGLE-AH)
+                                        (cons '("A" . :TOGGLE-AH) kwMap))))
+                (setq kwStr (strcat kwStr " AutoHatch AH A"))
               )
             )
-          )
-        )
-      )
-    )
-  )
-  (princ)
-)
 
+            (setq promptStr
+              (if showHatch
+                (strcat "\nSelect " categoryLabel " (" curTool " | AutoHatch: "
+                        (if *CadSetup-AutoHatch-Enabled* "ON" "OFF")
+                        ") [Dialog/PL/REC/Current/AutoHatch")
+                (strcat "\nSelect " categoryLabel " (" curTool ") [Dialog/PL/REC/Current")
+              )
+            )
 
-;; c:ML - Material Layer / Rectangle Workflow Entry Point
-(defun c:ML ( / ss matLayers promptStr kwStr kwMap suffix kw opt chosenLayer )
-  (setq ss (ssget "_I"))
-  (if (and ss (> (sslength ss) 0))
-    (CadSetup:PromptAndAssignLayer ss "R-MAT-*" "Material" T)
-    (progn
-      (setq matLayers (CadSetup:GetDrawingLayersByPattern "R-MAT-*"))
-
-      (if (null matLayers)
-        (CadSetup:OpenLayerSelector "R-MAT-*" "Material Selection && Property Inspector" "REC" T)
-        (progn
-          (setq kwMap '(("DIALOG" . "DIALOG") ("D" . "DIALOG")
-                        ("AUTOHATCH" . "AUTOHATCH") ("AH" . "AUTOHATCH") ("A" . "AUTOHATCH")))
-          (setq kwStr "Dialog D AutoHatch AH A")
-
-          (foreach lay matLayers
-            (setq suffix (if (> (strlen lay) 6) (substr lay 7) lay))
-            (setq kw (strcase (vl-string-translate " " "_" suffix)))
-            (setq kwMap (cons (cons kw lay) kwMap))
-            (setq kwStr (strcat kwStr " " kw))
-          )
-
-          (setq opt "AUTOHATCH")
-          (while (and opt (or (= (strcase opt) "AUTOHATCH") (= (strcase opt) "AH") (= (strcase opt) "A")))
-            (setq promptStr (strcat "\nSelect Material (AutoHatch: " (if *CadSetup-AutoHatch-Enabled* "ON" "OFF") ") [Dialog/AutoHatch"))
-            (foreach lay matLayers
-              (setq suffix (if (> (strlen lay) 6) (substr lay 7) lay))
+            (foreach lay layers
+              (setq suffix (CadSetup:GetLayerPromptSuffix lay filterPattern))
+              (setq kw (strcase (vl-string-translate " " "_" suffix)))
+              (setq kwMap (cons (cons kw lay) kwMap))
               (setq promptStr (strcat promptStr "/" suffix))
+              (setq kwStr (strcat kwStr " " kw))
             )
             (setq promptStr (strcat promptStr "] <Dialog>: "))
 
             (initget kwStr)
             (setq opt (getkword promptStr))
 
-            (if (and opt (or (= (strcase opt) "AUTOHATCH") (= (strcase opt) "AH") (= (strcase opt) "A")))
-              (progn
-                (setq *CadSetup-AutoHatch-Enabled* (not *CadSetup-AutoHatch-Enabled*))
-                (princ (strcat "\n[ML] Smart Auto-Hatch is now " (if *CadSetup-AutoHatch-Enabled* "ON" "OFF") "."))
+            (cond
+              ((and opt (or (= (strcase opt) "PL") (= (strcase opt) "POLYLINE")))
+               (set toolVarSym "Polyline")
+               (princ (strcat "\n[" tagLabel "] Tool mode switched to: Polyline"))
               )
-            )
-          )
 
-          (if (or (null opt) (= (strcase opt) "DIALOG") (= (strcase opt) "D"))
-            (CadSetup:OpenLayerSelector "R-MAT-*" "Material Selection && Property Inspector" "REC" T)
-            (progn
-              (setq chosenLayer (cdr (assoc (strcase (vl-string-translate " " "_" opt)) kwMap)))
-              (if chosenLayer
-                (CadSetup:DrawRectangle chosenLayer)
-                (princ (strcat "\n[ML] Unrecognized material: " opt))
+              ((and opt (or (= (strcase opt) "REC") (= (strcase opt) "RECTANGLE")))
+               (set toolVarSym "Rectangle")
+               (princ (strcat "\n[" tagLabel "] Tool mode switched to: Rectangle"))
               )
-            )
-          )
-        )
-      )
-    )
-  )
-  (princ)
-)
 
+              ((and opt (or (= (strcase opt) "CURRENT") (= (strcase opt) "CUR")))
+               (set toolVarSym "Current")
+               (princ (strcat "\n[" tagLabel "] Tool mode switched to: Current (Make Current Only)"))
+              )
 
-;; c:AD - Annotation & Dim Suite / Layer Selection Entry Point
-(defun c:AD ( / ss *error* annoLayers promptStr kwStr kwMap suffix kw opt chosenLayer dbRow desc )
-  (setq ss (ssget "_I"))
-  (if (and ss (> (sslength ss) 0))
-    (CadSetup:PromptAndAssignLayer ss "R-ANNO-*" "Annotation" nil)
-    (progn
-      (defun *error* (msg)
-        (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
-        (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*")))
-          (princ (strcat "\n[AD] Error: " msg))
-        )
-        (princ)
-      )
+              ((and showHatch opt (or (= (strcase opt) "AUTOHATCH") (= (strcase opt) "AH") (= (strcase opt) "A")))
+               (setq *CadSetup-AutoHatch-Enabled* (not *CadSetup-AutoHatch-Enabled*))
+               (princ (strcat "\n[" tagLabel "] Smart Auto-Hatch is now " (if *CadSetup-AutoHatch-Enabled* "ON" "OFF") "."))
+              )
 
-      (setq annoLayers (CadSetup:GetDrawingLayersByPattern "R-ANNO-*"))
+              ((or (null opt) (= (strcase opt) "DIALOG") (= (strcase opt) "D"))
+               (setq loopPrompt nil)
+               (CadSetup:OpenLayerSelector filterPattern dialogTitle curTool showHatch)
+              )
 
-      (if (null annoLayers)
-        (CadSetup:OpenLayerSelector "R-ANNO-*" "Annotation & Dim Layer Selection && Property Inspector" ":CURRENT" nil)
-        (progn
-          ;; Build Command-Line Keywords and Prompt Map
-          (setq kwMap '(("DIALOG" . "DIALOG") ("D" . "DIALOG")))
-          (setq promptStr "\nSelect Annotation [Dialog")
-          (setq kwStr "Dialog D")
-
-          (foreach lay annoLayers
-            ;; Layer names format: "R-ANNO-DIMS" -> suffix "DIMS" (length 7 prefix "R-ANNO-")
-            (setq suffix (if (> (strlen lay) 7) (substr lay 8) lay))
-            (setq kw (strcase (vl-string-translate " " "_" suffix)))
-            (setq kwMap (cons (cons kw lay) kwMap))
-            (setq promptStr (strcat promptStr "/" suffix))
-            (setq kwStr (strcat kwStr " " kw))
-          )
-          (setq promptStr (strcat promptStr "] <Dialog>: "))
-
-          (initget kwStr)
-          (setq opt (getkword promptStr))
-
-          (if (or (null opt) (= (strcase opt) "DIALOG") (= (strcase opt) "D"))
-            (CadSetup:OpenLayerSelector "R-ANNO-*" "Annotation & Dim Layer Selection && Property Inspector" ":CURRENT" nil)
-            (progn
-              (setq chosenLayer (cdr (assoc (strcase (vl-string-translate " " "_" opt)) kwMap)))
-              (if chosenLayer
-                (progn
-                  (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
-                  (CadSetup:SetCurrentLayerSafe chosenLayer)
-                  (setq *WF-LAYER-AD* chosenLayer
-                        *WF-LAYER-RL* chosenLayer)
-                  (setq dbRow (if (boundp 'CadSetup:GetLayerData) (CadSetup:GetLayerData chosenLayer) nil))
-                  (setq desc (if (and dbRow (nth 11 dbRow)) (vl-princ-to-string (nth 11 dbRow)) ""))
-                  (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
-                  (princ (strcat "\n[AD] Active layer set to: " chosenLayer
-                                 (if (/= desc "") (strcat " (" desc ")") "")))
-                )
-                (princ (strcat "\n[AD] Unrecognized annotation layer: " opt))
+              (t
+               (setq loopPrompt nil)
+               (setq chosenLayer (cdr (assoc (strcase (vl-string-translate " " "_" opt)) kwMap)))
+               (if chosenLayer
+                 (cond
+                   ((= (strcase curTool) "RECTANGLE")
+                    (CadSetup:DrawRectangle chosenLayer)
+                   )
+                   ((= (strcase curTool) "CURRENT")
+                    (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+                    (CadSetup:SetCurrentLayerSafe chosenLayer)
+                    (setq *WF-LAYER-RL* chosenLayer)
+                    (if (wcmatch (strcase chosenLayer) "R-ANNO-*")
+                      (setq *WF-LAYER-AD* chosenLayer
+                            *WF-LAYER-LL* chosenLayer)
+                    )
+                    (if (wcmatch (strcase chosenLayer) "R-MAT-*")
+                      (setq *WF-LAYER-ML* chosenLayer)
+                    )
+                    (setq dbRow (if (boundp 'CadSetup:GetLayerData) (CadSetup:GetLayerData chosenLayer) nil))
+                    (setq desc (if (and dbRow (nth 11 dbRow)) (vl-princ-to-string (nth 11 dbRow)) ""))
+                    (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+                    (princ (strcat "\n[" tagLabel "] Active layer set to: " chosenLayer
+                                   (if (/= desc "") (strcat " (" desc ")") "")))
+                   )
+                   (t
+                    (CadSetup:DrawPolyline chosenLayer)
+                   )
+                 )
+                 (princ (strcat "\n[" tagLabel "] Unrecognized layer: " opt))
+               )
               )
             )
           )
@@ -2257,70 +2245,37 @@
   (princ)
 )
 
-
-;; c:HD - Hardware & Fittings / Layer Selection Entry Point
-(defun c:HD ( / ss *error* hardLayers promptStr kwStr kwMap suffix kw opt chosenLayer dbRow desc )
-  (setq ss (ssget "_I"))
-  (if (and ss (> (sslength ss) 0))
-    (CadSetup:PromptAndAssignLayer ss "R-HARD-*" "Hardware" nil)
-    (progn
-      (defun *error* (msg)
-        (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
-        (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*")))
-          (princ (strcat "\n[HD] Error: " msg))
-        )
-        (princ)
-      )
-
-      (setq hardLayers (CadSetup:GetDrawingLayersByPattern "R-HARD-*"))
-
-      (if (null hardLayers)
-        (CadSetup:OpenLayerSelector "R-HARD-*" "Hardware & Fittings Layer Selection && Property Inspector" ":CURRENT" nil)
-        (progn
-          ;; Build Command-Line Keywords and Prompt Map
-          (setq kwMap '(("DIALOG" . "DIALOG") ("D" . "DIALOG")))
-          (setq promptStr "\nSelect Hardware [Dialog")
-          (setq kwStr "Dialog D")
-
-          (foreach lay hardLayers
-            ;; Layer names format: "R-HARD-FITTINGS" -> suffix "FITTINGS" (length 7 prefix "R-HARD-")
-            (setq suffix (if (> (strlen lay) 7) (substr lay 8) lay))
-            (setq kw (strcase (vl-string-translate " " "_" suffix)))
-            (setq kwMap (cons (cons kw lay) kwMap))
-            (setq promptStr (strcat promptStr "/" suffix))
-            (setq kwStr (strcat kwStr " " kw))
-          )
-          (setq promptStr (strcat promptStr "] <Dialog>: "))
-
-          (initget kwStr)
-          (setq opt (getkword promptStr))
-
-          (if (or (null opt) (= (strcase opt) "DIALOG") (= (strcase opt) "D"))
-            (CadSetup:OpenLayerSelector "R-HARD-*" "Hardware & Fittings Layer Selection && Property Inspector" ":CURRENT" nil)
-            (progn
-              (setq chosenLayer (cdr (assoc (strcase (vl-string-translate " " "_" opt)) kwMap)))
-              (if chosenLayer
-                (progn
-                  (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
-                  (CadSetup:SetCurrentLayerSafe chosenLayer)
-                  (setq *WF-LAYER-HD* chosenLayer
-                        *WF-LAYER-RL* chosenLayer)
-                  (setq dbRow (if (boundp 'CadSetup:GetLayerData) (CadSetup:GetLayerData chosenLayer) nil))
-                  (setq desc (if (and dbRow (nth 11 dbRow)) (vl-princ-to-string (nth 11 dbRow)) ""))
-                  (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
-                  (princ (strcat "\n[HD] Active layer set to: " chosenLayer
-                                 (if (/= desc "") (strcat " (" desc ")") "")))
-                )
-                (princ (strcat "\n[HD] Unrecognized hardware layer: " opt))
-              )
-            )
-          )
-        )
-      )
-    )
+;; c:AD - Key [4] Drafting & Annotations Layer Suite (R-ANNO-*)
+(defun c:AD ()
+  (CadSetup:RunLayerCategoryPrompt
+    "R-ANNO-*"
+    "Drafting & Annotations Selection && Property Inspector"
+    "Drafting/Anno"
+    "AD"
+    '*WF-TOOL-AD*
+    "Polyline"
+    nil
   )
-  (princ)
 )
+
+;; c:LL - Legacy alias for [4] Drafting & Annotations (R-ANNO-*)
+(defun c:LL () (c:AD))
+
+;; c:ML - Key [5] Materials & Elements Layer Suite (R-MAT-*)
+(defun c:ML ()
+  (CadSetup:RunLayerCategoryPrompt
+    "R-MAT-*"
+    "Materials & Elements Selection && Property Inspector"
+    "Material/Elem"
+    "ML"
+    '*WF-TOOL-ML*
+    "Rectangle"
+    T
+  )
+)
+
+;; c:HD - Legacy alias for [5] Materials & Elements (R-MAT-*)
+(defun c:HD () (c:ML))
 
 ;;; --------------------------------------------------------------------------
 ;;; WORKFLOW KEY 0: LAYER 0 & BYLAYER NORMALIZER (L0)
@@ -2388,89 +2343,20 @@
 ;;; 6. ALL R-LAYERS SELECTOR & GEOMETRY DRAWING (`)
 ;;; --------------------------------------------------------------------------
 
-;; c:` Main Entry Point for Workflow Key '`' (R-Layers)
-(defun c:` ( / ss *error* rLayers ans promptStr kwStr kwMap suffix kw opt res chosenLayer loopPrompt )
-  (setq ss (ssget "_I"))
-  (if (and ss (> (sslength ss) 0))
-    (CadSetup:PromptAndAssignLayer ss "R-*" "R-Layer" T)
-    (progn
-      (defun *error* (msg)
-        (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
-        (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*")))
-          (princ (strcat "\n[-] Error: " msg))
-        )
-        (princ)
-      )
-
-      ;; 1. Check for existing R-* layers in active drawing
-      (setq rLayers (CadSetup:GetDrawingRLayers))
-
-      (if (null rLayers)
-        (CadSetup:OpenLayerSelector "R-*" "All R-* Layers Selection && Property Inspector" nil T)
-        (progn
-          (if (null *WF-TOOL-RL*) (setq *WF-TOOL-RL* "Polyline"))
-
-          (setq loopPrompt t)
-          (while loopPrompt
-            (setq kwMap '(("DIALOG" . "DIALOG") ("D" . "DIALOG")
-                          ("PL" . :TOOL-PL) ("POLYLINE" . :TOOL-PL)
-                          ("REC" . :TOOL-REC) ("RECTANGLE" . :TOOL-REC)))
-            (setq promptStr (strcat "\nSelect R-Layer (" *WF-TOOL-RL* ") [Dialog/PL/REC"))
-            (setq kwStr "Dialog D PL Polyline REC Rectangle")
-
-            (foreach lay rLayers
-              (setq suffix (if (> (strlen lay) 2) (substr lay 3) lay))
-              (setq kw (strcase (vl-string-translate " " "_" suffix)))
-              (setq kwMap (cons (cons kw lay) kwMap))
-              (setq promptStr (strcat promptStr "/" suffix))
-              (setq kwStr (strcat kwStr " " kw))
-            )
-            (setq promptStr (strcat promptStr "] <Dialog>: "))
-
-            (initget kwStr)
-            (setq opt (getkword promptStr))
-
-            (cond
-              ((or (equal opt "PL") (equal (and opt (strcase opt)) "POLYLINE"))
-               (setq *WF-TOOL-RL* "Polyline")
-               (princ "\n[-] Default drawing tool switched to: Polyline")
-              )
-
-              ((or (equal opt "REC") (equal (and opt (strcase opt)) "RECTANGLE"))
-               (setq *WF-TOOL-RL* "Rectangle")
-               (princ "\n[-] Default drawing tool switched to: Rectangle")
-              )
-
-              ((or (null opt) (= (strcase opt) "DIALOG") (= (strcase opt) "D"))
-               (setq loopPrompt nil)
-               (CadSetup:OpenLayerSelector "R-*" "All R-* Layers Selection && Property Inspector" nil T)
-              )
-
-              (t
-               (setq loopPrompt nil)
-               (setq chosenLayer (cdr (assoc (strcase (vl-string-translate " " "_" opt)) kwMap)))
-               (if chosenLayer
-                 (progn
-                   (CadSetup:SetCurrentLayerSafe chosenLayer)
-                   (setq *WF-LAYER-RL* chosenLayer)
-                   (if (equal (strcase (if *WF-TOOL-RL* *WF-TOOL-RL* "Polyline")) "RECTANGLE")
-                     (CadSetup:DrawRectangle chosenLayer)
-                     (CadSetup:DrawPolyline chosenLayer)
-                   )
-                 )
-                 (princ (strcat "\n[-] Unrecognized option: " opt))
-               )
-              )
-            )
-          )
-        )
-      )
-    )
+;; c:` Main Entry Point for Workflow Key '`' / '-' (All R-* Layers)
+(defun c:` ()
+  (CadSetup:RunLayerCategoryPrompt
+    "R-*"
+    "All R-* Layers Selection && Property Inspector"
+    "R-Layer"
+    "-"
+    '*WF-TOOL-RL*
+    "Polyline"
+    T
   )
-  (princ)
 )
 
 (if *CadSetup-Debug*
-  (princ "\n[01_Workflow-Keys.lsp] Workflow core commands (L0, HL, VP, GL, LL, ML, AD, HD, `) loaded.")
+  (princ "\n[01_Workflow-Keys.lsp] Workflow core commands (L0, HL, VP, GL, AD/LL, ML/HD, `) loaded.")
 )
 (princ)

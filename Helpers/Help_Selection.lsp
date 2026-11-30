@@ -143,7 +143,7 @@
 ;; CadSetup:FilterSelection
 ;; Filters the current pickfirst set or prompts user for selection.
 ;; Parameters:
-;;   cmd      : Command calling identifier string (e.g., "SR", "SL")
+;;   cmd      : Command calling identifier string (e.g., "SD", "SL")
 ;;   criteria : DXF 0 match pattern (string) or predicate function taking ENAME
 ;;   isolate  : T to keep matching entities, nil to exclude them
 ;;   label    : Human-readable entity description (e.g., "Dimension", "Block")

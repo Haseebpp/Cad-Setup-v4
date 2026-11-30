@@ -378,7 +378,7 @@
 ;; Unlocks target layer if locked, handles locked source layers, preserves CLAYER, retains active selection.
 ;; Parameters:
 ;;   ss      : Selection set (pickset) or list of enames
-;;   layName : Target layer name string (e.g. "R-LINE-VISB", "01-HELP-LINE", "R-MAT-WOOD-SOLID")
+;;   layName : Target layer name string (e.g. "R-ANNO-VISB", "01-HELP-LINE", "R-MAT-WOOD-SOLID")
 ;; Returns integer count of modified entities, or nil on failure.
 (defun CadSetup:AssignEntitiesToLayer (ss layName / *error* acadApp doc count hatchCount i ent obj res ssRet
                                                     dbRow hPat hScl doAutoHatch hObj)

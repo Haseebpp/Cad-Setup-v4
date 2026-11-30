@@ -14,9 +14,10 @@
 ;;; 0. DEFAULT ACTIVE LAYERS CONFIGURATION
 ;;; Edit these variables to customize your default production working layers:
 ;;; ==========================================================================
-(setq *DEFAULT-CLAYER*      "R-LINE-VISB")   ;; Active drawing layer (CLAYER)
+(setq *DEFAULT-CLAYER*      "R-ANNO-VISB")   ;; Active drawing layer (CLAYER)
 (setq *DEFAULT-DIMLAYER*    "R-ANNO-DIMS")   ;; Dimensioning layer (DIMLAYER) - "." for Use Current
-(setq *DEFAULT-HPLAYER*     "R-HTCH-GENR")   ;; Hatching layer (HPLAYER) - "." for Use Current
+(setq *DEFAULT-HPLAYER*     ".")             ;; Hatching layer (HPLAYER) - "." for Use Current
+(setq *DEFAULT-HPCOLOR*     "8")             ;; Hatching color (HPCOLOR) - "8" (Dark Gray) or "." for ByLayer
 (setq *DEFAULT-LAYER-GROUP* "CadSetup")      ;; Layer Properties Manager group for loaded layers ("" or nil to disable)
 
 ;;; ==========================================================================
@@ -71,7 +72,7 @@
 
 ;; CadSetup:SetDefaultCurrentLayers - Safely sets configured default active layers
 ;; If a configured layer does not exist in the drawing, it falls back to layer "0" with a notice.
-(defun CadSetup:SetDefaultCurrentLayers ( / cLay dimLay hLay res )
+(defun CadSetup:SetDefaultCurrentLayers ( / cLay dimLay hLay hCol res )
   ;; 1. CLAYER - Active Working Layer
   (setq cLay (if (and *DEFAULT-CLAYER* (= (type *DEFAULT-CLAYER*) 'STR) (> (strlen *DEFAULT-CLAYER*) 0))
                *DEFAULT-CLAYER*
@@ -135,6 +136,18 @@
          (vl-catch-all-apply 'setvar (list "HPLAYER" "0"))
         )
       )
+    )
+  )
+
+  ;; 4. HPCOLOR - Default Hatch Color (e.g. "8" for Dark Gray)
+  (if (getvar "HPCOLOR")
+    (progn
+      (setq hCol (if (and (boundp '*DEFAULT-HPCOLOR*)
+                          (= (type *DEFAULT-HPCOLOR*) 'STR)
+                          (> (strlen *DEFAULT-HPCOLOR*) 0))
+                   *DEFAULT-HPCOLOR*
+                   "."))
+      (vl-catch-all-apply 'setvar (list "HPCOLOR" hCol))
     )
   )
   T
@@ -207,6 +220,9 @@
   )
   (if (getvar "HPLAYER")
     (princ (strcat "\n  [OK] HPLAYER  : \"" (getvar "HPLAYER") "\""))
+  )
+  (if (getvar "HPCOLOR")
+    (princ (strcat "\n  [OK] HPCOLOR  : \"" (getvar "HPCOLOR") "\""))
   )
   (princ)
 )
@@ -317,7 +333,7 @@
     (progn
       ;; Apply TrueColor RGB directly to the bounding box outline and the hatch fill
       (CadSetup:SetEntityRGB boxObj colRgb)
-      (setq hObj (CadSetup:CreateHatch boxObj "SOLID" 1.0 0.0 nil "R-HTCH-SOLI"))
+      (setq hObj (CadSetup:CreateHatch boxObj "SOLID" 1.0 0.0 nil (if swatchLay swatchLay tblLayer)))
       (if hObj
         (progn
           (CadSetup:SetEntityRGB hObj colRgb)
@@ -326,7 +342,7 @@
       )
     )
     (progn
-      (setq hObj (CadSetup:CreateHatch boxObj "SOLID" 1.0 0.0 aci "R-HTCH-SOLI"))
+      (setq hObj (CadSetup:CreateHatch boxObj "SOLID" 1.0 0.0 aci (if swatchLay swatchLay tblLayer)))
       (if hObj
         (CadSetup:BringToFront hObj)
       )
@@ -353,7 +369,7 @@
                                      row lName lCol lPlotCol lType lWt lPlot lHatch
                                      lHScale lHRot lTrans lLocked lDesc catName midY
                                      cellPlotBox bgPlotHatch rgbList txtRGB
-                                     hBox)
+                                     hBox hSwatch)
   (setq tblLayer "03-GRID-LINE")
   (if (not (tblsearch "LAYER" tblLayer))
     (if (boundp 'CadSetup:EnsureLayerFromDb)
@@ -448,12 +464,8 @@
               lDesc    (if (nth 11 row) (vl-princ-to-string (nth 11 row)) "")
               catName  (cond
                           ((wcmatch (strcase lName) "0#*")     "UTILITIES")
-                          ((wcmatch (strcase lName) "R-ANNO*") "ANNOTATIONS")
-                          ((wcmatch (strcase lName) "R-ELEC*") "ELECTRICAL")
-                          ((wcmatch (strcase lName) "R-HARD*") "HARDWARE")
-                          ((wcmatch (strcase lName) "R-HTCH*") "HATCHES")
-                          ((wcmatch (strcase lName) "R-LINE*") "LINEWORK")
-                          ((wcmatch (strcase lName) "R-MAT*")  "MATERIALS")
+                          ((wcmatch (strcase lName) "R-ANNO*") "DRAFTING & ANNOTATIONS")
+                          ((wcmatch (strcase lName) "R-MAT*")  "MATERIALS & ELEMENTS")
                           (T "GENERAL")
                         ))
 
@@ -555,8 +567,10 @@
             (setq hBox (CadSetup:DrawBox (list (+ (nth 4 colXList) (* 2.5 sc)) (- curY (* 2.5 sc)))
                                          (list (- (nth 5 colXList) (* 2.5 sc)) (- curY (- rowH (* 2.5 sc))))
                                          lName))
-            (CadSetup:CreateHatch hBox lHatch (/ (* lHScale sc) 20.0) lHRot nil
-                                  (if (= (strcase lHatch) "SOLID") "R-HTCH-SOLI" "R-HTCH-GENR"))
+            (setq hSwatch (CadSetup:CreateHatch hBox lHatch (/ (* lHScale sc) 20.0) lHRot 8 lName))
+            (if hSwatch
+              (vl-catch-all-apply 'vla-put-Lineweight (list hSwatch 5))
+            )
           )
           (CadSetup:AddText (list (+ (nth 4 colXList) (/ (nth 4 colW) 2.0)) midY 0.0)
                             "—"

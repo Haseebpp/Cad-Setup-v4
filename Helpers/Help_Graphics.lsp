@@ -246,13 +246,21 @@
 ;; ===========================================================================
 
 ;; CadSetup:CreateHatch - Pure ActiveX Associative Hatch Generator with Rotation, Scale & Send-To-Back
-(defun CadSetup:CreateHatch (poly pat sc rot col targetLay / acadDoc blk arr res angRad)
+;; Places hatch on targetLay (or boundary's layer / current CLAYER when nil, empty, or ".").
+(defun CadSetup:CreateHatch (poly pat sc rot col targetLay / acadDoc blk arr res angRad polyLay)
   (setq acadDoc   (CadSetup:GetDoc)
         blk       (CadSetup:GetModelSpace)
         pat       (if (and pat (/= pat "")) (strcase (vl-princ-to-string pat)) "SOLID")
-        targetLay (if (and targetLay (/= targetLay ""))
-                    targetLay
-                    (if (= pat "SOLID") "R-HTCH-SOLI" "R-HTCH-GENR"))
+        polyLay   (if (and poly (= (type poly) 'VLA-OBJECT) (vlax-property-available-p poly 'Layer))
+                    (vl-catch-all-apply 'vla-get-Layer (list poly))
+                    nil)
+        targetLay (cond
+                    ((and targetLay (= (type targetLay) 'STR) (/= targetLay "")
+                          (/= targetLay ".") (/= (strcase targetLay) "USECURRENT"))
+                     targetLay)
+                    ((and polyLay (not (vl-catch-all-error-p polyLay)) (= (type polyLay) 'STR) (/= polyLay ""))
+                     polyLay)
+                    (t (getvar "CLAYER")))
         sc        (if (and (numberp sc) (> sc 0)) sc 1.0)
         rot       (if (numberp rot) rot 0.0)
         angRad    (* rot (/ pi 180.0)))
@@ -463,8 +471,10 @@
 )
 
 ;; CadSetup:HatchBoundaryWithMaterial - Fills closed boundary with material hatch definition
+;; Places hatch on the boundary's material layer (or configured explicit *DEFAULT-HPLAYER*)
+;; with ACI Color 8 (Dark Gray), 0.05 mm lineweight override, and DB transparency if > 0.
 (defun CadSetup:HatchBoundaryWithMaterial (boundaryObj matLayer /
-                                           dbRow hPat hScl hRot hTrans hTargetLay hObj)
+                                           dbRow hPat hScl hRot hTrans hTargetLay hCol hObj)
   (setq boundaryObj (CadSetup:EnsureClosedBoundary boundaryObj))
   (if (and boundaryObj
            matLayer
@@ -490,10 +500,21 @@
                (/= (strcase hPat) "NONE")
                (/= hPat ""))
         (progn
-          ;; Target hatch layer: *DEFAULT-HPLAYER* or "R-HTCH-GENR"
-          (setq hTargetLay (if (and (boundp '*DEFAULT-HPLAYER*) *DEFAULT-HPLAYER* (/= *DEFAULT-HPLAYER* ""))
+          ;; Target hatch layer: boundary's material layer when *DEFAULT-HPLAYER* is "." / UseCurrent / unset
+          (setq hTargetLay (if (and (boundp '*DEFAULT-HPLAYER*)
+                                    (= (type *DEFAULT-HPLAYER*) 'STR)
+                                    (/= *DEFAULT-HPLAYER* "")
+                                    (/= *DEFAULT-HPLAYER* ".")
+                                    (/= (strcase *DEFAULT-HPLAYER*) "USECURRENT"))
                              *DEFAULT-HPLAYER*
-                             "R-HTCH-GENR"))
+                             matLayer))
+
+          ;; Resolve hatch ACI color override (defaults to Color 8 - Dark Gray)
+          (setq hCol (if (and (boundp '*DEFAULT-HPCOLOR*)
+                              (= (type *DEFAULT-HPCOLOR*) 'STR)
+                              (> (atoi *DEFAULT-HPCOLOR*) 0))
+                       (atoi *DEFAULT-HPCOLOR*)
+                       8))
 
           ;; Ensure target layer is ready (thawed, on, unlocked)
           (if (boundp 'CadSetup:EnsureLayerReady)
@@ -503,11 +524,13 @@
           ;; Clean replacement: remove any existing hatch on this boundary
           (CadSetup:RemoveExistingHatchesForBoundary boundaryObj)
 
-          ;; Generate associative hatch
-          (setq hObj (CadSetup:CreateHatch boundaryObj hPat hScl hRot nil hTargetLay))
+          ;; Generate associative hatch on boundary/material layer in Color 8
+          (setq hObj (CadSetup:CreateHatch boundaryObj hPat hScl hRot hCol hTargetLay))
 
           (if hObj
             (progn
+              ;; Apply thin 0.05 mm lineweight override so hatch stays light on heavy material layers
+              (vl-catch-all-apply 'vla-put-Lineweight (list hObj 5))
               ;; Apply transparency if defined (> 0)
               (if (and (numberp hTrans) (> hTrans 0))
                 (CadSetup:SetEntityTransparency hObj hTrans)

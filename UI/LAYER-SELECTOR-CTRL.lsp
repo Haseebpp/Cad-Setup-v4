@@ -298,6 +298,8 @@
           )
 
           ;; Configure Action Buttons based on defaultTool / isAssignMode
+          ;; In non-assign mode, all 3 action buttons (PL, REC, Make Current) stay enabled;
+          ;; defaultTool controls initial button focus and double-click action.
           (setq toolStr (if defaultTool (strcase (vl-princ-to-string (if (listp defaultTool) (car defaultTool) defaultTool))) ""))
           (cond
             (isAssignMode
@@ -310,21 +312,21 @@
             ((or (= toolStr "PL") (= toolStr "POLYLINE") (= toolStr ":TOOL-PL"))
              (set_tile "btn_current" "Make Current Only")
              (mode_tile "btn_draw_pl" 0)
-             (mode_tile "btn_draw_rec" 1)
+             (mode_tile "btn_draw_rec" 0)
              (mode_tile "btn_current" 0)
              (mode_tile "btn_draw_pl" 2)
             )
             ((or (= toolStr "REC") (= toolStr "RECTANGLE") (= toolStr ":TOOL-REC"))
              (set_tile "btn_current" "Make Current Only")
-             (mode_tile "btn_draw_pl" 1)
+             (mode_tile "btn_draw_pl" 0)
              (mode_tile "btn_draw_rec" 0)
              (mode_tile "btn_current" 0)
              (mode_tile "btn_draw_rec" 2)
             )
-            ((or (= toolStr "NONE") (= toolStr "CURRENT") (= toolStr ":CURRENT"))
+            ((or (= toolStr "NONE") (= toolStr "CURRENT") (= toolStr ":CURRENT") (= toolStr ":TOOL-CUR"))
              (set_tile "btn_current" "Make Current Only")
-             (mode_tile "btn_draw_pl" 1)
-             (mode_tile "btn_draw_rec" 1)
+             (mode_tile "btn_draw_pl" 0)
+             (mode_tile "btn_draw_rec" 0)
              (mode_tile "btn_current" 0)
              (mode_tile "btn_current" 2)
             )
@@ -349,7 +351,7 @@
                (cond
                  (isAssignMode
                   (done_dialog 4))
-                 ((or (= toolStr \"NONE\") (= toolStr \"CURRENT\") (= toolStr \":CURRENT\"))
+                 ((or (= toolStr \"NONE\") (= toolStr \"CURRENT\") (= toolStr \":CURRENT\") (= toolStr \":TOOL-CUR\"))
                   (done_dialog 3))
                  ((or (= toolStr \"REC\") (= toolStr \"RECTANGLE\") (= toolStr \":TOOL-REC\"))
                   (done_dialog 2))

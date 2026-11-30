@@ -11,17 +11,17 @@
 ;;; Powered by CadSetup:FilterSelection from Helpers/Help_Selection.lsp
 ;;; --------------------------------------------------------------------------
 
-;; Dimensions: SR = Isolate, SRI = Exclude
-(defun c:SR  () (CadSetup:FilterSelection "SR"  "DIMENSION"          T   "Dimension"))
-(defun c:SRI () (CadSetup:FilterSelection "SRI" "DIMENSION"          nil "Dimension"))
+;; Dimensions: SD = Isolate, SDI = Exclude
+(defun c:SD  () (CadSetup:FilterSelection "SD"  "DIMENSION"          T   "Dimension"))
+(defun c:SDI () (CadSetup:FilterSelection "SDI" "DIMENSION"          nil "Dimension"))
 
 ;; Leaders (Standard & Multileader): SL = Isolate, SLI = Exclude
 (defun c:SL  () (CadSetup:FilterSelection "SL"  "LEADER,MULTILEADER" T   "Leader"))
 (defun c:SLI () (CadSetup:FilterSelection "SLI" "LEADER,MULTILEADER" nil "Leader"))
 
-;; Dimensions & Leaders (Standard & Multileader): SRL = Isolate, SRLI = Exclude
-(defun c:SRL  () (CadSetup:FilterSelection "SRL"  "DIMENSION,LEADER,MULTILEADER" T   "Dimension/Leader"))
-(defun c:SRLI () (CadSetup:FilterSelection "SRLI" "DIMENSION,LEADER,MULTILEADER" nil "Dimension/Leader"))
+;; Dimensions & Leaders (Standard & Multileader): SDL = Isolate, SDLI = Exclude
+(defun c:SDL  () (CadSetup:FilterSelection "SDL"  "DIMENSION,LEADER,MULTILEADER" T   "Dimension/Leader"))
+(defun c:SDLI () (CadSetup:FilterSelection "SDLI" "DIMENSION,LEADER,MULTILEADER" nil "Dimension/Leader"))
 
 ;; Block References: SB = Isolate, SBI = Exclude
 (defun c:SB  () (CadSetup:FilterSelection "SB"  "INSERT"             T   "Block"))
@@ -64,6 +64,10 @@
 ;; Wipeouts: SW = Isolate, SWI = Exclude
 (defun c:SW   () (CadSetup:FilterSelection "SW"   "WIPEOUT"            T   "Wipeout"))
 (defun c:SWI  () (CadSetup:FilterSelection "SWI"  "WIPEOUT"            nil "Wipeout"))
+
+;; Regions: SR = Isolate, SRI = Exclude
+(defun c:SR   () (CadSetup:FilterSelection "SR"   "REGION"             T   "Region"))
+(defun c:SRI  () (CadSetup:FilterSelection "SRI"  "REGION"             nil "Region"))
 
 ;; All Annotations: SA = Isolate, SAI = Exclude
 (defun c:SA   () (CadSetup:FilterSelection "SA"   'CadSetup:IsAnnotation T   "Annotation"))

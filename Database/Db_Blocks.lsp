@@ -23,13 +23,13 @@
 (setq *CadSetup-Standard-Blocks-Data* '(
 
   ;; ----------------------------------------------------------------------------
-  ;; 1. CONNECTORS & FASTENERS (R-HARD-FITTINGS)
+  ;; 1. CONNECTORS & FASTENERS (R-MAT-FITTINGS)
   ;; ----------------------------------------------------------------------------
   (
     "MINIFIX_CAM_15"
     "Connectors"
     "Minifix 15mm Eccentric Cam & Rim (Drill D=15mm, Depth=12mm)"
-    "R-HARD-FITTINGS"
+    "R-MAT-FITTINGS"
     "D=15mm, Depth=12mm, Center datum=8mm"
     ((-7.5 -7.5) (7.5 7.5))
     (
@@ -46,7 +46,7 @@
     "MINIFIX_PIN_34"
     "Connectors"
     "Minifix Connecting Bolt / Pin (L=34mm, Drill D=5mm/8mm)"
-    "R-HARD-FITTINGS"
+    "R-MAT-FITTINGS"
     "L=34mm, Thread M6x11mm, Shaft D=5mm"
     ((0.0 -3.5) (34.0 3.5))
     (
@@ -63,7 +63,7 @@
     "DOWEL_8x30"
     "Connectors"
     "Wooden Fluted Alignment Dowel Pin (D=8mm x L=30mm)"
-    "R-HARD-FITTINGS"
+    "R-MAT-FITTINGS"
     "D=8mm, L=30mm with 2mm chamfered tips"
     ((-15.0 -4.0) (15.0 4.0))
     (
@@ -79,7 +79,7 @@
     "SHELF_PIN_5"
     "Connectors"
     "Shelf Support Stud with Stop Collar (Pin D=5mm, Shelf Support=8mm)"
-    "R-HARD-FITTINGS"
+    "R-MAT-FITTINGS"
     "Pin D=5mm x 8mm, Flange D=8mm, Support Pad=10mm"
     ((-8.0 -3.5) (10.0 3.5))
     (
@@ -94,7 +94,7 @@
     "CORNER_BRACKET_25"
     "Connectors"
     "Steel Angle Cleat / Corner Bracket 25x25x2mm with Screw Holes"
-    "R-HARD-FITTINGS"
+    "R-MAT-FITTINGS"
     "25mm x 25mm x 15mm wide, 2mm gauge steel"
     ((0.0 0.0) (25.0 25.0))
     (
@@ -106,13 +106,13 @@
   )
 
   ;; ----------------------------------------------------------------------------
-  ;; 2. HARDWARE & HINGES (R-HARD-HANDLES / R-HARD-RUNNERS / R-HARD-FITTINGS)
+  ;; 2. HARDWARE & HINGES (R-MAT-HANDLES / R-MAT-RUNNERS / R-MAT-FITTINGS)
   ;; ----------------------------------------------------------------------------
   (
     "HINGE_CUP_35"
     "Hardware"
     "Concealed Euro Hinge Cup 35mm (Bore D=35mm, Screw CTC=45mm)"
-    "R-HARD-FITTINGS"
+    "R-MAT-FITTINGS"
     "Bore D=35mm x 11.5mm, Flange 62mm wide, Hole CTC=45mm"
     ((-31.0 -17.5) (31.0 17.5))
     (
@@ -128,7 +128,7 @@
     "HINGE_PLATE_WING"
     "Hardware"
     "Cruciform Wing Mounting Plate (System 32mm Hole Spacing)"
-    "R-HARD-FITTINGS"
+    "R-MAT-FITTINGS"
     "52mm x 37mm, Hole spacing=32mm, Height=0mm/2mm/4mm"
     ((-26.0 -18.5) (26.0 18.5))
     (
@@ -144,7 +144,7 @@
     "RUNNER_SLIDE_45"
     "Hardware"
     "Full Extension Ball-Bearing Drawer Slide 45mm Height Profile"
-    "R-HARD-RUNNERS"
+    "R-MAT-RUNNERS"
     "H=45mm x W=12.7mm, 3-Fold telescoping section"
     ((0.0 -22.5) (12.7 22.5))
     (
@@ -163,7 +163,7 @@
     "HANDLE_BAR_128"
     "Hardware"
     "Tubular Bar Handle D=12mm (CTC=128mm, Overall L=188mm)"
-    "R-HARD-HANDLES"
+    "R-MAT-HANDLES"
     "D=12mm, CTC=128mm, Overall L=188mm, Projection=32mm"
     ((-94.0 0.0) (94.0 32.0))
     (
@@ -179,7 +179,7 @@
     "HANDLE_EDGE_PULL"
     "Hardware"
     "Recessed J-Profile Aluminum Edge Pull Handle (L=50mm)"
-    "R-HARD-HANDLES"
+    "R-MAT-HANDLES"
     "L=50mm, Back lip=18mm, J-grip pocket=16mm depth"
     ((0.0 -18.0) (22.0 4.0))
     (
@@ -190,13 +190,13 @@
   )
 
   ;; ----------------------------------------------------------------------------
-  ;; 3. CARCASS, PANELS & ARCHITECTURAL JOINERY (R-LINE-VISB / R-MAT-PANEL-BOARD)
+  ;; 3. CARCASS, PANELS & ARCHITECTURAL JOINERY (R-ANNO-VISB / R-MAT-PANEL-BOARD)
   ;; ----------------------------------------------------------------------------
   (
     "PANEL_18MM_CROSS"
     "Carcass & Panels"
     "18mm Substrate Panel Cross-Section with 1mm Edgeband (H=100mm)"
-    "R-LINE-VISB"
+    "R-ANNO-VISB"
     "Thick=18mm, Height=100mm, 1mm ABS Edgeband indicator"
     ((0.0 0.0) (18.0 100.0))
     (
@@ -212,7 +212,7 @@
     "PLINTH_LEG_100"
     "Carcass & Panels"
     "Adjustable Plinth Leveler Foot (H=100mm, Base D=50mm)"
-    "R-HARD-FITTINGS"
+    "R-MAT-FITTINGS"
     "Height=100mm (+/-15mm adjustment), Mounting base 60x60mm"
     ((-30.0 0.0) (30.0 100.0))
     (
@@ -229,7 +229,7 @@
     "HANGING_RAIL_32"
     "Carcass & Panels"
     "Wall Hanging Steel Rail / French Cleat Bracket Profile (H=32mm)"
-    "R-LINE-VISB"
+    "R-ANNO-VISB"
     "Profile H=32mm x W=8mm, Continuous interlocking cleat"
     ((0.0 0.0) (8.0 32.0))
     (

@@ -1504,9 +1504,9 @@
 )
 
 ;; 1. Reusable Drawing Title Block Definition: "A2D_SYM_TITLE" (Paper-Space mm units)
-;;    Visual: (E01) FRONT ELEVATION  with clean underline bar; Attributes: # and TITLE
+;;    Visual: (E01) FRONT ELEVATION; Attributes: # and TITLE
 ;;    Origin (0,0) is at left start of "(" on vertical text centerline.
-(defun sym:ensure-title-block-def (doc / blkName blkDef txtH tL tR sa pl)
+(defun sym:ensure-title-block-def (doc / blkName blkDef txtH tL tR)
   (setq blkName "A2D_SYM_TITLE"
         txtH    3.2)
   (if (not (tblsearch "BLOCK" blkName))
@@ -1527,13 +1527,17 @@
 
       ;; Drawing Title attribute right after round bracket
       (sym:add-attr-def blkDef "TITLE" "Drawing Title" "FRONT ELEVATION" '(13.8 0.0 0.0) txtH 0.0 9 nil "0")
-
-      ;; Crisp architectural underline rule below title
-      (setq sa (vlax-make-safearray vlax-vbDouble '(0 . 3)))
-      (vlax-safearray-fill sa '(0.0 -2.4 42.0 -2.4))
-      (setq pl (vla-AddLightweightPolyline blkDef sa))
-      (vl-catch-all-apply 'vla-put-ConstantWidth (list pl 0.25))
-      (vl-catch-all-apply 'vla-put-Layer (list pl "0"))
+    )
+    (progn
+      ;; Remove legacy underline polyline if block already exists in drawing
+      (setq blkDef (vl-catch-all-apply 'vla-Item (list (vla-get-Blocks doc) blkName)))
+      (if (not (vl-catch-all-error-p blkDef))
+        (vlax-for ent blkDef
+          (if (= (vla-get-ObjectName ent) "AcDbPolyline")
+            (vl-catch-all-apply 'vla-Delete (list ent))
+          )
+        )
+      )
     )
   )
   blkName

@@ -9,8 +9,9 @@
 ;;;   A2D-ADD-DET     (alias A2DET)  - Fast 1-click loop to embed detail frames on section planes
 ;;;   A2D-FLIP-SEC    (alias A2FLIP) - Flip section plane (and embedded detail frames) 180 deg
 ;;;   A2D-ADD-VIEW    (alias A2VIEW) - Restore deleted elevation arrow or add custom angled view
+;;;   A2D-CFG         (alias A2CFG)  - Create or reset editable Assembly Drawing Settings MText
 ;;;   A2D-R2L         (alias A2R2L)  - Add or replace editable RGB-to-Layer MText on staged assembly
-;;;   A2D-CLEAR-STAGE (alias A2CLR)  - Remove 3D staging gizmos & R2L MText cleanly
+;;;   A2D-CLEAR-STAGE (alias A2CLR)  - Remove 3D staging gizmos & MText cards cleanly
 ;;; ============================================================================
 
 (vl-load-com)
@@ -1080,6 +1081,7 @@
 (defun c:A2D-STAGE ( / *error* doc mspace oldCmd oldOs oldLay autoActive
                        selFilter ss i allSelected jobList seedKw existKw
                        r2lDlgRes existMtRec existMtPlain existMtPos existMtH r2lPlaced
+                       existCfgRec r2lStackPos
                        job entVlaList rawName ownerHandle membersCsv obj
                        decomp allTemp featData features asmBB minP maxP center3d
                        vIdx vk sIdx secList secSpec secObjs nDet totalAsms)
@@ -1252,11 +1254,25 @@
                   (setq nDet (stage:seed-kde-details-on-sections doc mspace secObjs features minP maxP))
                 )
 
-                ;; 4. Place editable tab-spaced RGB-to-Layer MText beside staging preview (if user clicked Apply)
+                ;; 4. Always place (or preserve existing) editable Assembly Drawing Settings card (top-right)
+                (setq existCfgRec (if (fboundp 'a2d:cfg-find-owner-mtext) (a2d:cfg-find-owner-mtext ownerHandle) nil))
+                (if (and (null existCfgRec) (fboundp 'a2d:cfg-spawn-mtext))
+                  (a2d:cfg-spawn-mtext doc mspace ownerHandle rawName membersCsv
+                    minP maxP center3d *A2D-CFG* nil nil)
+                )
+
+                ;; 5. Place editable RGB-to-Layer MText card stacked directly below Assembly Settings (if Apply)
                 (if (and (listp r2lDlgRes) (fboundp 'a2d:r2l-spawn-mtext))
                   (progn
+                    (setq r2lStackPos
+                      (cond
+                        (existMtPos existMtPos)
+                        ((fboundp 'a2d:cfg-next-stack-point) (a2d:cfg-next-stack-point ownerHandle minP maxP))
+                        (T nil)
+                      )
+                    )
                     (a2d:r2l-spawn-mtext doc mspace ownerHandle rawName membersCsv
-                      minP maxP center3d (nth 5 r2lDlgRes) (nth 3 r2lDlgRes) existMtPos existMtH)
+                      minP maxP center3d (nth 5 r2lDlgRes) (nth 6 r2lDlgRes) r2lStackPos existMtH)
                     (setq r2lPlaced (1+ r2lPlaced))
                   )
                 )
@@ -1264,6 +1280,7 @@
                 (princ (strcat "\n[A2D-STAGE] Staged [" rawName "]: 7 Elevations (E01-E07), "
                                (itoa (length secObjs)) " Section(s)"
                                (if (> nDet 0) (strcat ", " (itoa nDet) " Embedded Detail(s)") "")
+                               ", CFG MText" (if existCfgRec " (preserved)" "")
                                (cond
                                  ((listp r2lDlgRes)
                                   (strcat ", R2L MText (" (itoa (length (nth 0 r2lDlgRes))) " layers)"))
@@ -1280,8 +1297,8 @@
           (a2d:undo-end doc)
           (princ (strcat "\n[A2D-STAGE OK] " (itoa totalAsms)
                          " assembly(s) staged on layer A2D-STAGE."
-                         "\n  Edit freely: MOVE / ROTATE / COPY / ERASE / SCALE (double-click R2L MText to edit layers)"
-                         "\n  1-Click helpers: A2SEC (+Section) | A2DET (+Detail) | A2FLIP | A2VIEW | A2R2L (R2L Table) | A2B (Build/Update)"))
+                         "\n  Edit freely: MOVE / ROTATE / COPY / ERASE / SCALE (double-click CFG or R2L MText to edit)"
+                         "\n  1-Click helpers: A2SEC (+Section) | A2DET (+Detail) | A2FLIP | A2VIEW | A2CFG (Settings) | A2R2L (R2L Table) | A2B (Build/Update)"))
         )
       )
     )
@@ -1716,35 +1733,37 @@
 
 ;; ============================================================================
 ;; COMMAND 6: A2D-CLEAR-STAGE (Alias: A2CLR)
-;; Cleanly removes 3D staging gizmos & R2L MTexts on A2D-STAGE (leaves all 2D/3D sheets intact!)
+;; Cleanly removes 3D staging gizmos, CFG & R2L MTexts on A2D-STAGE (leaves all 2D/3D sheets intact!)
 ;; ============================================================================
-(defun c:A2D-CLEAR-STAGE ( / doc kw es ent obj meta own nDel nMt)
+(defun c:A2D-CLEAR-STAGE ( / doc kw es ent obj meta own nDel nMt nCfg)
   (setq doc (vla-get-ActiveDocument (vlax-get-acad-object)))
   (initget "All Select")
-  (setq kw (getkword "\n[A2D-CLEAR-STAGE] Remove 3D staging gizmos & R2L MText [All/Select] <All>: "))
+  (setq kw (getkword "\n[A2D-CLEAR-STAGE] Remove 3D staging gizmos & MText cards [All/Select] <All>: "))
   (if (or (null kw) (= kw "")) (setq kw "All"))
   (a2d:undo-start doc)
   (if (= kw "Select")
     (progn
-      (setq es (entsel "\nPick any gizmo or R2L MText of the assembly to clear: "))
+      (setq es (entsel "\nPick any gizmo or CFG/R2L MText card of the assembly to clear: "))
       (if (and es (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list (car es))))
                (setq meta (stage:read-meta obj)))
         (progn
           (setq own  (cdr (assoc 'owner meta))
                 nDel (stage:clear-owner-gizmos own)
-                nMt  (if (fboundp 'a2d:r2l-clear-owner-mtexts) (a2d:r2l-clear-owner-mtexts own) 0))
+                nMt  (if (fboundp 'a2d:r2l-clear-owner-mtexts) (a2d:r2l-clear-owner-mtexts own) 0)
+                nCfg (if (fboundp 'a2d:cfg-clear-owner-mtexts) (a2d:cfg-clear-owner-mtexts own) 0))
           (princ (strcat "\n[A2D-CLEAR-STAGE] Removed " (itoa nDel) " gizmo(s)"
-                         (if (> nMt 0) (strcat " & " (itoa nMt) " R2L MText(s)") "")
+                         (if (> (+ nMt nCfg) 0) (strcat " & " (itoa (+ nMt nCfg)) " MText card(s)") "")
                          " for [" (cdr (assoc 'raw-name meta)) "]."))
         )
-        (princ "\n[A2D-CLEAR-STAGE] No valid staging gizmo or R2L MText selected.")
+        (princ "\n[A2D-CLEAR-STAGE] No valid staging gizmo or MText card selected.")
       )
     )
     (progn
       (setq nDel (stage:clear-owner-gizmos nil)
-            nMt  (if (fboundp 'a2d:r2l-clear-owner-mtexts) (a2d:r2l-clear-owner-mtexts nil) 0))
+            nMt  (if (fboundp 'a2d:r2l-clear-owner-mtexts) (a2d:r2l-clear-owner-mtexts nil) 0)
+            nCfg (if (fboundp 'a2d:cfg-clear-owner-mtexts) (a2d:cfg-clear-owner-mtexts nil) 0))
       (princ (strcat "\n[A2D-CLEAR-STAGE] Removed " (itoa nDel) " staging gizmo(s)"
-                     (if (> nMt 0) (strcat " & " (itoa nMt) " R2L MText(s)") "")
+                     (if (> (+ nMt nCfg) 0) (strcat " & " (itoa (+ nMt nCfg)) " MText card(s)") "")
                      " from Model Space."))
     )
   )
@@ -2219,19 +2238,21 @@
                                     srcPtOnSec detMeta bObj txtObj callTag
                                     frontView topView fCtr tCtr fSh tSh secInfo ax
                                     exist2dLay needSheetRebuild sheetRes createdLayouts
+                                    cfgScopeRes cfgSheetChanged buildRes
                                     lay3dObj lay3dBlk sw sh ml mo tbh ux1 uy1 ux2 uy2 vpGap vpW vpH
                                     heroDir rearDir top3dDir xrayDir vsPrim sLay)
-  (setq tStart (* 86400.0 (getvar "TDUSRTIMER"))
-        ents   (stage:resolve-assembly-ents ownerHandle membersCsv))
+  (setq tStart          (* 86400.0 (getvar "TDUSRTIMER"))
+        ents            (stage:resolve-assembly-ents ownerHandle membersCsv)
+        cfgScopeRes     (if (fboundp 'a2d:cfg-apply-scoped) (a2d:cfg-apply-scoped doc ownerHandle) (list nil nil))
+        cfgSheetChanged (cadr cfgScopeRes)
+        buildRes        nil)
   (if (null ents)
     (progn
       (princ (strcat "\n[A2D-BUILD WARN] Source 3D geometry for [" rawName "] no longer exists. Skipping."))
-      nil
     )
     (progn
       (setq asmBB (geom:group-bbox ents))
-      (if (null asmBB)
-        nil
+      (if asmBB
         (progn
           (setq minP     (car asmBB)
                 maxP     (cadr asmBB)
@@ -3100,7 +3121,8 @@
                                      (> newCount 0)
                                      renumberedAny
                                      detSizeChanged
-                                     layoutShiftedAny)
+                                     layoutShiftedAny
+                                     cfgSheetChanged)
                 createdLayouts nil)
           (if (= (a2d:cfg 'enable-2d-sheets) 1)
             (if needSheetRebuild
@@ -3177,11 +3199,13 @@
                          " Removed:" (itoa obsoleteCount)
                          " | Layout:" (if needSheetRebuild "Synced" "In-Place")
                          " (" (rtos elapsed 2 2) "s)"))
-          (list baseName createdLayouts)
+          (setq buildRes (list baseName createdLayouts))
         )
       )
     )
   )
+  (if (fboundp 'a2d:cfg-restore-scoped) (a2d:cfg-restore-scoped))
+  buildRes
 )
 
 ;; ============================================================================
@@ -3204,6 +3228,9 @@
         autoActive nil)
 
   (defun restore-auto-cfg ()
+    (while (and (boundp '*A2D-STAGE-CFG-STACK*) *A2D-STAGE-CFG-STACK* (fboundp 'a2d:cfg-restore-scoped))
+      (a2d:cfg-restore-scoped)
+    )
     (if autoActive
       (progn (setq autoActive nil) (a2d:end-auto-cfg))
     )

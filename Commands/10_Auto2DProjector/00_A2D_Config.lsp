@@ -32,6 +32,9 @@
     ;; Views & Color Controls
     (cons 'views-enabled      "FRONT|TOP|RIGHT|ISO")
     (cons 'show-hidden        1)
+    (cons 'enable-elev-fill   1)
+    (cons 'elev-fill-mode     "OCCLUDED")
+    (cons 'elev-fill-transparency 50)
     (cons 'color-mode         "SOLID_COLOR")
     (cons 'enable-2d-sheets   1)
     (cons 'enable-3d-sheet    1)
@@ -95,10 +98,10 @@
 )
 
 (setq *A2D-LAYERS*
-  '(("VISIBLE" "A2D-VISIBLE" 4   "0;110;150"   "Continuous" 25 1 1 "Visible Projected Edges")
-    ("HIDDEN"  "A2D-HIDDEN"  9   "110;115;120" "HIDDEN"     15 1 1 "Hidden Occluded Edges")
-    ("SECTION" "A2D-SECTION" 3   "0;120;50"    "Continuous" 30 1 1 "Section Cut Face Boundaries")
-    ("HATCH"   "A2D-HATCH"   8   "130;130;130" "Continuous"  5 1 1 "Section Cut Cross-Hatching")
+  '(("VISIBLE"   "A2D-VISIBLE"   4   "0;110;150"   "Continuous" 25 1 1 "Visible Projected Edges")
+    ("HIDDEN"    "A2D-HIDDEN"    9   "110;115;120" "HIDDEN"     15 1 1 "Hidden Occluded Edges")
+    ("ELEVATION" "A2D-ELEVATION" 8   "200;200;200" "Continuous"  5 1 1 "Elevation Solid Color Fills")
+    ("SECTION"   "A2D-SECTION"   3   "0;120;50"    "Continuous" 30 1 1 "Section Cut Face Boundaries and Hatching")
     ("DETAIL"  "A2D-DETAIL"  4   "0;127;95"    "DASHED"     18 1 1 "Popup Detail Callout Frames")
     ("CUTLINE" "A2D-CUTLINE" 1   "180;0;0"     "CENTER"     35 1 1 "Section Cutting Plane Lines")
     ("DIM"     "A2D-DIM"     20  "180;75;0"    "Continuous" 18 1 1 "Auto-Generated Dimensions")

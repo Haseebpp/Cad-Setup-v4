@@ -7,14 +7,18 @@
 ;;;   Step 1 — Create ALL pasted layers upfront; overwrite existing layers
 ;;;            with their full pasted specification (ACI color for dark CAD UI,
 ;;;            linetype, lineweight, plot, transparency, description, lock).
-;;;   Step 2 — Check all selected (or active-space) entities (and optionally
-;;;            nested block entities/attributes) one by one; for every entity
-;;;            with an exact TrueColor RGB match (DXF 420):
-;;;            - Standard entities: assign layer & reset ONLY color to ByLayer.
-;;;            - HATCH entities (when enabled): assign layer, convert pattern/
-;;;              scale (x CANNOSCALE)/rotation from layer spec ("NONE" or
-;;;              missing .pat -> SOLID), set ACI 8, 0.05mm lineweight,
-;;;              Transparency ByLayer, clear background fill (no draw order).
+;;;   Step 2 — Check ALL selected (or active-space) entities (and optionally
+;;;            nested block entities/attributes) one by one; relayer EVERY
+;;;            exact RGB match (DXF 420) to its target layer with Color ByLayer
+;;;            and Linetype / Lineweight / Transparency set to ByBlock FIRST,
+;;;            queuing any matched HATCH entities for Step 3.
+;;;   Step 3 — Convert all queued HATCH entities one by one (with full error
+;;;            isolation & .pat pre-validation): existing SOLID hatches keep
+;;;            their SOLID type untouched; patterned/gradient hatches convert
+;;;            to layer pattern/scale (x CANNOSCALE)/rotation ("NONE" or
+;;;            missing .pat -> SOLID). All hatches get Color ByLayer and
+;;;            Linetype / Lineweight / Transparency ByBlock (NO draw order
+;;;            changes, ZERO entmod on AcDbHatch).
 ;;;
 ;;; Portability: Works standalone via APPLOAD on any AutoCAD workstation and
 ;;;              also auto-loads cleanly via Cad-Setup-v4 Autorun.lsp.
@@ -521,25 +525,69 @@
   )
 )
 
-;; _R2L:IsEntityAnnotativeP - Returns T if entity is marked Annotative (prevents double-scaling)
-(defun _R2L:IsEntityAnnotativeP (ent / propVal ed xd appData)
-  (if (and ent (= (type ent) 'ENAME))
-    (progn
-      (setq propVal
-        (if (fboundp 'getpropertyvalue)
-          (vl-catch-all-apply 'getpropertyvalue (list ent "Annotative"))
-          nil))
-      (cond
-        ((and propVal (not (vl-catch-all-error-p propVal)) (numberp propVal))
-         (= propVal 1))
-        ((and (setq ed (entget ent '("AcadAnnotative")))
-              (setq xd (assoc -3 ed))
-              (setq appData (assoc "AcadAnnotative" (cdr xd))))
-         (not (null (member '(1070 . 1) (cdr appData)))))
-        (T nil)
-      )
-    )
+;; _R2L:IsEntityAnnotativeP - Pure read-only XDATA check (100% safe on block sub-entities)
+(defun _R2L:IsEntityAnnotativeP (ent / ed xd appData)
+  (if (and ent (= (type ent) 'ENAME)
+           (setq ed (entget ent '("AcadAnnotative")))
+           (setq xd (assoc -3 ed))
+           (setq appData (assoc "AcadAnnotative" (cdr xd))))
+    (not (null (member '(1070 . 1) (cdr appData))))
     nil
+  )
+)
+
+;; _R2L:PatFileContainsP - Pure read-only scan of a .pat file for *patUpper header
+(defun _R2L:PatFileContainsP (patFile patUpper / resolved fh line trimmed commaPos hdr found)
+  (setq found nil)
+  (if (and patFile (= (type patFile) 'STR)
+           (setq resolved (findfile patFile))
+           (setq fh (open resolved "r")))
+    (progn
+      (while (and (not found) (setq line (read-line fh)))
+        (setq trimmed (vl-string-left-trim " \t" line))
+        (if (and (> (strlen trimmed) 1) (= (substr trimmed 1 1) "*"))
+          (progn
+            (setq commaPos (vl-string-search "," trimmed)
+                  hdr      (if commaPos
+                             (substr trimmed 2 (- commaPos 1))
+                             (substr trimmed 2))
+                  hdr      (strcase (vl-string-trim " \t\r" hdr)))
+            (if (= hdr patUpper)
+              (setq found T)
+            )
+          )
+        )
+      )
+      (close fh)
+    )
+  )
+  found
+)
+
+;; _R2L:ResolvePatternType - Checks .pat files BEFORE COM calls (cached per run).
+;; Returns (list patType updatedCache) where patType is 1 (PreDefined), 2 (Custom), or nil (missing).
+(defun _R2L:ResolvePatternType (patName cache / patUpper hit primary fallback res)
+  (setq patUpper (strcase (vl-string-trim " \t" (if patName patName ""))))
+  (cond
+    ((or (= patUpper "") (= patUpper "SOLID"))
+     (list 1 cache))
+    ((setq hit (assoc patUpper cache))
+     (list (cdr hit) cache))
+    (T
+     (setq primary  (if (= (getvar "MEASUREMENT") 1) "acadiso.pat" "acad.pat")
+           fallback (if (= (getvar "MEASUREMENT") 1) "acad.pat" "acadiso.pat")
+           res      nil)
+     (cond
+       ((or (_R2L:PatFileContainsP primary patUpper)
+            (_R2L:PatFileContainsP fallback patUpper))
+        (setq res 1)) ;; acHatchPatternTypePreDefined
+       ((findfile (strcat patUpper ".pat"))
+        (setq res 2)) ;; acHatchPatternTypeCustomDefined
+       (T
+        (setq res nil))
+     )
+     (list res (cons (cons patUpper res) cache))
+    )
   )
 )
 
@@ -608,7 +656,7 @@
           "      width = 104;"
           "    }"
           "    : text {"
-          "      value = \"Step 1: Create/overwrite ALL listed layers upfront | Step 2: Match exact RGB (DXF 420) on ANY layer & relayer.\";"
+          "      value = \"Step 1: Sync ALL layers | Step 2: Relayer ALL elements | Step 3: Convert matched HATCHes one by one.\";"
           "    }"
           "  }"
           "  spacer_1;"
@@ -751,8 +799,8 @@
             (set_tile "chk_blocks"  (if includeBlocks  "1" "0"))
             (set_tile "chk_hatches" (if convertHatches "1" "0"))
             (set_tile "lbl_hatch_info"
-              (strcat "Hatch Mode: Scale x CANNOSCALE (" annoName " = " (rtos annoRatio 2 2)
-                      "x) | Style: ACI 8, 0.05mm, Transp ByLayer, Bg None (no draworder)"))
+              (strcat "All Objects: Color ByLayer, Ltype/Lwt/Transp ByBlock | Hatches: Scale x CANNOSCALE ("
+                      annoName " = " (rtos annoRatio 2 2) "x), SOLID kept"))
             (_RefreshUi sourceTag)
 
             (action_tile "chk_blocks"  "(setq includeBlocks  (= $value \"1\"))")
@@ -1022,40 +1070,89 @@
   )
 )
 
-;; _R2L:AssignLayerAndColorByLayer - Assigns targetLay and sets Color to ByLayer ONLY.
-;; Leaves Linetype, Lineweight, Transparency, Scale, Width, etc. untouched.
+;; _R2L:SetEntityTransparencyByBlock - Pure ActiveX transparency = ByBlock (ZERO entmod on HATCH)
+(defun _R2L:SetEntityTransparencyByBlock (obj / res)
+  (if (and obj (not (vl-catch-all-error-p obj)) (= (type obj) 'VLA-OBJECT))
+    (progn
+      (setq res (vl-catch-all-apply 'vlax-put-property (list obj 'EntityTransparency "ByBlock")))
+      (if (vl-catch-all-error-p res)
+        (vl-catch-all-apply 'vlax-put-property (list obj 'Transparency "ByBlock"))
+      )
+    )
+  )
+)
+
+;; _R2L:SetBlockInheritProps - Pure ActiveX setter for Linetype, Lineweight & Transparency -> ByBlock
+(defun _R2L:SetBlockInheritProps (obj)
+  (if (and obj (not (vl-catch-all-error-p obj)) (= (type obj) 'VLA-OBJECT))
+    (progn
+      ;; Linetype = "ByBlock"
+      (if (vlax-property-available-p obj 'Linetype)
+        (vl-catch-all-apply 'vla-put-Linetype (list obj "ByBlock"))
+      )
+      ;; Lineweight = -2 (acLnWtByBlock)
+      (if (vlax-property-available-p obj 'Lineweight)
+        (vl-catch-all-apply 'vla-put-Lineweight (list obj -2))
+      )
+      ;; Transparency = "ByBlock"
+      (_R2L:SetEntityTransparencyByBlock obj)
+    )
+  )
+)
+
+;; _R2L:AssignLayerAndColorByLayer - Assigns targetLay, sets Color to ByLayer,
+;; and sets Linetype, Lineweight, and Transparency to ByBlock (for block inheritance).
+;; Never calls entmod on HATCH entities (prevents AcDbHatch DXF corruption/crashes).
 ;; Returns T if entity now sits on targetLay with no RGB/ColorBook/ACI override, nil otherwise.
-(defun _R2L:AssignLayerAndColorByLayer (doc ent targetLay / ed curLay obj cleaned modRes)
+(defun _R2L:AssignLayerAndColorByLayer (doc ent targetLay / ed isHatch curLay obj tcObj cleaned modRes)
   (if (and ent (= (type ent) 'ENAME) targetLay (tblsearch "LAYER" targetLay) (setq ed (entget ent)))
     (progn
+      (setq isHatch (= (cdr (assoc 0 ed)) "HATCH")
+            curLay  (cdr (assoc 8 ed)))
       ;; Defensive: ensure source & target layers are unlocked
-      (setq curLay (cdr (assoc 8 ed)))
       (if curLay (_R2L:EnsureLayerUnlocked doc curLay))
       (_R2L:EnsureLayerUnlocked doc targetLay)
 
-      ;; Method 1: ActiveX Layer + Color = acByLayer (256)
+      ;; Method 1: ActiveX Layer + Color = ByLayer + Linetype/Lineweight/Transparency = ByBlock
       (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
-      (if (and obj (not (vl-catch-all-error-p obj)) (= (type obj) 'VLA-OBJECT))
+      (if (and obj (not (vl-catch-all-error-p obj)) (= (type obj) 'VLA-OBJECT)
+               (not (vlax-erased-p obj)) (vlax-write-enabled-p obj))
         (progn
           (vl-catch-all-apply 'vla-put-Layer (list obj targetLay))
-          (vl-catch-all-apply 'vla-put-Color (list obj 256))
+          (setq tcObj (vl-catch-all-apply 'vla-get-TrueColor (list obj)))
+          (if (and tcObj (not (vl-catch-all-error-p tcObj)))
+            (if (or (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-ColorMethod (list tcObj 192))) ;; acColorMethodByLayer = 192
+                    (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-TrueColor   (list obj tcObj))))
+              (vl-catch-all-apply 'vla-put-Color (list obj 256))
+            )
+            (vl-catch-all-apply 'vla-put-Color (list obj 256))
+          )
+          (_R2L:SetBlockInheritProps obj)
         )
       )
 
-      ;; Method 2: Defensive DXF verification & fallback if Layer or 420/430/62 lingered
-      (setq ed (entget ent))
-      (if (and ed
-               (or (/= (strcase (cdr (assoc 8 ed))) (strcase targetLay))
-                   (assoc 420 ed)
-                   (assoc 430 ed)
-                   (and (assoc 62 ed) (/= (cdr (assoc 62 ed)) 256))))
+      ;; Method 2: Defensive DXF verification & fallback for NON-HATCH entities ONLY
+      (if (not isHatch)
         (progn
-          (setq cleaned
-            (vl-remove-if '(lambda (pair) (member (car pair) '(62 420 430))) ed))
-          (setq cleaned (subst (cons 8 targetLay) (assoc 8 cleaned) cleaned))
-          (setq modRes (vl-catch-all-apply 'entmod (list cleaned)))
-          (if (not (vl-catch-all-error-p modRes))
-            (vl-catch-all-apply 'entupd (list ent))
+          (setq ed (entget ent))
+          (if (and ed
+                   (or (/= (strcase (cdr (assoc 8 ed))) (strcase targetLay))
+                       (assoc 420 ed)
+                       (assoc 430 ed)
+                       (and (assoc 62 ed) (/= (cdr (assoc 62 ed)) 256))
+                       (not (and (assoc 6 ed) (= (strcase (cdr (assoc 6 ed))) "BYBLOCK")))
+                       (not (and (assoc 370 ed) (= (cdr (assoc 370 ed)) -2)))
+                       (not (and (assoc 440 ed) (= (cdr (assoc 440 ed)) 16777216)))))
+            (progn
+              (setq cleaned
+                (vl-remove-if '(lambda (pair) (member (car pair) '(6 62 370 420 430 440))) ed))
+              (setq cleaned (subst (cons 8 targetLay) (assoc 8 cleaned) cleaned)
+                    cleaned (append cleaned (list '(6 . "ByBlock") '(370 . -2) '(440 . 16777216))))
+              (setq modRes (vl-catch-all-apply 'entmod (list cleaned)))
+              (if (not (vl-catch-all-error-p modRes))
+                (vl-catch-all-apply 'entupd (list ent))
+              )
+            )
           )
         )
       )
@@ -1075,93 +1172,64 @@
   )
 )
 
-;; _R2L:ClearHatchBackgroundColor - Removes any solid background fill color behind a hatch
-(defun _R2L:ClearHatchBackgroundColor (ent hObj / bgCol noneMethod ed xd)
-  ;; Method 1: ActiveX BackgroundColor -> acColorMethodNone (198)
+;; _R2L:ClearHatchBackgroundColor - Pure ActiveX background fill removal (ZERO entmod on HATCH)
+(defun _R2L:ClearHatchBackgroundColor (hObj / bgCol curMeth noneMethod)
   (if (and hObj (not (vl-catch-all-error-p hObj)) (= (type hObj) 'VLA-OBJECT)
            (vlax-property-available-p hObj 'BackgroundColor))
     (progn
       (setq bgCol (vl-catch-all-apply 'vla-get-BackgroundColor (list hObj)))
       (if (and bgCol (not (vl-catch-all-error-p bgCol)))
         (progn
-          (setq noneMethod (if (boundp 'acColorMethodNone) acColorMethodNone 198))
-          (vl-catch-all-apply 'vla-put-ColorMethod (list bgCol noneMethod))
-          (vl-catch-all-apply 'vla-put-BackgroundColor (list hObj bgCol))
+          (setq noneMethod (if (boundp 'acColorMethodNone) acColorMethodNone 198)
+                curMeth    (vl-catch-all-apply 'vla-get-ColorMethod (list bgCol)))
+          ;; Only mutate BackgroundColor if a background fill is actually set
+          (if (and (not (vl-catch-all-error-p curMeth))
+                   (numberp curMeth)
+                   (/= curMeth noneMethod)
+                   (/= curMeth 0))
+            (progn
+              (vl-catch-all-apply 'vla-put-ColorMethod (list bgCol noneMethod))
+              (vl-catch-all-apply 'vla-put-BackgroundColor (list hObj bgCol))
+            )
+          )
         )
       )
     )
   )
-  ;; Method 2: Strip HATCHBACKGROUNDCOLOR XDATA if still present
-  (if (and ent (= (type ent) 'ENAME)
-           (setq ed (entget ent '("HATCHBACKGROUNDCOLOR")))
-           (setq xd (assoc -3 ed)))
-    (vl-catch-all-apply 'entmod (list (append (entget ent) '((-3 ("HATCHBACKGROUNDCOLOR"))))))
-  )
 )
 
-;; _R2L:SetEntityTransparencyByLayer - Sets entity transparency to ByLayer safely
-(defun _R2L:SetEntityTransparencyByLayer (ent obj / res ed cleaned)
-  (setq res nil)
-  (if (and obj (not (vl-catch-all-error-p obj)) (= (type obj) 'VLA-OBJECT))
-    (progn
-      (setq res (vl-catch-all-apply 'vlax-put-property (list obj 'EntityTransparency "ByLayer")))
-      (if (vl-catch-all-error-p res)
-        (setq res (vl-catch-all-apply 'vlax-put-property (list obj 'Transparency "ByLayer")))
-      )
-    )
-  )
-  ;; Defensive DXF fallback: remove explicit DXF 440 transparency override if still present
-  (if (and ent (= (type ent) 'ENAME) (setq ed (entget ent)) (assoc 440 ed))
-    (progn
-      (setq cleaned (vl-remove-if '(lambda (pair) (= (car pair) 440)) ed))
-      (vl-catch-all-apply 'entmod (list cleaned))
-    )
-  )
-)
-
-;; _R2L:SetEntityColorAci - Sets explicit ACI color (e.g. 8) and clears TrueColor/ColorBook (420/430)
-(defun _R2L:SetEntityColorAci (ent obj aciCol / tcObj ed cleaned modRes)
+;; _R2L:SetEntityColorByLayer - Pure ActiveX Color = ByLayer (ZERO entmod on HATCH)
+(defun _R2L:SetEntityColorByLayer (obj / tcObj)
   (if (and obj (not (vl-catch-all-error-p obj)) (= (type obj) 'VLA-OBJECT))
     (progn
       (setq tcObj (vl-catch-all-apply 'vla-get-TrueColor (list obj)))
       (if (and tcObj (not (vl-catch-all-error-p tcObj)))
-        (if (or (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-ColorMethod (list tcObj 195))) ;; acColorMethodByACI = 195
-                (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-ColorIndex  (list tcObj aciCol)))
+        (if (or (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-ColorMethod (list tcObj 192))) ;; acColorMethodByLayer = 192
                 (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-TrueColor   (list obj tcObj))))
-          (vl-catch-all-apply 'vla-put-Color (list obj aciCol))
+          (vl-catch-all-apply 'vla-put-Color (list obj 256))
         )
-        (vl-catch-all-apply 'vla-put-Color (list obj aciCol))
-      )
-    )
-  )
-  ;; Defensive DXF verification: ensure 420/430 are cleared and group 62 = aciCol
-  (if (and ent (= (type ent) 'ENAME) (setq ed (entget ent))
-           (or (assoc 420 ed)
-               (assoc 430 ed)
-               (not (and (assoc 62 ed) (= (cdr (assoc 62 ed)) aciCol)))))
-    (progn
-      (setq cleaned (vl-remove-if '(lambda (pair) (member (car pair) '(62 420 430))) ed)
-            cleaned (append cleaned (list (cons 62 aciCol))))
-      (setq modRes (vl-catch-all-apply 'entmod (list cleaned)))
-      (if (not (vl-catch-all-error-p modRes))
-        (vl-catch-all-apply 'entupd (list ent))
+        (vl-catch-all-apply 'vla-put-Color (list obj 256))
       )
     )
   )
 )
 
-;; _R2L:ConvertHatchFromRow - Relayers & converts a matched HATCH entity using rowSpec:
-;;   - Layer: matched layer (Col 1)
-;;   - Pattern: Col 7 ("NONE" or empty -> "SOLID"; tries PreDefined then Custom .pat; missing/failed -> "SOLID" + warning)
+;; _R2L:ConvertHatchFromRow - Crash-proof hatch pattern & style converter (Step 3).
+;; Assumes Step 2 already assigned the entity to its target layer; re-verifies layer safely.
+;;   - Pure ActiveX ONLY (ZERO entmod on AcDbHatch)
+;;   - Validates write-enabled, non-erased, NumberOfLoops > 0 BEFORE touching pattern
+;;   - Existing SOLID hatches (non-gradient) keep SOLID type untouched (Color ByLayer + ByBlock props)
+;;   - Uses pre-validated patType (1=PreDefined, 2=Custom, nil=missing -> SOLID)
+;;   - Pattern: Col 7 ("NONE" or empty -> "SOLID"; missing/failed -> "SOLID" + warning)
 ;;   - Scale: Col 8 * annoRatio (literal Col 8 if hatch is already annotative)
 ;;   - Rotation: Col 9 degrees -> radians
-;;   - Converts SOLID & Gradient hatches (HatchObjectType 1 -> 0) and clears background fill
-;;   - Style: ACI 8 (Dark Gray), Lineweight 0.05mm (5), Transparency ByLayer (NO draw order change)
+;;   - Converts Gradient hatches (HatchObjectType 1 -> 0) and clears background fill
+;;   - Style: Color = ByLayer, Linetype/Lineweight/Transparency = ByBlock (NO draw order change)
 ;; Returns (list okFlag outcomeTag warnMsg)
-;;   outcomeTag: 'CONVERTED | 'NONE_TO_SOLID | 'FALLBACK_SOLID | 'FAILED
-(defun _R2L:ConvertHatchFromRow (doc ent rowSpec annoRatio /
+;;   outcomeTag: 'CONVERTED | 'KEPT_SOLID | 'NONE_TO_SOLID | 'FALLBACK_SOLID | 'SKIPPED_DEGENERATE | 'FAILED
+(defun _R2L:ConvertHatchFromRow (doc ent rowSpec annoRatio patType /
                                      targetLay rawPat baseScale rotDeg curLay ed hObj
-                                     hType setRes evalRes effScale angRad
+                                     oName numLoops curPat isGrad setRes evalRes effScale angRad
                                      outcome warnMsg ok)
   (setq targetLay (nth 0 rowSpec)
         rawPat    (strcase (vl-string-trim " \t" (if (nth 7 rowSpec) (nth 7 rowSpec) "")))
@@ -1179,92 +1247,128 @@
       (_R2L:EnsureLayerUnlocked doc targetLay)
 
       (setq hObj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
-      (if (and hObj (not (vl-catch-all-error-p hObj)) (= (type hObj) 'VLA-OBJECT))
+      (if (and hObj
+               (not (vl-catch-all-error-p hObj))
+               (= (type hObj) 'VLA-OBJECT)
+               (not (vlax-erased-p hObj))
+               (vlax-read-enabled-p hObj)
+               (vlax-write-enabled-p hObj)
+               (not (vl-catch-all-error-p (setq oName (vl-catch-all-apply 'vla-get-ObjectName (list hObj)))))
+               (= oName "AcDbHatch"))
         (progn
-          ;; 1. Assign target material layer
+          ;; Ensure target layer is set
           (vl-catch-all-apply 'vla-put-Layer (list hObj targetLay))
 
-          ;; 2. Convert Gradient hatch (HatchObjectType = 1) -> Regular Hatch (0) BEFORE pattern/color
-          (if (vlax-property-available-p hObj 'HatchObjectType)
+          ;; Check loop integrity BEFORE touching pattern/evaluate (0-loop hatches can crash AutoCAD)
+          (setq numLoops (vl-catch-all-apply 'vla-get-NumberOfLoops (list hObj)))
+          (if (or (vl-catch-all-error-p numLoops) (not (numberp numLoops)) (<= numLoops 0))
             (progn
-              (setq hType (vl-catch-all-apply 'vla-get-HatchObjectType (list hObj)))
-              (if (and (not (vl-catch-all-error-p hType)) (= hType 1))
-                (vl-catch-all-apply 'vla-put-HatchObjectType (list hObj 0))
+              ;; Degenerate 0-loop hatch: apply safe visual properties ONLY, skip pattern evaluation
+              (_R2L:SetEntityColorByLayer hObj)
+              (_R2L:SetBlockInheritProps hObj)
+              (setq ok      T
+                    outcome 'SKIPPED_DEGENERATE
+                    warnMsg "degenerate hatch (0 loops) — styled only, pattern skipped")
+            )
+            (progn
+              ;; Detect current pattern & gradient state
+              (setq curPat (vl-catch-all-apply 'vla-get-PatternName (list hObj)))
+              (if (or (vl-catch-all-error-p curPat) (/= (type curPat) 'STR))
+                (setq curPat "")
+                (setq curPat (strcase curPat))
               )
-            )
-          )
+              (setq isGrad nil)
+              (if (vlax-property-available-p hObj 'HatchObjectType)
+                (progn
+                  (setq setRes (vl-catch-all-apply 'vla-get-HatchObjectType (list hObj)))
+                  (if (and (not (vl-catch-all-error-p setRes)) (= setRes 1))
+                    (setq isGrad T)
+                  )
+                )
+              )
 
-          ;; 3. Clear solid background fill color behind hatch
-          (_R2L:ClearHatchBackgroundColor ent hObj)
+              ;; Existing SOLID hatch (non-gradient): do NOT convert hatch type!
+              (if (and (not isGrad) (= curPat "SOLID"))
+                (progn
+                  (_R2L:SetEntityColorByLayer hObj)
+                  (_R2L:SetBlockInheritProps hObj)
+                  (vl-catch-all-apply 'vla-Update (list hObj))
+                  (setq ok      T
+                        outcome 'KEPT_SOLID)
+                )
+                (progn
+                  ;; Convert gradient to regular hatch before pattern conversion
+                  (if isGrad
+                    (vl-catch-all-apply 'vla-put-HatchObjectType (list hObj 0))
+                  )
 
-          ;; 4. Apply Pattern, Scale (x CANNOSCALE), Rotation & Evaluate
-          (cond
-            ;; Layer specifies "NONE" or empty -> convert to SOLID fill
-            ((or (= rawPat "") (= rawPat "NONE"))
-             (setq outcome 'NONE_TO_SOLID)
-             (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "SOLID"))
-             (vl-catch-all-apply 'vla-Evaluate   (list hObj))
-            )
-            ;; Layer explicitly specifies "SOLID"
-            ((= rawPat "SOLID")
-             (setq outcome 'CONVERTED)
-             (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "SOLID"))
-             (vl-catch-all-apply 'vla-Evaluate   (list hObj))
-            )
-            ;; Line / custom hatch pattern
-            (T
-             (setq effScale (if (_R2L:IsEntityAnnotativeP ent)
-                              baseScale
-                              (* baseScale (if (and (numberp annoRatio) (> annoRatio 0.0)) annoRatio 1.0)))
-                   angRad   (* rotDeg (/ pi 180.0)))
-             ;; Try PreDefined (acad.pat / acadiso.pat), then CustomDefined (<pat>.pat in Support Path)
-             (setq setRes (vl-catch-all-apply 'vla-SetPattern (list hObj 1 rawPat)))
-             (if (vl-catch-all-error-p setRes)
-               (setq setRes (vl-catch-all-apply 'vla-SetPattern (list hObj 2 rawPat)))
-             )
-             (if (not (vl-catch-all-error-p setRes))
-               (progn
-                 (vl-catch-all-apply 'vla-put-PatternScale (list hObj effScale))
-                 (vl-catch-all-apply 'vla-put-PatternAngle (list hObj angRad))
-                 (setq evalRes (vl-catch-all-apply 'vla-Evaluate (list hObj)))
-                 (if (vl-catch-all-error-p evalRes)
-                   (progn
-                     ;; Fallback to SOLID if pattern evaluation failed (e.g. dense scale overflow)
+                  ;; Clear solid background fill color ONLY if one is set
+                  (_R2L:ClearHatchBackgroundColor hObj)
+
+                  ;; Apply Pattern, Scale (x CANNOSCALE), Rotation & Evaluate
+                  (cond
+                    ;; Layer specifies "NONE" or empty -> convert to SOLID fill
+                    ((or (= rawPat "") (= rawPat "NONE"))
+                     (setq outcome 'NONE_TO_SOLID)
+                     (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "SOLID"))
+                     (vl-catch-all-apply 'vla-Evaluate   (list hObj))
+                    )
+                    ;; Layer explicitly specifies "SOLID"
+                    ((= rawPat "SOLID")
+                     (setq outcome 'CONVERTED)
+                     (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "SOLID"))
+                     (vl-catch-all-apply 'vla-Evaluate   (list hObj))
+                    )
+                    ;; Pattern not found in .pat files -> safe SOLID fallback (zero failed COM calls)
+                    ((null patType)
                      (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "SOLID"))
                      (vl-catch-all-apply 'vla-Evaluate   (list hObj))
                      (setq outcome 'FALLBACK_SOLID
-                           warnMsg (strcat "pattern '" rawPat "' failed evaluate -> SOLID"))
-                   )
-                 )
-               )
-               (progn
-                 ;; Fallback to SOLID if custom .pat is missing on this workstation
-                 (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "SOLID"))
-                 (vl-catch-all-apply 'vla-Evaluate   (list hObj))
-                 (setq outcome 'FALLBACK_SOLID
-                       warnMsg (strcat "pattern '" rawPat "' not found -> SOLID"))
-               )
-             )
+                           warnMsg (strcat "pattern '" rawPat "' not found -> SOLID"))
+                    )
+                    ;; Valid PreDefined (1) or Custom (2) hatch pattern
+                    (T
+                     (setq effScale (if (_R2L:IsEntityAnnotativeP ent)
+                                      baseScale
+                                      (* baseScale (if (and (numberp annoRatio) (> annoRatio 0.0)) annoRatio 1.0)))
+                           angRad   (* rotDeg (/ pi 180.0)))
+                     (setq setRes (vl-catch-all-apply 'vla-SetPattern (list hObj patType rawPat)))
+                     (if (not (vl-catch-all-error-p setRes))
+                       (progn
+                         (vl-catch-all-apply 'vla-put-PatternScale (list hObj effScale))
+                         (vl-catch-all-apply 'vla-put-PatternAngle (list hObj angRad))
+                         (setq evalRes (vl-catch-all-apply 'vla-Evaluate (list hObj)))
+                         (if (vl-catch-all-error-p evalRes)
+                           (progn
+                             ;; Fallback to SOLID if pattern evaluation failed (e.g. dense scale overflow)
+                             (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "SOLID"))
+                             (vl-catch-all-apply 'vla-Evaluate   (list hObj))
+                             (setq outcome 'FALLBACK_SOLID
+                                   warnMsg (strcat "pattern '" rawPat "' failed evaluate -> SOLID"))
+                           )
+                         )
+                       )
+                       (progn
+                         ;; Fallback to SOLID if COM rejected pattern
+                         (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "SOLID"))
+                         (vl-catch-all-apply 'vla-Evaluate   (list hObj))
+                         (setq outcome 'FALLBACK_SOLID
+                               warnMsg (strcat "pattern '" rawPat "' rejected -> SOLID"))
+                       )
+                     )
+                    )
+                  )
+
+                  ;; Apply hatch styling AFTER pattern conversion (NO draw order change):
+                  ;; Color = ByLayer, Linetype/Lineweight/Transparency = ByBlock
+                  (_R2L:SetEntityColorByLayer hObj)
+                  (_R2L:SetBlockInheritProps hObj)
+                  (vl-catch-all-apply 'vla-Update (list hObj))
+
+                  (setq ok T)
+                )
+              )
             )
-          )
-
-          ;; 5. Apply hatch styling AFTER pattern conversion (NO draw order change):
-          ;;    Color = ACI 8 (Dark Gray), Lineweight = 0.05mm (5), Transparency = ByLayer
-          (_R2L:SetEntityColorAci ent hObj 8)
-          (if (vlax-property-available-p hObj 'Lineweight)
-            (vl-catch-all-apply 'vla-put-Lineweight (list hObj 5))
-          )
-          (_R2L:SetEntityTransparencyByLayer ent hObj)
-          (vl-catch-all-apply 'vla-Update (list hObj))
-
-          ;; 6. Final verification: layer assigned & RGB TrueColor cleared
-          (setq ed (entget ent))
-          (if (and ed
-                   (= (strcase (cdr (assoc 8 ed))) (strcase targetLay))
-                   (not (assoc 420 ed))
-                   (not (assoc 430 ed)))
-            (setq ok T)
-            (setq outcome 'FAILED)
           )
         )
         (setq outcome 'FAILED)
@@ -1307,8 +1411,10 @@
                        ss targetTab oldCmd undoStarted previouslyLocked
                        layerStatusMap syncedLayerKeys newLayerCount overwroteLayerCount
                        failedLayerCount layerWarnings
-                       scannedCount totalRelayered hatchesConverted hatchesFallbackSolid
-                       hatchWarnings failedEntityCount
+                       scannedCount totalRelayered failedEntityCount
+                       hatchQueue patCache hatchesConverted hatchesKeptSolid hatchesFallbackSolid
+                       hatchesFailed hatchWarnings
+                       hItem hEnt hRow hBlk patLookup patType hRes hOk hOutcome hWarn warnKey
                        unmatchedCounts processedBlocks modifiedBlockNames
                        i ent ed blkName vlaIns effName
                        syncRes statusTag warnMsg rowSpec layName finalLockList
@@ -1412,7 +1518,7 @@
                 failedLayerCount    0
                 layerWarnings       nil)
 
-          (princ (strcat "\n[R2L] Step 1/2: Creating & overwriting "
+          (princ (strcat "\n[R2L] Step 1/3: Creating & overwriting "
                          (itoa (length uniqueRows)) " layer(s) upfront..."))
 
           (foreach rowSpec uniqueRows
@@ -1438,21 +1544,26 @@
           )
 
           ;; ----------------------------------------------------------------
-          ;; STEP 2: CHECK ALL OBJECTS & RELAYER ONE BY ONE
+          ;; STEP 2: CHECK ALL OBJECTS & RELAYER ALL ELEMENTS FIRST
+          ;;         (Queues matched HATCH entities for Step 3)
           ;; ----------------------------------------------------------------
           (setq scannedCount         0
                 totalRelayered       0
-                hatchesConverted     0
-                hatchesFallbackSolid 0
-                hatchWarnings        nil
                 failedEntityCount    0
+                hatchQueue           nil
+                patCache             nil
+                hatchesConverted     0
+                hatchesKeptSolid     0
+                hatchesFallbackSolid 0
+                hatchesFailed        0
+                hatchWarnings        nil
                 unmatchedCounts      nil
                 processedBlocks      nil
                 modifiedBlockNames   nil)
 
-          ;; Check one entity & immediately relayer (and convert HATCH if enabled)
-          (defun _ProcessSingleEntity (e inBlkName / eEd eType rgbInt hit row targetLay
-                                                    ok hRes hOutcome hWarn warnKey)
+          ;; Check one entity, relayer to target layer + Color ByLayer first,
+          ;; and queue any matched HATCH for Step 3 conversion.
+          (defun _ProcessSingleEntity (e inBlkName / eEd eType rgbInt hit row targetLay ok)
             (if (and e (= (type e) 'ENAME) (setq eEd (entget e)))
               (progn
                 (setq scannedCount (1+ scannedCount))
@@ -1461,33 +1572,11 @@
                     (progn
                       (setq row       (cdr hit)
                             targetLay (nth 0 row)
-                            eType     (cdr (assoc 0 eEd)))
-                      (if (and convertHatches (= eType "HATCH"))
-                        (progn
-                          (setq hRes     (_R2L:ConvertHatchFromRow doc e row annoRatio)
-                                ok       (nth 0 hRes)
-                                hOutcome (nth 1 hRes)
-                                hWarn    (nth 2 hRes))
-                          (if ok
-                            (progn
-                              (setq hatchesConverted (1+ hatchesConverted))
-                              (if (eq hOutcome 'FALLBACK_SOLID)
-                                (setq hatchesFallbackSolid (1+ hatchesFallbackSolid))
-                              )
-                            )
-                          )
-                          (if hWarn
-                            (progn
-                              (setq warnKey (strcat targetLay " : " hWarn))
-                              (if (not (member warnKey hatchWarnings))
-                                (setq hatchWarnings (append hatchWarnings (list warnKey)))
-                              )
-                            )
-                          )
-                        )
-                        (setq ok (_R2L:AssignLayerAndColorByLayer doc e targetLay))
-                      )
-                      (if ok
+                            eType     (cdr (assoc 0 eEd))
+                            ok        (vl-catch-all-apply
+                                        '_R2L:AssignLayerAndColorByLayer
+                                        (list doc e targetLay)))
+                      (if (and ok (not (vl-catch-all-error-p ok)))
                         (progn
                           (setq totalRelayered (1+ totalRelayered))
                           (setq layerStatusMap
@@ -1499,6 +1588,10 @@
                               layerStatusMap))
                           (if (and inBlkName (not (member (strcase inBlkName) modifiedBlockNames)))
                             (setq modifiedBlockNames (cons (strcase inBlkName) modifiedBlockNames))
+                          )
+                          ;; Queue matched HATCH for Step 3 AFTER all layers are assigned
+                          (if (and convertHatches (= eType "HATCH"))
+                            (setq hatchQueue (cons (list e row inBlkName) hatchQueue))
                           )
                         )
                         (setq failedEntityCount (1+ failedEntityCount))
@@ -1591,7 +1684,7 @@
 
           (if (and ss (> (sslength ss) 0))
             (progn
-              (princ (strcat "\n[R2L] Step 2/2: Checking & relayering "
+              (princ (strcat "\n[R2L] Step 2/3: Checking & relayering "
                              (itoa (sslength ss)) " selected object(s) one by one..."))
               (setq i 0)
               (while (< i (sslength ss))
@@ -1622,12 +1715,88 @@
                 )
                 (setq i (1+ i))
               )
+              (princ (strcat "\n[R2L] Step 2/3 complete: " (itoa totalRelayered)
+                             " object(s) relayered."))
             )
-            (princ "\n[R2L] Step 2/2: No objects to scan (Step 1 layers were still created/overwritten).")
+            (princ "\n[R2L] Step 2/3: No objects to scan (Step 1 layers were still created/overwritten).")
+          )
+
+          ;; Commit Step 1 + Step 2 transaction cleanly BEFORE Step 3 touches any hatch
+          (vl-catch-all-apply 'vla-EndUndoMark (list doc))
+          (setq undoStarted nil)
+
+          ;; ----------------------------------------------------------------
+          ;; STEP 3: CONVERT QUEUED HATCHES ONE BY ONE (ISOLATED ERROR GUARD)
+          ;; ----------------------------------------------------------------
+          (vl-catch-all-apply 'vla-StartUndoMark (list doc))
+          (setq undoStarted T)
+
+          (if (and convertHatches hatchQueue)
+            (progn
+              (setq hatchQueue (reverse hatchQueue))
+              (princ (strcat "\n[R2L] Step 3/3: Converting " (itoa (length hatchQueue))
+                             " matched hatch(es) one by one (scale "
+                             annoName " = " (rtos annoRatio 2 2) "x)..."))
+              (foreach hItem hatchQueue
+                (setq hEnt      (nth 0 hItem)
+                      hRow      (nth 1 hItem)
+                      hBlk      (nth 2 hItem)
+                      patLookup (_R2L:ResolvePatternType (nth 7 hRow) patCache)
+                      patType   (nth 0 patLookup)
+                      patCache  (nth 1 patLookup)
+                      hRes      (vl-catch-all-apply
+                                  '_R2L:ConvertHatchFromRow
+                                  (list doc hEnt hRow annoRatio patType)))
+                (if (or (vl-catch-all-error-p hRes) (not (listp hRes)))
+                  (progn
+                    (setq hatchesFailed (1+ hatchesFailed))
+                    (setq warnKey (strcat (nth 0 hRow) " : hatch conversion error ("
+                                          (if (vl-catch-all-error-p hRes)
+                                            (vl-catch-all-error-message hRes)
+                                            "unknown")
+                                          ")"))
+                    (if (not (member warnKey hatchWarnings))
+                      (setq hatchWarnings (append hatchWarnings (list warnKey)))
+                    )
+                  )
+                  (progn
+                    (setq hOk      (nth 0 hRes)
+                          hOutcome (nth 1 hRes)
+                          hWarn    (nth 2 hRes))
+                    (if hOk
+                      (progn
+                        (if (eq hOutcome 'KEPT_SOLID)
+                          (setq hatchesKeptSolid (1+ hatchesKeptSolid))
+                          (setq hatchesConverted (1+ hatchesConverted))
+                        )
+                        (if (eq hOutcome 'FALLBACK_SOLID)
+                          (setq hatchesFallbackSolid (1+ hatchesFallbackSolid))
+                        )
+                        (if (and hBlk (not (member (strcase hBlk) modifiedBlockNames)))
+                          (setq modifiedBlockNames (cons (strcase hBlk) modifiedBlockNames))
+                        )
+                      )
+                      (setq hatchesFailed (1+ hatchesFailed))
+                    )
+                    (if hWarn
+                      (progn
+                        (setq warnKey (strcat (nth 0 hRow) " : " hWarn))
+                        (if (not (member warnKey hatchWarnings))
+                          (setq hatchWarnings (append hatchWarnings (list warnKey)))
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+            (if convertHatches
+              (princ "\n[R2L] Step 3/3: No matched HATCH entities to convert.")
+            )
           )
 
           ;; ----------------------------------------------------------------
-          ;; STEP 3: RESTORE LOCK STATES, REGEN & CLOSE UNDO
+          ;; STEP 4: RESTORE LOCK STATES, REGEN & CLOSE UNDO
           ;; ----------------------------------------------------------------
           ;; - Restore previously locked layers that were NOT in the pasted list
           ;; - Apply Locked=T for any pasted layer whose spec requests locking
@@ -1668,14 +1837,6 @@
                          "."))
           (princ (strcat "\n[R2L] Step 2 — Entities relayered   : "
                          (itoa totalRelayered) " of " (itoa scannedCount) " scanned"
-                         (if (> hatchesConverted 0)
-                           (strcat " | " (itoa hatchesConverted) " hatch(es) converted (scale "
-                                   annoName " = " (rtos annoRatio 2 2) "x"
-                                   (if (> hatchesFallbackSolid 0)
-                                     (strcat ", " (itoa hatchesFallbackSolid) " fell back to SOLID")
-                                     "")
-                                   ")")
-                           "")
                          (if (> (length modifiedBlockNames) 0)
                            (strcat " (" (itoa (length modifiedBlockNames)) " block definition(s) updated)")
                            "")
@@ -1683,6 +1844,22 @@
                            (strcat " [" (itoa failedEntityCount) " entity(ies) could not be modified]")
                            "")
                          "."))
+          (if convertHatches
+            (princ (strcat "\n[R2L] Step 3 — Hatches processed    : "
+                           (itoa hatchesConverted) " converted"
+                           (if (> hatchesKeptSolid 0)
+                             (strcat ", " (itoa hatchesKeptSolid) " kept SOLID")
+                             "")
+                           " of " (itoa (length hatchQueue))
+                           " (scale " annoName " = " (rtos annoRatio 2 2) "x"
+                           (if (> hatchesFallbackSolid 0)
+                             (strcat ", " (itoa hatchesFallbackSolid) " fell back to SOLID")
+                             "")
+                           (if (> hatchesFailed 0)
+                             (strcat ", " (itoa hatchesFailed) " failed/skipped")
+                             "")
+                           ")."))
+          )
           (foreach entry layerStatusMap
             (princ (strcat "\n  - " (_R2L:PadRight (nth 0 entry) 24)
                            " [" (_R2L:PadRight (nth 1 entry) 9) "] : "

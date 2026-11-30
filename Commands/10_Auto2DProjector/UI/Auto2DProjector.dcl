@@ -58,6 +58,11 @@ a2d_main_dialog : dialog {
           : toggle { key = "tog_v_bottom"; label = "Bottom"; }
         }
         : toggle     { key = "tog_hidden";     label = "Show Hidden Lines (PH-*)"; }
+        : toggle     { key = "tog_elev_fill";  label = "Elevation Solid Color Fill (A2D-ELEVATION)"; }
+        : row {
+          : popup_list { key = "pop_elev_mode"; label = "Fill:";   edit_width = 12; }
+          : edit_box   { key = "eb_elev_tr";    label = "Tr(%):";  edit_width = 4; }
+        }
         : popup_list { key = "pop_color_mode"; label = "Colors:"; edit_width = 22; }
       }
 

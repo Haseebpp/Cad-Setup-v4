@@ -1762,11 +1762,11 @@
                                 bounds usableW usableH usableArea tbObs baseFreeRects
                                 gap labelH sfx allItems it kind vw vh mag
                                 candScales sc bestSc bestScore boxList psW psH fitsAll
-                                unplaced pages pageIdx saRes placed rem item
+                                unplaced pages pageIdx saRes placed remBoxes item
                                 totArea fills avgFill score
                                 curLay layObj curBlk msC vSc
                                 bx by bw bh ix iy geomWPs geomHPs padL padR padB padT
-                                createdLayouts totalShts i oldLay oldOwn)
+                                createdLayouts totalShts i staleLay oldOwn)
   (setq sw  (a2d:cfg 'sheet-w)      sh  (a2d:cfg 'sheet-h)
         ml  (a2d:cfg 'margin-left)  mo  (a2d:cfg 'margin-other)
         tbw (a2d:cfg 'tb-w)         tbh (a2d:cfg 'tb-h)
@@ -1809,22 +1809,22 @@
           (progn
             (setq unplaced (reverse boxList) pages nil fills nil)
             (while (and unplaced (< (length pages) 12))
-              (setq saRes  (layout:sa-pack-sheet unplaced baseFreeRects gap usableArea bounds)
-                    placed (car saRes)
-                    rem    (cadr saRes))
+              (setq saRes    (layout:sa-pack-sheet unplaced baseFreeRects gap usableArea bounds)
+                    placed   (car saRes)
+                    remBoxes (cadr saRes))
               (if (null placed)
                 (progn
-                  (setq item   (car rem)
-                        rem    (cdr rem)
-                        placed (list (list (car item) (nth 0 bounds) (+ (nth 1 bounds) 10.0)
-                                           (min usableW (cadr item)) (min usableH (caddr item)) (cadddr item))))
+                  (setq item     (car remBoxes)
+                        remBoxes (cdr remBoxes)
+                        placed   (list (list (car item) (nth 0 bounds) (+ (nth 1 bounds) 10.0)
+                                             (min usableW (cadr item)) (min usableH (caddr item)) (cadddr item))))
                 )
               )
               (setq totArea 0.0)
               (foreach item placed (setq totArea (+ totArea (* (nth 3 item) (nth 4 item)))))
               (setq pages    (cons placed pages)
                     fills    (cons (min 1.0 (/ totArea (max 1.0 usableArea))) fills)
-                    unplaced rem)
+                    unplaced remBoxes)
             )
             (setq avgFill (/ (apply '+ fills) (float (max 1 (length fills))))
                   score   (+ (* 3.6 (- 1.0 avgFill))
@@ -1850,15 +1850,15 @@
       )
       (setq unplaced (reverse boxList) pages nil fills nil)
       (while (and unplaced (< (length pages) 12))
-        (setq saRes  (layout:sa-pack-sheet unplaced baseFreeRects gap usableArea bounds)
-              placed (car saRes)
-              rem    (cadr saRes))
+        (setq saRes    (layout:sa-pack-sheet unplaced baseFreeRects gap usableArea bounds)
+              placed   (car saRes)
+              remBoxes (cadr saRes))
         (if (null placed)
           (progn
-            (setq item   (car rem)
-                  rem    (cdr rem)
-                  placed (list (list (car item) (nth 0 bounds) (+ (nth 1 bounds) 10.0)
-                                     (min usableW (cadr item)) (min usableH (caddr item)) (cadddr item))))
+            (setq item     (car remBoxes)
+                  remBoxes (cdr remBoxes)
+                  placed   (list (list (car item) (nth 0 bounds) (+ (nth 1 bounds) 10.0)
+                                       (min usableW (cadr item)) (min usableH (caddr item)) (cadddr item))))
           )
         )
         (setq placed (layout:relax-whitespace placed (list tbObs) bounds gap (a2d:cfg 'relax-iterations)))
@@ -1866,7 +1866,7 @@
         (foreach item placed (setq totArea (+ totArea (* (nth 3 item) (nth 4 item)))))
         (setq pages    (cons placed pages)
               fills    (cons (min 1.0 (/ totArea (max 1.0 usableArea))) fills)
-              unplaced rem)
+              unplaced remBoxes)
       )
       (setq pages          (reverse pages)
             fills          (reverse fills)
@@ -1923,12 +1923,12 @@
       ;; 4. Remove stale excess continuation tabs owned by this assembly beyond totalShts
       (setq i (1+ totalShts))
       (while (<= i 20)
-        (setq oldLay (sheet:find-layout (strcat baseName sfx "_" (itoa i))))
-        (if oldLay
+        (setq staleLay (sheet:find-layout (strcat baseName sfx "_" (itoa i))))
+        (if staleLay
           (progn
-            (setq oldOwn (sheet:get-layout-owner oldLay))
+            (setq oldOwn (sheet:get-layout-owner staleLay))
             (if (or (null oldOwn) (= oldOwn ownerHandle))
-              (progn (setvar "CTAB" "Model") (util:safe-delete oldLay))
+              (progn (setvar "CTAB" "Model") (util:safe-delete staleLay))
             )
           )
         )
@@ -1944,7 +1944,7 @@
 ;; Process a single staged assembly with Smart Incremental Diffing + Embedded Section XCLIP Detailing
 (defun stage:build-single-assembly (doc mspace ownerHandle rawName membersCsv usedBases scratchLay /
                                     tStart tEnd elapsed ents asmBB minP maxP center3d
-                                    spanX spanY spanZ maxSpan baseName sfx lay3dName
+                                    spanX spanY spanZ maxSpan baseName blkPrefix sfx lay3dName
                                     rawViews rawSecs rawDets
                                     sortedViews sortedSecs sortedDets
                                     usedDefNames normViews normSecs normDets
@@ -1953,7 +1953,7 @@
                                     pHandle bestSec bestDist dP0 proj sDist snapRes
                                     localU localV effHW effHH shape mag
                                     existingFrames frameByGizmo fr fMeta gh
-                                    asmSig targetScale estSc needSolprof
+                                    asmSig targetScale estSc needSolprof blkRenPairs
                                     decomp allTemp solids others featData features totalVol shapeStats
                                     wantHandles obsoleteCount cachedCount rebuiltCount newCount
                                     renumberedAny detSizeChanged
@@ -1985,8 +1985,9 @@
                 spanY    (max 1.0 (- (cadr maxP)  (cadr minP)))
                 spanZ    (max 1.0 (- (caddr maxP) (caddr minP)))
                 maxSpan  (max spanX spanY spanZ)
-                sfx      (a2d:cfg 'sheet-2d-suffix)
-                baseName (sheet:resolve-unique-base doc rawName ownerHandle usedBases)
+                sfx       (a2d:cfg 'sheet-2d-suffix)
+                baseName  (sheet:resolve-unique-base doc rawName ownerHandle usedBases)
+                blkPrefix (util:resolve-unique-block-prefix rawName baseName)
                 lay3dName (strcat baseName "_3D"))
           (if (or (null sfx) (= sfx "")) (setq sfx "_2D"))
 
@@ -2196,7 +2197,10 @@
                                "|H" (itoa (a2d:cfg 'show-hidden))
                                "|C" (strcase (vl-princ-to-string (a2d:cfg 'color-mode)))
                                "|P" (strcase (vl-princ-to-string (a2d:cfg 'hatch-pattern)))
-                               "|S" (stage:round-str (a2d:cfg 'hatch-scale-mm) 2)))
+                               "|S" (stage:round-str (a2d:cfg 'hatch-scale-mm) 2)
+                               "|EF" (itoa (a2d:cfg-or 'enable-elev-fill 1))
+                               "|EM" (strcase (vl-princ-to-string (a2d:cfg-or 'elev-fill-mode "OCCLUDED")))
+                               "|B3"))
 
           ;; Attach exact sig to every View, Section, and Detail (Detail embeds parent Section's sig!)
           (setq normViews
@@ -2329,6 +2333,27 @@
 
           (setq cachedCount 0 rebuiltCount 0 newCount 0)
 
+          ;; Atomic in-place rename of cached named block definitions when views/sections renumber
+          ;; (e.g. E02 -> E01 or swaps E01 <-> E02) so block names always match live callout codes.
+          (setq blkRenPairs nil)
+          (foreach item (append normViews normSecs)
+            (setq exFr   (cdr (assoc (cdr (assoc 'gizmo-handle item)) frameByGizmo))
+                  exMeta (if exFr (nth 1 exFr) nil))
+            (if (and exFr (= (cdr (assoc 'sig exMeta)) (cdr (assoc 'sig item))))
+              (setq blkRenPairs
+                (append blkRenPairs
+                  (ms2d:collect-view-block-rename-pairs
+                    ownerHandle
+                    (cdr (assoc 'view-id exMeta))
+                    (cdr (assoc 'code item))
+                    blkPrefix
+                    (cdr (assoc 'view-title item)))))
+            )
+          )
+          (if blkRenPairs
+            (draft:rename-block-defs-batch doc blkRenPairs)
+          )
+
           ;; ----------------------------------------------------------------
           ;; PHASE A: Build or Reuse Elevation Views (E01, E02...)
           ;; ----------------------------------------------------------------
@@ -2391,7 +2416,8 @@
                                  (if (member vKey '("TOP" "BOTTOM" "ISO")) 'TOP 'ELEV)
                                  baseMsX baseElevY baseTopY vw vh gapMS)))
                 (setvar "CTAB" "Model")
-                (ms2d:place-1to1-view-tagged doc mspace vEnts msPt targetScale ownerHandle code)
+                (ms2d:place-1to1-view-named doc mspace vEnts msPt targetScale ownerHandle code
+                  blkPrefix code vTitle)
                 (a2d:create-view-frame-ext mspace ownerHandle code vKey targetScale center3d msPt
                   vw vh (car basis) (cadr basis)
                   (list (cons 'sig (cdr (assoc 'sig item)))
@@ -2479,8 +2505,9 @@
                                 (if (= ax 'Z) 'TOP 'ELEV)
                                 baseMsX baseElevY baseTopY vw vh gapMS)))
                 (setvar "CTAB" "Model")
-                ;; Tag EVERY visible/hidden SOLPROF block, ACIS Region, AND associative Hatch with code ("S01")!
-                (ms2d:place-1to1-view-tagged doc mspace secMS msPt targetScale ownerHandle code)
+                ;; Package visible/hidden SOLPROF curves & grouped A2D-SECTION cut+hatch into named blocks tagged with code ("S01")!
+                (ms2d:place-1to1-view-named doc mspace secMS msPt targetScale ownerHandle code
+                  blkPrefix code vTitle)
                 (a2d:create-view-frame-ext mspace ownerHandle code (strcat "SEC_" (vl-princ-to-string ax))
                   targetScale center3d msPt vw vh (car basis) (cadr basis)
                   (list (cons 'sig (cdr (assoc 'sig item)))
@@ -2840,11 +2867,13 @@
         (util:safe-delete (vl-catch-all-apply 'vlax-ename->vla-object (list layEnt)))
       )
     )
-    (vl-catch-all-apply 'setvar (list "CMDECHO"    oldCmd))
-    (vl-catch-all-apply 'setvar (list "OSMODE"     oldOs))
-    (vl-catch-all-apply 'setvar (list "CLAYER"     oldLay))
-    (vl-catch-all-apply 'setvar (list "XCLIPFRAME" oldXclip))
-    (vl-catch-all-apply 'setvar (list "PSLTSCALE"  oldPslt))
+    (if (numberp oldCmd)   (vl-catch-all-apply 'setvar (list "CMDECHO"    oldCmd)))
+    (if (numberp oldOs)    (vl-catch-all-apply 'setvar (list "OSMODE"     oldOs)))
+    (if (and (= (type oldLay) 'STR) (/= oldLay "") (tblsearch "LAYER" oldLay))
+      (vl-catch-all-apply 'setvar (list "CLAYER" oldLay))
+    )
+    (if (numberp oldXclip) (vl-catch-all-apply 'setvar (list "XCLIPFRAME" oldXclip)))
+    (if (numberp oldPslt)  (vl-catch-all-apply 'setvar (list "PSLTSCALE"  oldPslt)))
     (a2d:undo-end doc)
     (restore-auto-cfg)
   )
@@ -2857,11 +2886,13 @@
     (setq *A2D-SOLPROF-TMP* nil)
     (foreach o *A2D-TEMP-ENTS* (util:safe-delete o))
     (setq *A2D-TEMP-ENTS* nil)
-    (vl-catch-all-apply 'setvar (list "CMDECHO"    oldCmd))
-    (vl-catch-all-apply 'setvar (list "OSMODE"     oldOs))
-    (vl-catch-all-apply 'setvar (list "CLAYER"     oldLay))
-    (vl-catch-all-apply 'setvar (list "XCLIPFRAME" oldXclip))
-    (vl-catch-all-apply 'setvar (list "PSLTSCALE"  oldPslt))
+    (if (numberp oldCmd)   (vl-catch-all-apply 'setvar (list "CMDECHO"    oldCmd)))
+    (if (numberp oldOs)    (vl-catch-all-apply 'setvar (list "OSMODE"     oldOs)))
+    (if (and (= (type oldLay) 'STR) (/= oldLay "") (tblsearch "LAYER" oldLay))
+      (vl-catch-all-apply 'setvar (list "CLAYER" oldLay))
+    )
+    (if (numberp oldXclip) (vl-catch-all-apply 'setvar (list "XCLIPFRAME" oldXclip)))
+    (if (numberp oldPslt)  (vl-catch-all-apply 'setvar (list "PSLTSCALE"  oldPslt)))
     (a2d:undo-reset doc)
     (restore-auto-cfg)
     (princ)

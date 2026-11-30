@@ -33,14 +33,19 @@
   (command "_.XCLIP" entName "" "_New" "_Polygonal" pBL pBR pTR pTL "")
 )
 
-;; Collect all Model Space 2D entities inside a 1:1 view frame (excluding frames/dims/leaders)
+;; Collect all Model Space 2D geometry entities inside a 1:1 view frame
+;; (excludes frames, dims, leaders, titles, cutlines, detail callouts, stage gizmos)
 (defun ms2d:collect-view-geometry (frameEntry / minX minY maxX maxY ss i ent vlaObj lay
-                                                bb p1 p2 cx cy res vpLay dimLay ledLay)
+                                                bb p1 p2 cx cy res skipLays)
   (setq minX (nth 2 frameEntry) minY (nth 3 frameEntry)
         maxX (nth 4 frameEntry) maxY (nth 5 frameEntry)
-        vpLay  (strcase (a2d:layer-name "VPFRAME"))
-        dimLay (strcase (a2d:layer-name "DIM"))
-        ledLay (strcase (a2d:layer-name "LEDR"))
+        skipLays (list (strcase (a2d:layer-name "VPFRAME"))
+                       (strcase (a2d:layer-name "DIM"))
+                       (strcase (a2d:layer-name "LEDR"))
+                       (strcase (a2d:layer-name "DETAIL"))
+                       (strcase (a2d:layer-name "CUTLINE"))
+                       (strcase (a2d:layer-name "ANNO"))
+                       (strcase (a2d:layer-name "STAGE")))
         res nil)
   (setq ss (ssget "_X" '((410 . "Model") (8 . "A2D-*"))))
   (if ss
@@ -52,7 +57,7 @@
         (if (util:live-vla-p vlaObj)
           (progn
             (setq lay (strcase (vla-get-Layer vlaObj)))
-            (if (not (member lay (list vpLay dimLay ledLay)))
+            (if (not (member lay skipLays))
               (progn
                 (setq bb (geom:get-bbox vlaObj))
                 (if bb
@@ -74,6 +79,84 @@
     )
   )
   (reverse res)
+)
+
+;; Clone parent named geometry blocks (A2D-ELEVATION, A2D-HIDDEN, A2D-VISIBLE, A2D-SECTION)
+;; directly and XCLIP each clone as BOX or CIRCLE so Details share the exact same block definitions
+;; and DrawOrder stacking as their parent projection/section. Falls back to wrap-and-clip for legacy non-blocks.
+(defun ms2d:clone-and-clip-blocks (doc mspace srcEnts srcPt msTargetCtr shape hw hh blkHandle viewTag /
+                                   liveEnts allBlks copied dup ename oldOs
+                                   hidLayU elevLayU secLayU elevClones secClones insObj)
+  (setq liveEnts (vl-remove-if-not 'util:live-vla-p srcEnts)
+        hidLayU  (strcase (a2d:layer-name "HIDDEN"))
+        elevLayU (strcase (a2d:layer-name "ELEVATION"))
+        secLayU  (strcase (a2d:layer-name "SECTION")))
+  (if (null liveEnts)
+    nil
+    (progn
+      (setq allBlks T)
+      (foreach dup liveEnts
+        (if (/= (vla-get-ObjectName dup) "AcDbBlockReference")
+          (setq allBlks nil)
+        )
+      )
+      (if allBlks
+        (progn
+          (setq copied     (util:clone-ent-list liveEnts)
+                oldOs      (getvar "OSMODE")
+                elevClones nil
+                secClones  nil)
+          (setvar "CTAB" "Model")
+          (setvar "OSMODE" 0)
+          (setvar "XCLIPFRAME" 0)
+          (command "_.UCS" "_World")
+          (foreach dup copied
+            (vl-catch-all-apply 'vla-Move
+              (list dup
+                    (vlax-3d-point (float (car srcPt)) (float (cadr srcPt)) 0.0)
+                    (vlax-3d-point (float (car msTargetCtr)) (float (cadr msTargetCtr)) 0.0)))
+            (cond
+              ((= (strcase (vla-get-Layer dup)) hidLayU)
+                (vl-catch-all-apply 'vla-put-LinetypeScale (list dup 0.55))
+              )
+              ((= (strcase (vla-get-Layer dup)) elevLayU)
+                (setq elevClones (cons dup elevClones))
+              )
+              ((= (strcase (vla-get-Layer dup)) secLayU)
+                (setq secClones (cons dup secClones))
+              )
+            )
+            (if (and viewTag (fboundp 'a2d:set-ent-view-tag))
+              (a2d:set-ent-view-tag dup blkHandle viewTag)
+              (if blkHandle (sheet:set-layout-owner dup blkHandle))
+            )
+            (setq ename (vlax-vla-object->ename dup))
+            (if (= shape 'BOX)
+              (native:xclip-rect ename msTargetCtr hw hh)
+              (native:xclip-circle ename msTargetCtr (max hw hh) (a2d:cfg 'clip-segments))
+            )
+          )
+          (if elevClones (draft:set-draw-order mspace elevClones nil))
+          (if secClones  (draft:set-draw-order mspace secClones T))
+          (vl-catch-all-apply 'setvar (list "OSMODE" oldOs))
+          copied
+        )
+        (progn
+          (setq insObj (ms2d:wrap-and-clip-entities doc mspace liveEnts srcPt msTargetCtr
+                                                    shape hw hh blkHandle))
+          (if insObj
+            (progn
+              (if (and viewTag (fboundp 'a2d:set-ent-view-tag))
+                (a2d:set-ent-view-tag insObj blkHandle viewTag)
+              )
+              (list insObj)
+            )
+            nil
+          )
+        )
+      )
+    )
+  )
 )
 
 ;; Build a temporary block definition from arbitrary Model Space entities (lines, SOLPROF blocks,
@@ -118,26 +201,22 @@
   )
 )
 
-;; Build a 1:1 XCLIPped Detail Cutout piece by selecting the FULL generated 1:1 section
-;; geometry (visible & hidden SOLPROF blocks, ACIS cut-face Regions, and associative Hatches),
-;; wrapping them atomically centered at 'srcPtOnSec', inserting at 'msTargetCtr', and XCLIPping
-;; to the exact embedded detail frame dimensions (hw, hh) or circle radius.
+;; Build a 1:1 XCLIPped Detail Cutout piece by cloning the FULL generated 1:1 section
+;; named geometry blocks (A2D-VISIBLE, A2D-HIDDEN, A2D-SECTION), moving from 'srcPtOnSec'
+;; to 'msTargetCtr', XCLIPping each cloned block directly, and framing with A2D-DETAIL.
 (defun ms2d:create-section-xclip-detail (doc mspace secEnts srcPtOnSec hw hh shape mag
                                          baseScale msTargetCtr blkHandle viewTag /
-                                         insObj bObj detLay rad vpScale)
-  (setq hw      (max 2.0 (float hw))
-        hh      (max 2.0 (float hh))
-        rad     (max hw hh)
-        mag     (if (and (numberp mag) (> mag 0.1)) (float mag) (a2d:cfg-or 'detail-default-mag 3.0))
-        vpScale (* (max 1e-6 (float baseScale)) mag)
-        detLay  (a2d:layer-name "DETAIL")
-        insObj  (ms2d:wrap-and-clip-entities doc mspace secEnts srcPtOnSec msTargetCtr
-                                             shape hw hh blkHandle))
-  (if insObj
+                                         clippedBlks bObj detLay rad vpScale)
+  (setq hw          (max 2.0 (float hw))
+        hh          (max 2.0 (float hh))
+        rad         (max hw hh)
+        mag         (if (and (numberp mag) (> mag 0.1)) (float mag) (a2d:cfg-or 'detail-default-mag 3.0))
+        vpScale     (* (max 1e-6 (float baseScale)) mag)
+        detLay      (a2d:layer-name "DETAIL")
+        clippedBlks (ms2d:clone-and-clip-blocks doc mspace secEnts srcPtOnSec msTargetCtr
+                                                shape hw hh blkHandle viewTag))
+  (if clippedBlks
     (progn
-      (if (and viewTag (fboundp 'a2d:set-ent-view-tag))
-        (a2d:set-ent-view-tag insObj blkHandle viewTag)
-      )
       (if (= shape 'BOX)
         (setq bObj (draft:add-rect mspace
                      (- (car msTargetCtr) hw) (- (cadr msTargetCtr) hh)
@@ -170,7 +249,8 @@
         (cons 'dst-rad  (* rad vpScale))
         (cons 'mag      mag)
         (cons 'vp-scale vpScale)
-        (cons 'blk-obj  insObj)
+        (cons 'blk-obj  (car clippedBlks))
+        (cons 'blk-objs clippedBlks)
         (cons 'bnd-obj  bObj)
       )
     )
@@ -180,10 +260,11 @@
 
 ;; Create a separate 1:1 actual-size XCLIPped Detail Cutout piece in Model Space
 ;; supporting BOTH Rectangular BOX and Circular Cutouts.
-(defun ms2d:create-1to1-detail-piece (srcBlksAtOrigin origin baseScale detSpec maxDia
+;; srcCenterPt = Model Space center of srcBlks (or '(0.0 0.0 0.0) if still at origin).
+(defun ms2d:create-1to1-detail-piece (srcBlks srcCenterPt origin baseScale detSpec maxDia
                                       msTargetCtr blkHandle /
                                       u v rad hw hh mag shape srcRad dstRad msDetRad msHW msHH
-                                      srcW srcH dstW dstH du dv viewId copied dup ename
+                                      srcW srcH dstW dstH sx sy du dv viewId copied dup ename
                                       doc mspace detLay annLay bObj)
   (setq u      (cdr (assoc 'u detSpec))
         v      (cdr (assoc 'v detSpec))
@@ -214,17 +295,20 @@
   (setq msDetRad (/ srcRad (max 1e-6 baseScale))
         msHW     (/ (* 0.5 srcW) (max 1e-6 baseScale))
         msHH     (/ (* 0.5 srcH) (max 1e-6 baseScale))
-        du       (cond ((= viewId "RIGHT") (- u (cadr origin)))
-                       (T                  (- u (car origin))))
-        dv       (cond ((= viewId "TOP")   (- v (cadr origin)))
-                       (T                  (- v (caddr origin))))
+        sx       (if srcCenterPt (float (car srcCenterPt)) 0.0)
+        sy       (if srcCenterPt (float (cadr srcCenterPt)) 0.0)
+        du       (+ sx (cond ((= viewId "RIGHT") (- u (cadr origin)))
+                             (T                  (- u (car origin)))))
+        dv       (+ sy (cond ((= viewId "TOP")   (- v (cadr origin)))
+                             (T                  (- v (caddr origin)))))
         doc      (vla-get-ActiveDocument (vlax-get-acad-object))
         mspace   (vla-get-ModelSpace doc)
         detLay   (a2d:layer-name "DETAIL")
         annLay   (a2d:layer-name "ANNO")
-        copied   (util:clone-ent-list srcBlksAtOrigin))
+        copied   (util:clone-ent-list srcBlks))
 
   (setvar "CTAB" "Model")
+  (setvar "XCLIPFRAME" 0)
   (foreach dup copied
     (vl-catch-all-apply 'vla-Move
       (list dup (vlax-3d-point du dv 0.0)
@@ -237,6 +321,11 @@
     (if (= shape 'BOX)
       (native:xclip-rect ename msTargetCtr msHW msHH)
       (native:xclip-circle ename msTargetCtr msDetRad (a2d:cfg 'clip-segments))
+    )
+  )
+  (foreach dup copied
+    (if (= (strcase (vla-get-Layer dup)) (strcase (a2d:layer-name "ELEVATION")))
+      (draft:set-draw-order mspace (list dup) nil)
     )
   )
 
@@ -349,8 +438,8 @@
               (draft:ensure-layers doc)
 
               (setq srcEnts (ms2d:collect-view-geometry fr))
-              (setq insObj  (ms2d:wrap-and-clip-entities doc mspace srcEnts (list cx cy 0.0)
-                              placePt shape hw hh ownerHandle))
+              (setq insObj  (ms2d:clone-and-clip-blocks doc mspace srcEnts (list cx cy 0.0)
+                              placePt shape hw hh ownerHandle nil))
               (if insObj
                 (progn
                   ;; Combined attributed Detail Callout Block on parent 1:1 view (frame + 45-deg + stepped landing + #)

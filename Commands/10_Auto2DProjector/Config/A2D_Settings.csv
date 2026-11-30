@@ -11,6 +11,9 @@ Sheet,titleblock-block,Custom Titleblock Name/Path,STR,NONE,NONE,NONE,NONE,,,,Bl
 Sheet,auto-pdf-setup,Auto PDF Plot Setup,BOOL,1,1,1,1,0,1,0|1,Configure DWG To PDF.pc3 media size on layouts
 Views,views-enabled,Primary Views,STR,FRONT|TOP|RIGHT|ISO,FRONT|TOP|RIGHT|ISO,FRONT|TOP|RIGHT,FRONT|TOP|RIGHT|LEFT|ISO,,,,Pipe-separated enabled views (FRONT TOP RIGHT LEFT BACK BOTTOM ISO)
 Views,show-hidden,Show Hidden Lines,BOOL,1,1,1,1,0,1,0|1,Project hidden lines (PH-* -> A2D-HIDDEN)
+Views,enable-elev-fill,Elevation Solid Color Fill,BOOL,1,1,1,1,0,1,0|1,Generate A2D-ELEVATION solid-color region + SOLID hatch fills on all views
+Views,elev-fill-mode,Elevation Fill Algorithm,ENUM,OCCLUDED,OCCLUDED,OCCLUDED,OCCLUDED,,,OCCLUDED|PAINTER,OCCLUDED=True 2D subtraction (non-overlapping) | PAINTER=Back-to-front full silhouettes
+Views,elev-fill-transparency,Elevation Fill Transparency (%),INT,50,50,50,50,0,90,,A2D-ELEVATION layer transparency percentage (0=Opaque 50=Pastel 90=Subtle)
 Views,color-mode,Entity Color Mode,ENUM,SOLID_COLOR,SOLID_COLOR,SOLID_COLOR,BYLAYER,,,SOLID_COLOR|BYLAYER,Preserve 3D solid RGB/ACI colors or force ByLayer
 Views,enable-2d-sheets,Create 2D Sheets,BOOL,1,1,1,1,0,1,0|1,Generate <Base>_2D viewport layout(s)
 Views,enable-3d-sheet,Create 3D Sheet,BOOL,1,1,1,1,0,1,0|1,Generate <Base>_3D presentation layout

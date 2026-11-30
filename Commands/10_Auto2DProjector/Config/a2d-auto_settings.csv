@@ -24,6 +24,9 @@ Views,auto-sym-thresh,High Symmetry Threshold,REAL,0.88,0.88,0.90,0.85,0.50,1.0,
 Views,auto-asym-add-thresh,Asymmetry Add Threshold,REAL,0.55,0.55,0.50,0.62,0.10,0.90,,Symmetry score below which opposite ortho views (LEFT/BACK) are added
 Views,auto-flat-prune-ratio,Flat Panel Prune Ratio,REAL,0.04,0.04,0.03,0.05,0.005,0.25,,Depth/span ratio below which thin side/top profiles may be simplified
 Views,show-hidden,Show Hidden Lines,BOOL,1,1,1,1,0,1,0|1,Project hidden lines (PH-* -> A2D-HIDDEN)
+Views,enable-elev-fill,Elevation Solid Color Fill,BOOL,1,1,1,1,0,1,0|1,Generate A2D-ELEVATION solid-color region + SOLID hatch fills on all views
+Views,elev-fill-mode,Elevation Fill Algorithm,ENUM,OCCLUDED,OCCLUDED,OCCLUDED,OCCLUDED,,,OCCLUDED|PAINTER,OCCLUDED=True 2D subtraction (non-overlapping) | PAINTER=Back-to-front full silhouettes
+Views,elev-fill-transparency,Elevation Fill Transparency (%),INT,50,50,50,50,0,90,,A2D-ELEVATION layer transparency percentage (0=Opaque 50=Pastel 90=Subtle)
 Views,color-mode,Entity Color Mode,ENUM,SOLID_COLOR,SOLID_COLOR,SOLID_COLOR,SOLID_COLOR,,,SOLID_COLOR|BYLAYER,Preserve 3D solid RGB/ACI colors or force ByLayer
 Views,enable-2d-sheets,Create 2D Sheets,BOOL,1,1,1,1,0,1,0|1,Generate <Base>_2D viewport layout(s)
 Views,enable-3d-sheet,Create 3D Sheet,BOOL,1,1,1,1,0,1,0|1,Generate <Base>_3D presentation layout

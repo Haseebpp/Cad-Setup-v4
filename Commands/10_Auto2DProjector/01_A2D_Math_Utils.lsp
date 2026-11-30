@@ -56,6 +56,83 @@
   (if (> (strlen res) 18) (substr res 1 18) res)
 )
 
+;; Sanitize full block-name token without 18-char layout truncation:
+;; Replaces spaces/tabs with "-" and invalid AutoCAD symbol characters with "_".
+(defun util:sanitize-block-prefix (str / s bad ch res i prevDash)
+  (setq s        (if str (vl-string-trim " \t" (vl-princ-to-string str)) "")
+        bad      '("\\" "/" ":" "*" "?" "\"" "<" ">" "|" "`" ";" "=" ",")
+        res      ""
+        i        1
+        prevDash nil)
+  (while (<= i (strlen s))
+    (setq ch (substr s i 1))
+    (cond
+      ((or (= ch " ") (= ch "\t"))
+        (if (and (/= res "") (not prevDash))
+          (setq res (strcat res "-") prevDash T)
+        )
+      )
+      ((member ch bad)
+        (setq res (strcat res "_") prevDash nil)
+      )
+      ((= ch "-")
+        (if (not prevDash)
+          (setq res (strcat res "-") prevDash T)
+        )
+      )
+      (T
+        (setq res (strcat res ch) prevDash nil)
+      )
+    )
+    (setq i (1+ i))
+  )
+  (setq res (vl-string-trim "-_" res))
+  (if (= res "") (setq res "STEP_MODEL"))
+  (if (> (strlen res) 160) (substr res 1 160) res)
+)
+
+;; Preserve full sanitized input block name while mirroring any collision suffix
+;; ("_2", "_3"...) that sheet:resolve-unique-base added for duplicate instances.
+(defun util:resolve-unique-block-prefix (rawName baseName / fullPre san18 len pos ch digits)
+  (setq fullPre (util:sanitize-block-prefix rawName)
+        san18   (util:sanitize-name (if rawName rawName "STEP_MODEL")))
+  (if (and baseName (/= (strcase baseName) (strcase san18)))
+    (progn
+      (setq len (strlen baseName) pos len digits "")
+      (while (and (> pos 0)
+                  (>= (ascii (setq ch (substr baseName pos 1))) 48)
+                  (<= (ascii ch) 57))
+        (setq digits (strcat ch digits)
+              pos    (1- pos))
+      )
+      (if (and (> (strlen digits) 0) (> pos 0) (= (substr baseName pos 1) "_"))
+        (strcat fullPre "_" digits)
+        fullPre
+      )
+    )
+    fullPre
+  )
+)
+
+;; Extract clean input block name from a VLA entity list (falls back to SOLID_GROUP)
+(defun util:resolve-input-block-name (entVlaList / obj nm found)
+  (setq found nil)
+  (foreach obj entVlaList
+    (if (and (null found) (util:live-vla-p obj) (= (vla-get-ObjectName obj) "AcDbBlockReference"))
+      (progn
+        (setq nm (vl-catch-all-apply 'vla-get-EffectiveName (list obj)))
+        (if (or (vl-catch-all-error-p nm) (null nm) (= nm ""))
+          (setq nm (vl-catch-all-apply 'vla-get-Name (list obj)))
+        )
+        (if (and nm (not (vl-catch-all-error-p nm)) (/= nm ""))
+          (setq found nm)
+        )
+      )
+    )
+  )
+  (if found found "SOLID_GROUP")
+)
+
 ;; Safe check that a VLA object is valid and has not been erased
 (defun util:live-vla-p (obj)
   (and obj

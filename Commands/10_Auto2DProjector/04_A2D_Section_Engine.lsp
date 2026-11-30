@@ -189,11 +189,12 @@
     )
   )
 
-  ;; Project sliced background edges via colored SOLPROF
+  ;; Project sliced background edges via colored SOLPROF + A2D-ELEVATION background fills
+  ;; (passing section cut-face 'regions' so OCCLUDED mode cleanly subtracts cut faces from background!)
   (setq bgEnts nil)
   (if bgSolids
     (progn
-      (setq bgEnts (native:run-solprof doc mspace scratchLay bgSolids nil origin vdir))
+      (setq bgEnts (native:run-solprof-ex doc mspace scratchLay bgSolids nil origin vdir regions))
       (foreach s bgSolids (util:safe-delete s))
     )
   )
@@ -203,10 +204,10 @@
 
 ;; Transfer pre-built 1:1 section entities into Paper Space (kept for compatibility)
 (defun native:place-section-in-pspace (doc pspace allMS sc targetCtr / psEnts obj regCol hObj loopArr
-                                                                     htchLay byLayerMode)
+                                                                     secLay byLayerMode)
   (geom:center-ms-ents allMS)
   (setq psEnts      (native:place-view-in-pspace doc pspace allMS sc targetCtr)
-        htchLay     (a2d:layer-name "HATCH")
+        secLay      (a2d:layer-name "SECTION")
         byLayerMode (= (strcase (vl-princ-to-string (a2d:cfg 'color-mode))) "BYLAYER"))
 
   (foreach obj psEnts
@@ -223,7 +224,7 @@
               (vla-AppendOuterLoop hObj loopArr)
               (vla-put-PatternScale hObj (a2d:cfg 'hatch-scale-mm))
               (vla-Evaluate hObj)
-              (vla-put-Layer hObj htchLay)
+              (vla-put-Layer hObj secLay)
               (if regCol
                 (color:apply-vla hObj regCol)
                 (vl-catch-all-apply 'vla-put-Color (list hObj acByLayer))
@@ -331,7 +332,7 @@
                       fr meta ownerHandle viewId planeMode targetScale origin3d msCenter
                       bX bY viewW viewH ss3d entVlaList i modeKw ptA ptB flipKw lbl
                       secSpec placePt decomp allTemp solids others secEnts dims secW secH
-                      planeInfo secBas sLay clean-up)
+                      planeInfo secBas sLay blkPrefix clean-up)
   (setq doc    (vla-get-ActiveDocument (vlax-get-acad-object))
         mspace (vla-get-ModelSpace doc)
         oldCmd (getvar "CMDECHO")
@@ -473,11 +474,13 @@
               (command "_.MVIEW" "_ON" (entlast) "")
               (command "_.ZOOM" "_Extents")
 
-              (setq secEnts (native:build-section-ms-geometry doc mspace scratchLay solids secSpec origin3d)
-                    dims    (geom:center-ms-ents secEnts)
-                    secW    (if dims (car dims) 100.0)
-                    secH    (if dims (cadr dims) 100.0))
-              (ms2d:place-1to1-view doc mspace secEnts placePt targetScale ownerHandle)
+              (setq blkPrefix (util:sanitize-block-prefix (util:resolve-input-block-name entVlaList))
+                    secEnts   (native:build-section-ms-geometry doc mspace scratchLay solids secSpec origin3d)
+                    dims      (geom:center-ms-ents secEnts)
+                    secW      (if dims (car dims) 100.0)
+                    secH      (if dims (cadr dims) 100.0))
+              (ms2d:place-1to1-view-named doc mspace secEnts placePt targetScale ownerHandle nil
+                blkPrefix lbl "SECTION")
 
               (setq planeInfo (sec:resolve-plane secSpec origin3d)
                     secBas    (math:view-basis (car planeInfo)))

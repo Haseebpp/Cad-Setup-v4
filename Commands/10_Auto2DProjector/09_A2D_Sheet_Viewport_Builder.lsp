@@ -280,6 +280,41 @@
   )
 )
 
+;; Collect (oldBlkName . newBlkName) pairs for a cached view's named geometry blocks
+;; (A2D-VISIBLE, A2D-HIDDEN, A2D-ELEVATION, A2D-SECTION) so renumbering updates block definitions in-place.
+(defun ms2d:collect-view-block-rename-pairs (blkHandle viewTag newCode blkPrefix viewTitle /
+                                             ents obj lay layU visU hidU elevU secU curName tgtName pairs)
+  (setq visU  (strcase (a2d:layer-name "VISIBLE"))
+        hidU  (strcase (a2d:layer-name "HIDDEN"))
+        elevU (strcase (a2d:layer-name "ELEVATION"))
+        secU  (strcase (a2d:layer-name "SECTION"))
+        ents  (ms2d:collect-entities-by-view-tag blkHandle viewTag T)
+        pairs nil)
+  (foreach obj ents
+    (if (and (util:live-vla-p obj) (= (vla-get-ObjectName obj) "AcDbBlockReference"))
+      (progn
+        (setq lay  (vla-get-Layer obj)
+              layU (strcase lay))
+        (if (member layU (list visU hidU elevU secU))
+          (progn
+            (setq curName (vl-catch-all-apply 'vla-get-Name (list obj)))
+            (if (and curName (not (vl-catch-all-error-p curName))
+                     (/= curName "") (/= (substr curName 1 1) "*"))
+              (progn
+                (setq tgtName (draft:format-view-block-name blkPrefix newCode viewTitle lay))
+                (if (/= (strcase curName) (strcase tgtName))
+                  (setq pairs (cons (cons curName tgtName) pairs))
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+  (reverse pairs)
+)
+
 ;; Attach "A2D_VIEW_META" XRecord onto a 1:1 Model Space view frame polyline
 ;; Backward-compatible: optional keys sig, gizmo-handle, view-title, parent-tag, proj-shift
 (defun a2d:set-view-meta (obj metaAlist / extDict extEnt xEnt recLst pShift)
@@ -942,68 +977,343 @@
 ;;; SECTION 4: 1:1 MODEL SPACE PLACEMENT & UNIFIED VIEWPORT SHEET BUILDER
 ;;; ----------------------------------------------------------------------------
 
-;; Move a 1:1 (0,0)-centered Model Space view entity list to targetPt, add 1:1 ANSI31
-;; hatching (matching each cut region's solid color or ByLayer), normalize hidden linetype scale,
-;; and tag all entities (including newly created hatches!) with blkHandle and optional viewTag.
-(defun ms2d:place-1to1-view-tagged (doc mspace entList targetPt viewScale blkHandle viewTag /
-                                    tx ty obj regCol hObj loopArr patScale
-                                    hidLay htchLay byLayerMode placed)
+;; Package a 1:1 (0,0)-centered Model Space view entity list into cleanly named,
+;; view-centered blocks (<Input>_<Code>_<Title>_A2D-ELEVATION / A2D-HIDDEN / A2D-VISIBLE / A2D-SECTION),
+;; grouping elevation fill Regions + associative SOLID Hatches on Layer "0" inside A2D-ELEVATION
+;; (sent to back in DrawOrder with ByLayer transparency) and section cut Regions + associative Hatches
+;; inside A2D-SECTION (brought to top in DrawOrder), tagging every placed block.
+(defun ms2d:place-1to1-view-named (doc mspace entList targetPt viewScale blkHandle viewTag
+                                   blkPrefix codeStr titleStr /
+                                   tx ty patScale visLay hidLay elevLay secLay
+                                   visLayU hidLayU elevLayU secLayU
+                                   byLayerMode visBlks visWires hidBlks elevRegions secRegions miscEnts
+                                   obj oName layU explode-solprof-blks
+                                   visPair visSubs visFallback hidPair hidSubs hidFallback
+                                   wObj insObj insElev insSec regObj regCol hObj loopArr
+                                   elevFillEnts secFillEnts placed tag-placed)
   (setq tx          (float (car targetPt))
         ty          (float (cadr targetPt))
         patScale    (/ (a2d:cfg 'hatch-scale-mm) (max 1e-6 (float viewScale)))
-        hidLay      (strcase (a2d:layer-name "HIDDEN"))
-        htchLay     (a2d:layer-name "HATCH")
+        visLay      (a2d:layer-name "VISIBLE")
+        hidLay      (a2d:layer-name "HIDDEN")
+        elevLay     (a2d:layer-name "ELEVATION")
+        secLay      (a2d:layer-name "SECTION")
+        visLayU     (strcase visLay)
+        hidLayU     (strcase hidLay)
+        elevLayU    (strcase elevLay)
+        secLayU     (strcase secLay)
         byLayerMode (= (strcase (vl-princ-to-string (a2d:cfg 'color-mode))) "BYLAYER")
+        visBlks     nil
+        visWires    nil
+        hidBlks     nil
+        elevRegions nil
+        secRegions  nil
+        miscEnts    nil
+        insElev     nil
+        insSec      nil
         placed      nil)
+
+  (defun tag-placed (o)
+    (if (util:live-vla-p o)
+      (progn
+        (if viewTag
+          (a2d:set-ent-view-tag o blkHandle viewTag)
+          (if blkHandle (sheet:set-layout-owner o blkHandle))
+        )
+        (setq placed (cons o placed))
+      )
+    )
+  )
+
+  (defun explode-solprof-blks (blkList / subs fallbacks b expRes items subObj)
+    (setq subs nil fallbacks nil)
+    (foreach b blkList
+      (if (util:live-vla-p b)
+        (progn
+          (setq expRes (vl-catch-all-apply 'vla-Explode (list b))
+                items  (util:variant-safearray->list expRes))
+          (if items
+            (progn
+              (util:safe-delete b)
+              (foreach subObj items
+                (if (util:live-vla-p subObj)
+                  (progn
+                    (vl-catch-all-apply 'vla-put-Layer (list subObj "0"))
+                    (vl-catch-all-apply 'vla-put-Linetype (list subObj "ByLayer"))
+                    (vl-catch-all-apply 'vla-put-Lineweight (list subObj -1))
+                    (if byLayerMode
+                      (vl-catch-all-apply 'vla-put-Color (list subObj acByLayer))
+                    )
+                    (setq subs (cons subObj subs))
+                  )
+                )
+              )
+            )
+            (setq fallbacks (cons b fallbacks))
+          )
+        )
+      )
+    )
+    (list (reverse subs) (reverse fallbacks))
+  )
+
+  ;; Partition raw (0,0)-centered entities by role (preserving back-to-front elevRegions order)
   (foreach obj entList
     (if (util:live-vla-p obj)
       (progn
-        (vl-catch-all-apply 'vla-Move
-          (list obj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point tx ty 0.0)))
-        (if (= (strcase (vla-get-Layer obj)) hidLay)
-          (vl-catch-all-apply 'vla-put-LinetypeScale (list obj 0.55))
+        (setq oName (vla-get-ObjectName obj)
+              layU  (strcase (vla-get-Layer obj)))
+        (cond
+          ((and (= oName "AcDbRegion") (= layU elevLayU))
+            (setq elevRegions (cons obj elevRegions))
+          )
+          ((= oName "AcDbRegion")
+            (setq secRegions (cons obj secRegions))
+          )
+          ((and (= oName "AcDbBlockReference") (= layU hidLayU))
+            (setq hidBlks (cons obj hidBlks))
+          )
+          ((and (= oName "AcDbBlockReference") (= layU visLayU))
+            (setq visBlks (cons obj visBlks))
+          )
+          ((= layU visLayU)
+            (setq visWires (cons obj visWires))
+          )
+          (T
+            (setq miscEnts (cons obj miscEnts))
+          )
         )
-        (if viewTag
-          (a2d:set-ent-view-tag obj blkHandle viewTag)
-          (if blkHandle (sheet:set-layout-owner obj blkHandle))
-        )
-        (setq placed (cons obj placed))
-        (if (= (vla-get-ObjectName obj) "AcDbRegion")
+      )
+    )
+  )
+  (setq visBlks     (reverse visBlks)
+        visWires    (reverse visWires)
+        hidBlks     (reverse hidBlks)
+        elevRegions (reverse elevRegions)
+        secRegions  (reverse secRegions)
+        miscEnts    (reverse miscEnts))
+
+  ;; 1. Elevation Solid-Color Regions + Associative SOLID Hatches -> Named Block on A2D-ELEVATION
+  ;;    Inserted FIRST & sent to bottom in DrawOrder (below A2D-HIDDEN, A2D-VISIBLE, A2D-SECTION).
+  ;;    Internal entities sit on Layer "0" with ByLayer lineweight & ByLayer transparency.
+  (if elevRegions
+    (progn
+      (setq elevFillEnts nil)
+      (foreach regObj elevRegions
+        (if (util:live-vla-p regObj)
           (progn
-            (setq regCol (if byLayerMode nil (color:resolve-vla doc obj nil nil)))
-            (vl-catch-all-apply
-              (function
-                (lambda ()
-                  (setq hObj (vla-AddHatch mspace acHatchPatternTypePreDefined
-                                           (a2d:cfg 'hatch-pattern) :vlax-true))
-                  (setq loopArr (vlax-make-safearray vlax-vbObject '(0 . 0)))
-                  (vlax-safearray-put-element loopArr 0 obj)
-                  (vla-AppendOuterLoop hObj loopArr)
-                  (vla-put-PatternScale hObj patScale)
-                  (vla-Evaluate hObj)
-                  (vla-put-Layer hObj htchLay)
-                  (if regCol
-                    (color:apply-vla hObj regCol)
-                    (vl-catch-all-apply 'vla-put-Color (list hObj acByLayer))
+            (setq regCol (if byLayerMode nil (color:resolve-vla doc regObj nil nil)))
+            (vl-catch-all-apply 'vla-put-Layer (list regObj "0"))
+            (vl-catch-all-apply 'vla-put-Linetype (list regObj "ByLayer"))
+            (vl-catch-all-apply 'vla-put-Lineweight (list regObj -1))
+            (vl-catch-all-apply 'vla-put-EntityTransparency (list regObj "ByLayer"))
+            (if regCol
+              (color:apply-vla regObj regCol)
+              (vl-catch-all-apply 'vla-put-Color (list regObj acByLayer))
+            )
+            (setq elevFillEnts (cons regObj elevFillEnts)
+                  hObj nil)
+            (setq loopArr
+              (vl-catch-all-apply
+                (function
+                  (lambda ()
+                    (setq hObj (vla-AddHatch mspace acHatchPatternTypePreDefined "SOLID" :vlax-true))
+                    (setq loopArr (vlax-make-safearray vlax-vbObject '(0 . 0)))
+                    (vlax-safearray-put-element loopArr 0 regObj)
+                    (vla-AppendOuterLoop hObj loopArr)
+                    (vla-Evaluate hObj)
+                    (vla-put-Layer hObj "0")
+                    (vla-put-Linetype hObj "ByLayer")
+                    (vla-put-Lineweight hObj -1)
+                    (vl-catch-all-apply 'vla-put-EntityTransparency (list hObj "ByLayer"))
+                    (if regCol
+                      (color:apply-vla hObj regCol)
+                      (vl-catch-all-apply 'vla-put-Color (list hObj acByLayer))
+                    )
+                    T
                   )
-                  (if viewTag
-                    (a2d:set-ent-view-tag hObj blkHandle viewTag)
-                    (if blkHandle (sheet:set-layout-owner hObj blkHandle))
-                  )
-                  (setq placed (cons hObj placed))
                 )
               )
+            )
+            (if (vl-catch-all-error-p loopArr)
+              (progn
+                (princ (strcat "\n        [A2D-ELEV HATCH ERR] " (vl-catch-all-error-message loopArr)))
+                (util:safe-delete hObj)
+                (setq hObj nil)
+              )
+            )
+            (if (util:live-vla-p hObj)
+              (setq elevFillEnts (cons hObj elevFillEnts))
+            )
+          )
+        )
+      )
+      (if elevFillEnts
+        (progn
+          (setq insElev
+            (draft:package-ents-as-named-block doc mspace (reverse elevFillEnts)
+              (draft:format-view-block-name blkPrefix codeStr titleStr elevLay)
+              targetPt elevLay nil))
+          (if (util:live-vla-p insElev)
+            (progn
+              (vl-catch-all-apply 'vla-put-EntityTransparency (list insElev "ByLayer"))
+              (tag-placed insElev)
             )
           )
         )
       )
     )
   )
+
+  ;; 2. Hidden Geometry -> Named Block on A2D-HIDDEN
+  (setq hidPair     (explode-solprof-blks hidBlks)
+        hidSubs     (car hidPair)
+        hidFallback (cadr hidPair))
+  (if hidSubs
+    (progn
+      (setq insObj
+        (draft:package-ents-as-named-block doc mspace hidSubs
+          (draft:format-view-block-name blkPrefix codeStr titleStr hidLay)
+          targetPt hidLay 0.55))
+      (tag-placed insObj)
+    )
+  )
+  (foreach obj hidFallback
+    (if (util:live-vla-p obj)
+      (progn
+        (vl-catch-all-apply 'vla-Move
+          (list obj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point tx ty 0.0)))
+        (vl-catch-all-apply 'vla-put-LinetypeScale (list obj 0.55))
+        (tag-placed obj)
+      )
+    )
+  )
+
+  ;; 3. Visible Geometry -> Named Block on A2D-VISIBLE (SOLPROF curves + wireframe fallback)
+  (setq visPair     (explode-solprof-blks visBlks)
+        visSubs     (car visPair)
+        visFallback (cadr visPair))
+  (foreach wObj visWires
+    (if (util:live-vla-p wObj)
+      (progn
+        (vl-catch-all-apply 'vla-put-Layer (list wObj "0"))
+        (vl-catch-all-apply 'vla-put-Linetype (list wObj "ByLayer"))
+        (vl-catch-all-apply 'vla-put-Lineweight (list wObj -1))
+        (if byLayerMode
+          (vl-catch-all-apply 'vla-put-Color (list wObj acByLayer))
+        )
+        (setq visSubs (append visSubs (list wObj)))
+      )
+    )
+  )
+  (if visSubs
+    (progn
+      (setq insObj
+        (draft:package-ents-as-named-block doc mspace visSubs
+          (draft:format-view-block-name blkPrefix codeStr titleStr visLay)
+          targetPt visLay nil))
+      (tag-placed insObj)
+    )
+  )
+  (foreach obj visFallback
+    (if (util:live-vla-p obj)
+      (progn
+        (vl-catch-all-apply 'vla-Move
+          (list obj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point tx ty 0.0)))
+        (tag-placed obj)
+      )
+    )
+  )
+
+  ;; 4. Section Cut Regions + Associative Hatches -> Single Named Block on A2D-SECTION
+  ;;    Internal regions & hatches live on Layer "0" with ByLayer lineweight, preserving color-mode.
+  (if secRegions
+    (progn
+      (setq secFillEnts nil)
+      (foreach regObj secRegions
+        (if (util:live-vla-p regObj)
+          (progn
+            (setq regCol (if byLayerMode nil (color:resolve-vla doc regObj nil nil)))
+            (vl-catch-all-apply 'vla-put-Layer (list regObj "0"))
+            (vl-catch-all-apply 'vla-put-Linetype (list regObj "ByLayer"))
+            (vl-catch-all-apply 'vla-put-Lineweight (list regObj -1))
+            (if regCol
+              (color:apply-vla regObj regCol)
+              (vl-catch-all-apply 'vla-put-Color (list regObj acByLayer))
+            )
+            (setq secFillEnts (cons regObj secFillEnts)
+                  hObj nil)
+            (vl-catch-all-apply
+              (function
+                (lambda ()
+                  (setq hObj (vla-AddHatch mspace acHatchPatternTypePreDefined
+                                           (a2d:cfg 'hatch-pattern) :vlax-true))
+                  (setq loopArr (vlax-make-safearray vlax-vbObject '(0 . 0)))
+                  (vlax-safearray-put-element loopArr 0 regObj)
+                  (vla-AppendOuterLoop hObj loopArr)
+                  (vla-put-PatternScale hObj patScale)
+                  (vla-Evaluate hObj)
+                  (vla-put-Layer hObj "0")
+                  (vla-put-Linetype hObj "ByLayer")
+                  (vla-put-Lineweight hObj -1)
+                  (if regCol
+                    (color:apply-vla hObj regCol)
+                    (vl-catch-all-apply 'vla-put-Color (list hObj acByLayer))
+                  )
+                )
+              )
+            )
+            (if (util:live-vla-p hObj)
+              (setq secFillEnts (cons hObj secFillEnts))
+            )
+          )
+        )
+      )
+      (if secFillEnts
+        (progn
+          (setq insSec
+            (draft:package-ents-as-named-block doc mspace (reverse secFillEnts)
+              (draft:format-view-block-name blkPrefix codeStr titleStr secLay)
+              targetPt secLay nil))
+          (tag-placed insSec)
+        )
+      )
+    )
+  )
+
+  ;; 5. Any remaining miscellaneous entities
+  (foreach obj miscEnts
+    (if (util:live-vla-p obj)
+      (progn
+        (vl-catch-all-apply 'vla-Move
+          (list obj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point tx ty 0.0)))
+        (if (= (strcase (vla-get-Layer obj)) hidLayU)
+          (vl-catch-all-apply 'vla-put-LinetypeScale (list obj 0.55))
+        )
+        (tag-placed obj)
+      )
+    )
+  )
+
+  ;; 6. Enforce DrawOrder: A2D-ELEVATION strictly at bottom, A2D-SECTION strictly at top
+  (if (util:live-vla-p insElev)
+    (draft:set-draw-order mspace (list insElev) nil)
+  )
+  (if (util:live-vla-p insSec)
+    (draft:set-draw-order mspace (list insSec) T)
+  )
+
   (reverse placed)
 )
 
+(defun ms2d:place-1to1-view-tagged (doc mspace entList targetPt viewScale blkHandle viewTag)
+  (ms2d:place-1to1-view-named doc mspace entList targetPt viewScale blkHandle viewTag
+    nil viewTag nil)
+)
+
 (defun ms2d:place-1to1-view (doc mspace entList targetPt viewScale blkHandle)
-  (ms2d:place-1to1-view-tagged doc mspace entList targetPt viewScale blkHandle nil)
+  (ms2d:place-1to1-view-named doc mspace entList targetPt viewScale blkHandle nil
+    nil nil nil)
 )
 
 ;; Render a list of packed & elevation-aligned Section, Ortho Aux & Detail items on <Name>_2D
@@ -1113,7 +1423,7 @@
 
 ;; Build the complete 1:1 Actual-Size Model Space 2D Arrangement (with "A2D_VIEW_META" frames,
 ;; 1:1 dimensions, and 1:1 leaders) AND the Viewport-Based 2D Layouts (<Base>_2D, <Base>_2D_2, ...)
-(defun a2d:build-ms-and-vp-layouts (doc mspace baseName blkHandle
+(defun a2d:build-ms-and-vp-layouts (doc mspace baseName blkPrefix blkHandle
                                     msFront1to1 msTop1to1 msRight1to1 msIso1to1
                                     minP maxP center3d spanX spanY spanZ isoW isoH
                                     features shapeStats sections details
@@ -1126,7 +1436,8 @@
                                     page1Items extraPages sheetFills labelH total2dSheets /
                                     msPlan msFrontPt msTopPt msRightPt msIsoPt
                                     secPosMap detPosMap frontMSBlks topMSBlks rightMSBlks
-                                    srcDetBlks detView detBasX detBasY detMetaMap
+                                    frontDetCtr topDetCtr rightDetCtr tempParentEnts
+                                    srcDetBlks srcDetCtr detView detBasX detBasY detMetaMap
                                     entry id kind secSpec secScale secEnts msSecPt dims1to1
                                     ortSpec ortView ortEnts msOrtPt ortScale
                                     detSpec baseSc maxDia msDetPt detMeta parentMsPt
@@ -1135,10 +1446,12 @@
                                     vpPage1Items pageIdx contVpName contVpObj contVpBlk
                                     pageItems vpPageItems pageFill enabledViews annLay
                                     bX bY ax secBas secW1to1 secH1to1 obj
-                                    eCodeNum sCodeNum dCodeNum titleDropMM detCodeStr secCodeStr)
+                                    eCodeNum sCodeNum dCodeNum titleDropMM
+                                    eCodeStr detCodeStr secCodeStr placedView)
   (setq sfx (a2d:cfg 'sheet-2d-suffix)
         annLay (a2d:layer-name "ANNO")
-        enabledViews (mapcar 'strcase (a2d:pipe-split (a2d:cfg 'views-enabled))))
+        enabledViews (mapcar 'strcase (a2d:pipe-split (a2d:cfg 'views-enabled)))
+        blkPrefix (if (and blkPrefix (/= blkPrefix "")) blkPrefix (util:sanitize-block-prefix baseName)))
   (if (or (null sfx) (= sfx "")) (setq sfx "_2D"))
 
   ;; 1. Clean up any previous run's 1:1 Model Space 2D entities for this owner handle
@@ -1156,24 +1469,121 @@
         secPosMap (cdr (assoc 'sec-map  msPlan))
         detPosMap (cdr (assoc 'det-map  msPlan)))
 
-  ;; 3. Build Separate 1:1 XCLIPped Detail Cutout Pieces in Model Space (Front / Top / Right)
-  (setq frontMSBlks
-    (vl-remove-if-not
-      (function (lambda (b) (= (vla-get-ObjectName b) "AcDbBlockReference")))
-      msFront1to1))
-  (setq topMSBlks
-    (vl-remove-if-not
-      (function (lambda (b) (= (vla-get-ObjectName b) "AcDbBlockReference")))
-      msTop1to1))
-  (setq rightMSBlks
-    (vl-remove-if-not
-      (function (lambda (b) (= (vla-get-ObjectName b) "AcDbBlockReference")))
-      msRight1to1))
-  (setq detMetaMap nil
-        eCodeNum   1
-        sCodeNum   1
-        dCodeNum   1
-        titleDropMM (if (> (a2d:cfg 'dim-density) 0) 30.0 9.0))
+  ;; 3. Place 1:1 Primary Views as Named Blocks FIRST so Detail XCLIPs reuse the exact named blocks!
+  (setq detMetaMap     nil
+        frontMSBlks    nil
+        topMSBlks      nil
+        rightMSBlks    nil
+        frontDetCtr    '(0.0 0.0 0.0)
+        topDetCtr      '(0.0 0.0 0.0)
+        rightDetCtr    '(0.0 0.0 0.0)
+        tempParentEnts nil
+        eCodeNum       1
+        sCodeNum       1
+        dCodeNum       1
+        titleDropMM    (if (> (a2d:cfg 'dim-density) 0) 30.0 9.0))
+
+  (if (and msFront1to1 (member "FRONT" enabledViews))
+    (progn
+      (setq eCodeStr   (strcat "E" (if (< eCodeNum 10) (strcat "0" (itoa eCodeNum)) (itoa eCodeNum)))
+            placedView (ms2d:place-1to1-view-named doc mspace msFront1to1 msFrontPt sheetScale
+                         blkHandle nil blkPrefix eCodeStr (sym:default-view-title "FRONT"))
+            frontMSBlks (vl-remove-if-not
+                          (function (lambda (b) (= (vla-get-ObjectName b) "AcDbBlockReference")))
+                          placedView)
+            frontDetCtr msFrontPt)
+      (a2d:create-view-frame mspace blkHandle "FRONT" "XZ" sheetScale center3d msFrontPt
+        spanX spanZ '(1.0 0.0 0.0) '(0.0 0.0 1.0))
+      (sym:place-title-block doc mspace
+        (list (car msFrontPt) (- (cadr msFrontPt) (* 0.5 spanZ) (/ titleDropMM (max 1e-6 sheetScale))))
+        eCodeStr (sym:default-view-title "FRONT") (/ 1.0 (max 1e-6 sheetScale)) blkHandle "FRONT_TITLE")
+      (setq eCodeNum (1+ eCodeNum))
+    )
+    (if msFront1to1
+      (progn
+        ;; Projected only to serve a Detail cutout -> package cleanly at (0,0), clone for Detail, then delete unshown parent
+        (setq placedView (ms2d:place-1to1-view-named doc mspace msFront1to1 '(0.0 0.0 0.0) sheetScale
+                           blkHandle nil blkPrefix nil (sym:default-view-title "FRONT"))
+              frontMSBlks (vl-remove-if-not
+                            (function (lambda (b) (= (vla-get-ObjectName b) "AcDbBlockReference")))
+                            placedView)
+              frontDetCtr '(0.0 0.0 0.0)
+              tempParentEnts (append placedView tempParentEnts))
+      )
+    )
+  )
+  (if (and msTop1to1 (member "TOP" enabledViews))
+    (progn
+      (setq eCodeStr   (strcat "E" (if (< eCodeNum 10) (strcat "0" (itoa eCodeNum)) (itoa eCodeNum)))
+            placedView (ms2d:place-1to1-view-named doc mspace msTop1to1 msTopPt sheetScale
+                         blkHandle nil blkPrefix eCodeStr (sym:default-view-title "TOP"))
+            topMSBlks  (vl-remove-if-not
+                         (function (lambda (b) (= (vla-get-ObjectName b) "AcDbBlockReference")))
+                         placedView)
+            topDetCtr  msTopPt)
+      (a2d:create-view-frame mspace blkHandle "TOP" "XY" sheetScale center3d msTopPt
+        spanX spanY '(1.0 0.0 0.0) '(0.0 1.0 0.0))
+      (sym:place-title-block doc mspace
+        (list (car msTopPt) (- (cadr msTopPt) (* 0.5 spanY) (/ (if (and (= projAngle 1) (> (a2d:cfg 'dim-density) 0)) 30.0 9.0) (max 1e-6 sheetScale))))
+        eCodeStr (sym:default-view-title "TOP") (/ 1.0 (max 1e-6 sheetScale)) blkHandle "TOP_TITLE")
+      (setq eCodeNum (1+ eCodeNum))
+    )
+    (if msTop1to1
+      (progn
+        (setq placedView (ms2d:place-1to1-view-named doc mspace msTop1to1 '(0.0 0.0 0.0) sheetScale
+                           blkHandle nil blkPrefix nil (sym:default-view-title "TOP"))
+              topMSBlks  (vl-remove-if-not
+                           (function (lambda (b) (= (vla-get-ObjectName b) "AcDbBlockReference")))
+                           placedView)
+              topDetCtr  '(0.0 0.0 0.0)
+              tempParentEnts (append placedView tempParentEnts))
+      )
+    )
+  )
+  (if (and msRight1to1 (member "RIGHT" enabledViews))
+    (progn
+      (setq eCodeStr    (strcat "E" (if (< eCodeNum 10) (strcat "0" (itoa eCodeNum)) (itoa eCodeNum)))
+            placedView  (ms2d:place-1to1-view-named doc mspace msRight1to1 msRightPt sheetScale
+                          blkHandle nil blkPrefix eCodeStr (sym:default-view-title "RIGHT"))
+            rightMSBlks (vl-remove-if-not
+                          (function (lambda (b) (= (vla-get-ObjectName b) "AcDbBlockReference")))
+                          placedView)
+            rightDetCtr msRightPt)
+      (a2d:create-view-frame mspace blkHandle "RIGHT" "YZ" sheetScale center3d msRightPt
+        spanY spanZ '(0.0 1.0 0.0) '(0.0 0.0 1.0))
+      (sym:place-title-block doc mspace
+        (list (car msRightPt) (- (cadr msRightPt) (* 0.5 spanZ) (/ (if (> (a2d:cfg 'dim-density) 0) 24.0 9.0) (max 1e-6 sheetScale))))
+        eCodeStr (sym:default-view-title "RIGHT") (/ 1.0 (max 1e-6 sheetScale)) blkHandle "RIGHT_TITLE")
+      (setq eCodeNum (1+ eCodeNum))
+    )
+    (if msRight1to1
+      (progn
+        (setq placedView  (ms2d:place-1to1-view-named doc mspace msRight1to1 '(0.0 0.0 0.0) sheetScale
+                            blkHandle nil blkPrefix nil (sym:default-view-title "RIGHT"))
+              rightMSBlks (vl-remove-if-not
+                            (function (lambda (b) (= (vla-get-ObjectName b) "AcDbBlockReference")))
+                            placedView)
+              rightDetCtr '(0.0 0.0 0.0)
+              tempParentEnts (append placedView tempParentEnts))
+      )
+    )
+  )
+  (if (and msIso1to1 (member "ISO" enabledViews))
+    (progn
+      (setq eCodeStr (strcat "E" (if (< eCodeNum 10) (strcat "0" (itoa eCodeNum)) (itoa eCodeNum))))
+      (ms2d:place-1to1-view-named doc mspace msIso1to1 msIsoPt isoScale
+        blkHandle nil blkPrefix eCodeStr (sym:default-view-title "ISO"))
+      (a2d:create-view-frame mspace blkHandle "ISO" "ISO" isoScale center3d msIsoPt
+        isoW isoH '(1.0 0.0 0.0) '(0.0 1.0 0.0))
+      (sym:place-title-block doc mspace
+        (list (car msIsoPt) (- (cadr msIsoPt) (* 0.5 isoH) (/ 9.0 (max 1e-6 isoScale))))
+        eCodeStr (sym:default-view-title "ISO") (/ 1.0 (max 1e-6 isoScale)) blkHandle "ISO_TITLE")
+      (setq eCodeNum (1+ eCodeNum))
+    )
+    (foreach obj msIso1to1 (util:safe-delete obj))
+  )
+
+  ;; 4. Build Separate 1:1 XCLIPped Detail Cutout Pieces by directly cloning parent Named Blocks
   (foreach entry (reverse *A2D-AUX-1TO1-MAP*)
     (setq id   (nth 0 entry)
           kind (nth 1 entry))
@@ -1187,12 +1597,15 @@
               srcDetBlks (cond ((and (= detView "TOP")   topMSBlks)   topMSBlks)
                                ((and (= detView "RIGHT") rightMSBlks) rightMSBlks)
                                (T                                     frontMSBlks))
+              srcDetCtr  (cond ((and (= detView "TOP")   topMSBlks)   topDetCtr)
+                               ((and (= detView "RIGHT") rightMSBlks) rightDetCtr)
+                               (T                                     frontDetCtr))
               detBasX (if (= detView "RIGHT") '(0.0 1.0 0.0) '(1.0 0.0 0.0))
               detBasY (if (= detView "TOP")   '(0.0 1.0 0.0) '(0.0 0.0 1.0)))
         (if (and msDetPt srcDetBlks)
           (progn
             (setq detMeta (ms2d:create-1to1-detail-piece
-                            srcDetBlks center3d baseSc detSpec maxDia msDetPt blkHandle)
+                            srcDetBlks srcDetCtr center3d baseSc detSpec maxDia msDetPt blkHandle)
                   detCodeStr (strcat "D" (if (< dCodeNum 10) (strcat "0" (itoa dCodeNum)) (itoa dCodeNum)))
                   dCodeNum   (1+ dCodeNum))
             (setq detMetaMap (cons (cons id (cons (cons 'code detCodeStr) detMeta)) detMetaMap))
@@ -1212,61 +1625,9 @@
       )
     )
   )
+  (foreach obj tempParentEnts (util:safe-delete obj))
 
-  ;; 4. Place 1:1 Primary Views, Extra Ortho Views & Section Views + Attributed Drawing Title Blocks
-  (if (and msFront1to1 (member "FRONT" enabledViews))
-    (progn
-      (ms2d:place-1to1-view doc mspace msFront1to1 msFrontPt sheetScale blkHandle)
-      (a2d:create-view-frame mspace blkHandle "FRONT" "XZ" sheetScale center3d msFrontPt
-        spanX spanZ '(1.0 0.0 0.0) '(0.0 0.0 1.0))
-      (sym:place-title-block doc mspace
-        (list (car msFrontPt) (- (cadr msFrontPt) (* 0.5 spanZ) (/ titleDropMM (max 1e-6 sheetScale))))
-        (strcat "E" (if (< eCodeNum 10) (strcat "0" (itoa eCodeNum)) (itoa eCodeNum)))
-        (sym:default-view-title "FRONT") (/ 1.0 (max 1e-6 sheetScale)) blkHandle "FRONT_TITLE")
-      (setq eCodeNum (1+ eCodeNum))
-    )
-    (foreach obj msFront1to1 (util:safe-delete obj))
-  )
-  (if (and msTop1to1 (member "TOP" enabledViews))
-    (progn
-      (ms2d:place-1to1-view doc mspace msTop1to1 msTopPt sheetScale blkHandle)
-      (a2d:create-view-frame mspace blkHandle "TOP" "XY" sheetScale center3d msTopPt
-        spanX spanY '(1.0 0.0 0.0) '(0.0 1.0 0.0))
-      (sym:place-title-block doc mspace
-        (list (car msTopPt) (- (cadr msTopPt) (* 0.5 spanY) (/ (if (and (= projAngle 1) (> (a2d:cfg 'dim-density) 0)) 30.0 9.0) (max 1e-6 sheetScale))))
-        (strcat "E" (if (< eCodeNum 10) (strcat "0" (itoa eCodeNum)) (itoa eCodeNum)))
-        (sym:default-view-title "TOP") (/ 1.0 (max 1e-6 sheetScale)) blkHandle "TOP_TITLE")
-      (setq eCodeNum (1+ eCodeNum))
-    )
-    (foreach obj msTop1to1 (util:safe-delete obj))
-  )
-  (if (and msRight1to1 (member "RIGHT" enabledViews))
-    (progn
-      (ms2d:place-1to1-view doc mspace msRight1to1 msRightPt sheetScale blkHandle)
-      (a2d:create-view-frame mspace blkHandle "RIGHT" "YZ" sheetScale center3d msRightPt
-        spanY spanZ '(0.0 1.0 0.0) '(0.0 0.0 1.0))
-      (sym:place-title-block doc mspace
-        (list (car msRightPt) (- (cadr msRightPt) (* 0.5 spanZ) (/ (if (> (a2d:cfg 'dim-density) 0) 24.0 9.0) (max 1e-6 sheetScale))))
-        (strcat "E" (if (< eCodeNum 10) (strcat "0" (itoa eCodeNum)) (itoa eCodeNum)))
-        (sym:default-view-title "RIGHT") (/ 1.0 (max 1e-6 sheetScale)) blkHandle "RIGHT_TITLE")
-      (setq eCodeNum (1+ eCodeNum))
-    )
-    (foreach obj msRight1to1 (util:safe-delete obj))
-  )
-  (if (and msIso1to1 (member "ISO" enabledViews))
-    (progn
-      (ms2d:place-1to1-view doc mspace msIso1to1 msIsoPt isoScale blkHandle)
-      (a2d:create-view-frame mspace blkHandle "ISO" "ISO" isoScale center3d msIsoPt
-        isoW isoH '(1.0 0.0 0.0) '(0.0 1.0 0.0))
-      (sym:place-title-block doc mspace
-        (list (car msIsoPt) (- (cadr msIsoPt) (* 0.5 isoH) (/ 9.0 (max 1e-6 isoScale))))
-        (strcat "E" (if (< eCodeNum 10) (strcat "0" (itoa eCodeNum)) (itoa eCodeNum)))
-        (sym:default-view-title "ISO") (/ 1.0 (max 1e-6 isoScale)) blkHandle "ISO_TITLE")
-      (setq eCodeNum (1+ eCodeNum))
-    )
-    (foreach obj msIso1to1 (util:safe-delete obj))
-  )
-
+  ;; 4b. Place Section Views (with grouped A2D-SECTION cut+hatch block) & Extra Ortho Views
   (foreach entry (reverse *A2D-AUX-1TO1-MAP*)
     (setq id   (nth 0 entry)
           kind (nth 1 entry))
@@ -1288,7 +1649,8 @@
               sCodeNum   (1+ sCodeNum))
         (if msSecPt
           (progn
-            (ms2d:place-1to1-view doc mspace secEnts msSecPt secScale blkHandle)
+            (ms2d:place-1to1-view-named doc mspace secEnts msSecPt secScale
+              blkHandle nil blkPrefix secCodeStr "SECTION")
             (a2d:create-view-frame mspace blkHandle
               (strcat "SEC_" (cdr (assoc 'label secSpec)))
               (strcat "SEC_" (vl-princ-to-string ax))
@@ -1315,15 +1677,16 @@
               bY       (if (= ortView "BOTTOM") '(0.0 -1.0 0.0) '(0.0 0.0 1.0)))
         (if (and msOrtPt ortEnts)
           (progn
-            (ms2d:place-1to1-view doc mspace ortEnts msOrtPt ortScale blkHandle)
+            (setq eCodeStr (strcat "E" (if (< eCodeNum 10) (strcat "0" (itoa eCodeNum)) (itoa eCodeNum))))
+            (ms2d:place-1to1-view-named doc mspace ortEnts msOrtPt ortScale
+              blkHandle nil blkPrefix eCodeStr (sym:default-view-title ortView))
             (a2d:create-view-frame mspace blkHandle ortView ortView ortScale center3d msOrtPt
               (if dims1to1 (car dims1to1) spanX)
               (if dims1to1 (cadr dims1to1) spanZ)
               bX bY)
             (sym:place-title-block doc mspace
               (list (car msOrtPt) (- (cadr msOrtPt) (* 0.5 (if dims1to1 (cadr dims1to1) spanZ)) (/ 9.0 (max 1e-6 ortScale))))
-              (strcat "E" (if (< eCodeNum 10) (strcat "0" (itoa eCodeNum)) (itoa eCodeNum)))
-              (sym:default-view-title ortView) (/ 1.0 (max 1e-6 ortScale)) blkHandle (strcat ortView "_TITLE"))
+              eCodeStr (sym:default-view-title ortView) (/ 1.0 (max 1e-6 ortScale)) blkHandle (strcat ortView "_TITLE"))
             (setq eCodeNum (1+ eCodeNum))
           )
         )

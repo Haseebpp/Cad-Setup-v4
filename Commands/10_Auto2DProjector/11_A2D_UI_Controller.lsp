@@ -370,7 +370,7 @@
 (defun c:A2D ( / *error* doc mspace dclPath dclId act done
                  selFilter ss i entVlaList scanData workSections workDetails
                  prvPlane curSheetIdx selSecIdx selDetIdx
-                 paperList scaleModes fixedScales projAngles tbModes colorModes vs3dList
+                 paperList scaleModes fixedScales projAngles tbModes colorModes elevFillModes vs3dList
                  dimPresets dimStyles leadModes magList
                  sync-ui-from-cfg refresh-lists refresh-previews read-cfg-from-ui
                  apply-dim-preset add-section-from-pt add-detail-from-pt
@@ -432,7 +432,8 @@
         fixedScales '("2:1" "1:1" "1:2" "1:5" "1:10" "1:20" "1:25" "1:50" "1:100")
         projAngles  '("3rd Angle (ANSI)" "1st Angle (ISO)")
         tbModes     '("PROCEDURAL" "CUSTOM_BLOCK")
-        colorModes  '("SOLID_COLOR" "BYLAYER")
+        colorModes    '("SOLID_COLOR" "BYLAYER")
+        elevFillModes '("OCCLUDED" "PAINTER")
         vs3dList    '("Shaded with edges" "Conceptual" "Realistic" "Shaded" "X-Ray" "Wireframe")
         dimPresets  '("Custom (Slider)" "Off (0%)" "Overall Only (15%)" "Low (35%)" "Medium (60%)" "High / Shop (85%)" "Ultra (100%)")
         dimStyles   '("ARCH_TICK" "ISO_ARROW")
@@ -527,7 +528,11 @@
     (set_tile "tog_v_back"   (if (member "BACK"   ev) "1" "0"))
     (set_tile "tog_v_bottom" (if (member "BOTTOM" ev) "1" "0"))
     (set_tile "tog_v_iso"    (if (member "ISO"    ev) "1" "0"))
-    (set_tile "tog_hidden"   (if (= (a2d:cfg 'show-hidden) 1) "1" "0"))
+    (set_tile "tog_hidden"    (if (= (a2d:cfg 'show-hidden) 1) "1" "0"))
+    (set_tile "tog_elev_fill" (if (= (a2d:cfg-or 'enable-elev-fill 1) 1) "1" "0"))
+    (start_list "pop_elev_mode") (mapcar 'add_list '("Occluded 2D" "Painter Stack")) (end_list)
+    (set_tile "pop_elev_mode" (if (= (strcase (vl-princ-to-string (a2d:cfg-or 'elev-fill-mode "OCCLUDED"))) "PAINTER") "1" "0"))
+    (set_tile "eb_elev_tr" (itoa (max 0 (min 90 (fix (a2d:cfg-or 'elev-fill-transparency 50))))))
 
     (start_list "pop_color_mode") (mapcar 'add_list '("Preserve 3D Solid Colors" "Strict ByLayer Colors")) (end_list)
     (set_tile "pop_color_mode" (if (= (strcase (vl-princ-to-string (a2d:cfg 'color-mode))) "BYLAYER") "1" "0"))
@@ -598,8 +603,11 @@
     (if (= (get_tile "tog_v_bottom") "1") (setq ev (append ev '("BOTTOM"))))
     (if (= (get_tile "tog_v_iso")    "1") (setq ev (append ev '("ISO"))))
     (a2d:set-cfg 'views-enabled (if ev (a2d:pipe-join ev) "FRONT"))
-    (a2d:set-cfg 'show-hidden   (atoi (get_tile "tog_hidden")))
-    (a2d:set-cfg 'color-mode    (nth (atoi (get_tile "pop_color_mode")) colorModes))
+    (a2d:set-cfg 'show-hidden            (atoi (get_tile "tog_hidden")))
+    (a2d:set-cfg 'enable-elev-fill       (atoi (get_tile "tog_elev_fill")))
+    (a2d:set-cfg 'elev-fill-mode         (nth (atoi (get_tile "pop_elev_mode")) elevFillModes))
+    (a2d:set-cfg 'elev-fill-transparency (max 0 (min 90 (atoi (get_tile "eb_elev_tr")))))
+    (a2d:set-cfg 'color-mode             (nth (atoi (get_tile "pop_color_mode")) colorModes))
     (a2d:set-cfg 'enable-2d-sheets (atoi (get_tile "tog_out_2d")))
     (a2d:set-cfg 'enable-3d-sheet  (atoi (get_tile "tog_out_3d")))
     (a2d:set-cfg 'vs-3d-primary (nth (atoi (get_tile "pop_vs_3d")) vs3dList))
@@ -722,7 +730,8 @@
         (foreach k '("pop_paper" "eb_cust_w" "eb_cust_h" "pop_scale_mode" "pop_fixed_scale"
                      "pop_proj_angle" "pop_tb_mode" "eb_tb_block" "tog_pdf"
                      "tog_v_front" "tog_v_top" "tog_v_right" "tog_v_left" "tog_v_back" "tog_v_bottom" "tog_v_iso"
-                     "tog_hidden" "pop_color_mode" "tog_out_2d" "tog_out_3d" "pop_vs_3d")
+                     "tog_hidden" "tog_elev_fill" "pop_elev_mode" "eb_elev_tr"
+                     "pop_color_mode" "tog_out_2d" "tog_out_3d" "pop_vs_3d")
           (action_tile k "(read-cfg-from-ui) (refresh-previews)")
         )
 

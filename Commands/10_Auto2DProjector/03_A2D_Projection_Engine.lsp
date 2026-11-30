@@ -30,11 +30,11 @@
   (foreach spec
     (if (and (boundp '*A2D-LAYERS*) *A2D-LAYERS*)
       *A2D-LAYERS*
-      '(("VISIBLE" "A2D-VISIBLE" 4   "0;110;150"   "Continuous" 25 1 1 "Visible")
-        ("HIDDEN"  "A2D-HIDDEN"  9   "110;115;120" "HIDDEN"     15 1 1 "Hidden")
-        ("SECTION" "A2D-SECTION" 3   "0;120;50"    "Continuous" 30 1 1 "Section")
-        ("HATCH"   "A2D-HATCH"   8   "130;130;130" "Continuous"  5 1 1 "Hatch")
-        ("DETAIL"  "A2D-DETAIL"  4   "0;127;95"    "DASHED"     18 1 1 "Detail")
+      '(("VISIBLE"   "A2D-VISIBLE"   4   "0;110;150"   "Continuous" 25 1 1 "Visible")
+        ("HIDDEN"    "A2D-HIDDEN"    9   "110;115;120" "HIDDEN"     15 1 1 "Hidden")
+        ("ELEVATION" "A2D-ELEVATION" 8   "200;200;200" "Continuous"  5 1 1 "Elevation Solid Color Fills")
+        ("SECTION"   "A2D-SECTION"   3   "0;120;50"    "Continuous" 30 1 1 "Section Cut Face Boundaries and Hatching")
+        ("DETAIL"  "A2D-DETAIL"  4   "0;127;95"    "DASHED"     18 1 1 "Popup Detail Callout Frames")
         ("CUTLINE" "A2D-CUTLINE" 1   "180;0;0"     "CENTER"     35 1 1 "Cutline")
         ("DIM"     "A2D-DIM"     20  "180;75;0"    "Continuous" 18 1 1 "Dimensions")
         ("LEDR"    "A2D-LEDR"    252 "80;80;80"    "Continuous" 15 1 1 "Leaders")
@@ -65,7 +65,67 @@
       )
     )
   )
+  (draft:set-layer-transparency (a2d:layer-name "ELEVATION") (a2d:cfg-or 'elev-fill-transparency 50))
   (draft:hide-vpframe-layer doc)
+)
+
+;; Apply AutoCAD native Layer Transparency (0..90%) via AcCmTransparency XData (zero command echo)
+;; and enable TRANSPARENCYDISPLAY when > 0 so pastel elevation fills render immediately.
+(defun draft:set-layer-transparency (layName pct / trPct layEnt ed alpha trCode xd newEd)
+  (setq trPct  (max 0 (min 90 (if (numberp pct) (fix pct) 0)))
+        layEnt (if layName (tblobjname "LAYER" layName) nil))
+  (if layEnt
+    (progn
+      (regapp "AcCmTransparency")
+      (setq ed (entget layEnt '("AcCmTransparency")))
+      (if (> trPct 0)
+        (progn
+          (setq alpha  (max 25 (min 255 (fix (+ 0.5 (* 255.0 (/ (- 100.0 (float trPct)) 100.0))))))
+                trCode (logior 33554432 alpha)
+                xd     (list -3 (list "AcCmTransparency" (cons 1071 trCode)))
+                newEd  (if (assoc -3 ed) (subst xd (assoc -3 ed) ed) (append ed (list xd))))
+          (entmod newEd)
+          (vl-catch-all-apply 'setvar (list "TRANSPARENCYDISPLAY" 1))
+        )
+        (if (assoc -3 ed)
+          (entmod (subst (list -3 '("AcCmTransparency")) (assoc -3 ed) ed))
+        )
+      )
+    )
+  )
+)
+
+;; Set AutoCAD DrawOrder (MoveToTop / MoveToBottom) on a space's ACAD_SORTENTS table
+(defun draft:set-draw-order (space objList toTopP / live extDict sortTbl n sa i obj)
+  (setq live (vl-remove-if-not 'util:live-vla-p objList))
+  (if (and live (util:live-vla-p space))
+    (progn
+      (setq extDict (vl-catch-all-apply 'vla-GetExtensionDictionary (list space)))
+      (if (and extDict (not (vl-catch-all-error-p extDict)))
+        (progn
+          (setq sortTbl (vl-catch-all-apply 'vla-GetObject (list extDict "ACAD_SORTENTS")))
+          (if (or (null sortTbl) (vl-catch-all-error-p sortTbl))
+            (setq sortTbl (vl-catch-all-apply 'vla-AddObject (list extDict "ACAD_SORTENTS" "AcDbSortentsTable")))
+          )
+          (if (and sortTbl (not (vl-catch-all-error-p sortTbl)))
+            (progn
+              (setq n  (length live)
+                    sa (vlax-make-safearray vlax-vbObject (cons 0 (1- n)))
+                    i  0)
+              (foreach obj live
+                (vlax-safearray-put-element sa i obj)
+                (setq i (1+ i))
+              )
+              (if toTopP
+                (vl-catch-all-apply 'vla-MoveToTop (list sortTbl sa))
+                (vl-catch-all-apply 'vla-MoveToBottom (list sortTbl sa))
+              )
+            )
+          )
+        )
+      )
+    )
+  )
 )
 
 ;; Turn A2D-VPFRAME layer OFF so Model Space frames and Paper Space viewport borders
@@ -808,22 +868,31 @@
   created
 )
 
+;; Note: A2D-ELEVATION 2D Solid Fill Engine & Algorithms live in:
+;;   03_B1_ElevFill_Core.lsp      (Solid->2D Region extraction & diagnostics)
+;;   03_B2_ElevFill_Occluded.lsp  (Algorithm 1: OCCLUDED true 2D subtraction)
+;;   03_B3_ElevFill_Painter.lsp   (Algorithm 2: PAINTER back-to-front stack)
+
 ;; Pure Native AutoCAD SOLPROF Projection with Per-Solid Color Preservation (or ByLayer)
-;; Projects 'solids' onto WCS Z=0 centered on projected 'origin' with 100% accurate
-;; inter-solid occlusion AND preserves each source solid's exact ACI / RGB TrueColor.
-;; Returns list of Model Space VLA entities (PV/PH blocks + colored wireframe).
-(defun native:run-solprof (doc mspace scratchLay solids otherEnts origin vdir /
-                           basis tMat solidSS s cSpec cKey cell colorGroups
-                           run-one-solprof masterPairs grpRawBlks grp grpSS grpPairs
-                           pair vlaE isHid bb projBlks wireEnts
-                           grpRefList sBoxes sb gMinX gMinY gMaxX gMaxY
-                           curveRecs refBlk expRes cObj cBB cMinX cMinY cMaxX cMaxY cRec
-                           allMinX allMinY allMaxX allMaxY viewSpan tol
-                           showHid byLayerMode visLay hidLay)
+;; AND optional A2D-ELEVATION 2D solid-color fill regions (OCCLUDED or PAINTER algorithm).
+;; Returns list of Model Space VLA entities (PV/PH blocks + wireframe + A2D-ELEVATION regions).
+(defun native:run-solprof-ex (doc mspace scratchLay solids otherEnts origin vdir cutRegionsOrNil /
+                              basis tMat solidSS s cSpec cKey cell colorGroups
+                              run-one-solprof masterPairs grpRawBlks grp grpSS grpPairs
+                              pair vlaE isHid bb projBlks wireEnts
+                              grpRefList sBoxes sb gMinX gMinY gMaxX gMaxY
+                              curveRecs refBlk expRes cObj cBB cMinX cMinY cMaxX cMaxY cRec
+                              allMinX allMinY allMaxX allMaxY viewSpan tol
+                              showHid byLayerMode visLay hidLay
+                              doElevFill elevMode elevT0 elevPlanarRecs rec curvedRawPairs cSS cPairs
+                              elevFinalRecs elevRegEnts)
   (setq basis       (math:view-basis vdir)
         tMat        (math:world-to-basis-tmatrix origin basis)
         projBlks    nil
+        elevRegEnts nil
         showHid     (/= (a2d:cfg 'show-hidden) 0)
+        doElevFill  (= (a2d:cfg-or 'enable-elev-fill 1) 1)
+        elevMode    (strcase (vl-princ-to-string (a2d:cfg-or 'elev-fill-mode "OCCLUDED")))
         byLayerMode (= (strcase (vl-princ-to-string (a2d:cfg 'color-mode))) "BYLAYER")
         visLay      (a2d:layer-name "VISIBLE")
         hidLay      (a2d:layer-name "HIDDEN"))
@@ -850,6 +919,31 @@
   (setq solids (vl-remove-if-not 'util:live-vla-p solids))
   (if solids
     (progn
+      ;; Tier 1 (Model Space): Extract planar face silhouettes & detect curved solids BEFORE leaving Model!
+      (setq elevPlanarRecs nil elevT0 nil)
+      (if doElevFill
+        (if (fboundp 'elev:extract-solid-planar-data)
+          (progn
+            (elev:diag-reset)
+            (setq elevT0 (* 86400.0 (getvar "TDUSRTIMER")))
+            (setvar "CTAB" "Model")
+            (foreach s solids
+              (setq rec (elev:extract-solid-planar-data doc mspace s tMat byLayerMode))
+              (if rec
+                (progn
+                  (if (util:live-vla-p (cdr (assoc 'region rec)))
+                    (setq *A2D-SOLPROF-TMP* (cons (cdr (assoc 'region rec)) *A2D-SOLPROF-TMP*))
+                  )
+                  (setq elevPlanarRecs (cons rec elevPlanarRecs))
+                )
+              )
+            )
+            (setq elevPlanarRecs (reverse elevPlanarRecs))
+          )
+          (princ "\n      [A2D-ELEV WARN] 03_B1_ElevFill_Core.lsp not loaded - run A2D-RELOAD!")
+        )
+      )
+
       ;; Build master selection set & partition solids by resolved color
       (setq solidSS (ssadd) colorGroups nil)
       (foreach s solids
@@ -880,8 +974,9 @@
       (command "_.-VPOINT" (list (car vdir) (cadr vdir) (caddr vdir)))
       (command "_.ZOOM" "_Object" solidSS "")
 
-      (setq masterPairs (run-one-solprof solidSS)
-            grpRawBlks  nil)
+      (setq masterPairs    (run-one-solprof solidSS)
+            grpRawBlks     nil
+            curvedRawPairs nil)
 
       ;; Multi-color assembly: run per-color-group reference SOLPROFs in same camera view
       (if (and (not byLayerMode)
@@ -904,8 +999,47 @@
       )
       (setq grpRawBlks (reverse grpRawBlks))
 
+      ;; Tier 2 (same scratch viewport): run single-solid SOLPROF ONLY for curved solids!
+      (if (and doElevFill elevPlanarRecs)
+        (foreach rec elevPlanarRecs
+          (if (cdr (assoc 'has-curved rec))
+            (progn
+              (setq cSS (ssadd (vlax-vla-object->ename (cdr (assoc 'solid rec))))
+                    cPairs (run-one-solprof cSS))
+              (foreach pair cPairs
+                (setq *A2D-SOLPROF-TMP* (cons (car pair) *A2D-SOLPROF-TMP*))
+              )
+              (setq curvedRawPairs (cons (cons (cdr (assoc 'solid rec)) cPairs) curvedRawPairs))
+            )
+          )
+        )
+      )
+
       (command "_.PSPACE")
       (setvar "CTAB" "Model")
+
+      ;; Finish Tier 2 curved silhouettes & dispatch to selected algorithm (03_B2 OCCLUDED vs 03_B3 PAINTER)
+      (if (and doElevFill elevPlanarRecs (fboundp 'elev:run-elevation-fill-dispatch))
+        (progn
+          (setq elevFinalRecs nil)
+          (foreach rec elevPlanarRecs
+            (if (cdr (assoc 'has-curved rec))
+              (setq rec (elev:augment-curved-solid-region mspace rec
+                          (cdr (assoc (cdr (assoc 'solid rec)) curvedRawPairs)) tMat))
+            )
+            (if (util:live-vla-p (cdr (assoc 'region rec)))
+              (setq elevFinalRecs (cons rec elevFinalRecs))
+            )
+          )
+          (setq elevFinalRecs (reverse elevFinalRecs)
+                elevRegEnts   (elev:run-elevation-fill-dispatch
+                                doc mspace elevFinalRecs cutRegionsOrNil elevMode byLayerMode elevT0))
+          ;; Detach surviving elevRegEnts from *A2D-SOLPROF-TMP* so temp cleanup keeps them alive!
+          (foreach cObj elevRegEnts
+            (setq *A2D-SOLPROF-TMP* (vl-remove cObj *A2D-SOLPROF-TMP*))
+          )
+        )
+      )
 
       (if (or byLayerMode (= (length colorGroups) 1))
         ;; Fast path: ByLayer mode OR single uniform solid color across entire selection
@@ -1049,7 +1183,11 @@
   )
 
   (setq wireEnts (if otherEnts (draft:project-wireframe doc mspace otherEnts origin basis) nil))
-  (append (reverse projBlks) wireEnts)
+  (append (reverse projBlks) wireEnts elevRegEnts)
+)
+
+(defun native:run-solprof (doc mspace scratchLay solids otherEnts origin vdir)
+  (native:run-solprof-ex doc mspace scratchLay solids otherEnts origin vdir nil)
 )
 
 ;; Transfer projected entities into Paper Space, scale by 'sc', place at 'targetCtr'
@@ -1094,6 +1232,184 @@
   (setq tObj (vla-AddText space txt (vlax-3d-point (car pt) (cadr pt) 0.0) height))
   (vla-put-Layer tObj layer)
   tObj
+)
+
+;;; ----------------------------------------------------------------------------
+;;; SECTION 6A: NAMED VIEW & SECTION BLOCK PACKAGING / IN-PLACE RENAMING ENGINE
+;;;   Format: <InputBlockName>_<CalloutCode>_<DrawingName>_<LayerName>
+;;;   Example: Kitchen-cabinet_E01_FRONT-ELEVATION_A2D-VISIBLE
+;;;            Kitchen-cabinet_S01_SECTION_A2D-SECTION
+;;; ----------------------------------------------------------------------------
+
+(defun draft:format-view-block-name (blkPrefix codeStr titleStr layerName /
+                                     pre code title lay)
+  (setq pre   (util:sanitize-block-prefix (if blkPrefix blkPrefix "STEP_MODEL"))
+        code  (if (and codeStr (/= (vl-string-trim " \t" (vl-princ-to-string codeStr)) ""))
+                (strcase (util:sanitize-block-prefix codeStr))
+                nil)
+        title (strcase (util:sanitize-block-prefix (if (and titleStr (/= titleStr "")) titleStr "VIEW")))
+        lay   (strcase (util:sanitize-block-prefix (if (and layerName (/= layerName "")) layerName "A2D-VISIBLE"))))
+  (if code
+    (strcat pre "_" code "_" title "_" lay)
+    (strcat pre "_" title "_" lay)
+  )
+)
+
+;; Create a new block definition at (0,0,0) OR clear an existing definition in-place
+;; so re-runs overwrite cleanly without orphan _2/_3 duplicates and update live refs.
+(defun draft:ensure-empty-block-def (doc blkName / blocks blkDef toDel e)
+  (setq blocks (vla-get-Blocks doc)
+        blkDef nil)
+  (if (tblsearch "BLOCK" blkName)
+    (progn
+      (setq blkDef (vl-catch-all-apply 'vla-Item (list blocks blkName)))
+      (if (and blkDef (not (vl-catch-all-error-p blkDef)))
+        (progn
+          (setq toDel nil)
+          (vlax-for e blkDef
+            (setq toDel (cons e toDel))
+          )
+          (foreach e toDel (util:safe-delete e))
+          (vl-catch-all-apply 'vla-put-Origin (list blkDef (vlax-3d-point 0.0 0.0 0.0)))
+        )
+        (setq blkDef nil)
+      )
+    )
+  )
+  (if (null blkDef)
+    (setq blkDef (vl-catch-all-apply 'vla-Add (list blocks (vlax-3d-point 0.0 0.0 0.0) blkName)))
+  )
+  (if (and blkDef (not (vl-catch-all-error-p blkDef))) blkDef nil)
+)
+
+;; Package (0,0,0)-centered Model Space entities into a cleanly named block definition
+;; (overwriting in-place if it already exists), delete the temporary MS source entities,
+;; and insert the named block at targetPt on layName (with optional LinetypeScale).
+(defun draft:package-ents-as-named-block (doc mspace srcEnts blkName targetPt layName ltScale /
+                                          liveEnts blkDef n sa i obj copyRes insObj)
+  (setq liveEnts (vl-remove-if-not 'util:live-vla-p srcEnts))
+  (if (null liveEnts)
+    nil
+    (progn
+      (setq blkDef (draft:ensure-empty-block-def doc blkName))
+      (if (null blkDef)
+        nil
+        (progn
+          (setq n  (length liveEnts)
+                sa (vlax-make-safearray vlax-vbObject (cons 0 (1- n)))
+                i  0)
+          (foreach obj liveEnts
+            (vlax-safearray-put-element sa i obj)
+            (setq i (1+ i))
+          )
+          (setq copyRes (vl-catch-all-apply 'vla-CopyObjects (list doc sa blkDef)))
+          (if (not (vl-catch-all-error-p copyRes))
+            (progn
+              (foreach obj liveEnts (util:safe-delete obj))
+              (setq insObj
+                (vl-catch-all-apply 'vla-InsertBlock
+                  (list mspace
+                        (vlax-3d-point (float (car targetPt)) (float (cadr targetPt)) 0.0)
+                        blkName 1.0 1.0 1.0 0.0)))
+              (if (util:live-vla-p insObj)
+                (progn
+                  (vl-catch-all-apply 'vla-put-Layer (list insObj layName))
+                  (vl-catch-all-apply 'vla-put-Color (list insObj acByLayer))
+                  (vl-catch-all-apply 'vla-put-Lineweight (list insObj -1))
+                  (if (and (numberp ltScale) (> ltScale 0.0))
+                    (vl-catch-all-apply 'vla-put-LinetypeScale (list insObj (float ltScale)))
+                  )
+                  insObj
+                )
+                nil
+              )
+            )
+            nil
+          )
+        )
+      )
+    )
+  )
+)
+
+;; Two-phase atomic in-place block definition rename for cache-hit renumbering
+;; (safely handles permutations like E01 <-> E02 and unpurged obsolete target names).
+;; renamePairs = list of (oldBlkName . newBlkName)
+(defun draft:rename-block-defs-batch (doc renamePairs /
+                                      blocks dedup pair oName nName staged idx
+                                      blkDef tmpName existDef staleName delRes)
+  (setq blocks (vla-get-Blocks doc)
+        dedup  nil)
+  (foreach pair renamePairs
+    (setq oName (car pair)
+          nName (cdr pair))
+    (if (and oName nName
+             (/= (substr oName 1 1) "*")
+             (/= (strcase oName) (strcase nName))
+             (not (assoc (strcase oName) dedup)))
+      (setq dedup (cons (list (strcase oName) oName nName) dedup))
+    )
+  )
+  (setq dedup (reverse dedup)
+        staged nil
+        idx    1)
+  ;; Pass 1: Move all source definitions to collision-free temporary names
+  (foreach pair dedup
+    (setq oName (cadr pair)
+          nName (caddr pair))
+    (if (tblsearch "BLOCK" oName)
+      (progn
+        (setq blkDef (vl-catch-all-apply 'vla-Item (list blocks oName)))
+        (if (and blkDef (not (vl-catch-all-error-p blkDef)))
+          (progn
+            (setq tmpName (strcat "_A2D_REN_TMP_" (itoa idx)))
+            (while (tblsearch "BLOCK" tmpName)
+              (setq idx (1+ idx)
+                    tmpName (strcat "_A2D_REN_TMP_" (itoa idx)))
+            )
+            (if (not (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-Name (list blkDef tmpName))))
+              (setq staged (cons (cons tmpName nName) staged))
+            )
+            (setq idx (1+ idx))
+          )
+        )
+      )
+    )
+  )
+  ;; Pass 2: Move staged definitions to their final target names
+  (foreach pair (reverse staged)
+    (setq tmpName (car pair)
+          nName   (cdr pair))
+    (if (tblsearch "BLOCK" nName)
+      (progn
+        (setq existDef (vl-catch-all-apply 'vla-Item (list blocks nName)))
+        (if (and existDef (not (vl-catch-all-error-p existDef)))
+          (progn
+            (setq delRes (vl-catch-all-apply 'vla-Delete (list existDef)))
+            (if (vl-catch-all-error-p delRes)
+              (progn
+                (setq staleName (strcat "_A2D_STALE_" (itoa idx)))
+                (while (tblsearch "BLOCK" staleName)
+                  (setq idx (1+ idx)
+                        staleName (strcat "_A2D_STALE_" (itoa idx)))
+                )
+                (vl-catch-all-apply 'vla-put-Name (list existDef staleName))
+                (setq idx (1+ idx))
+              )
+            )
+          )
+        )
+      )
+    )
+    (if (tblsearch "BLOCK" tmpName)
+      (progn
+        (setq blkDef (vl-catch-all-apply 'vla-Item (list blocks tmpName)))
+        (if (and blkDef (not (vl-catch-all-error-p blkDef)))
+          (vl-catch-all-apply 'vla-put-Name (list blkDef nName))
+        )
+      )
+    )
+  )
 )
 
 ;;; ----------------------------------------------------------------------------
@@ -1386,7 +1702,7 @@
                       selFilter ss i ent entVlaList decomp allTemp solids others
                       asmBB minP maxP center3d spanX spanY spanZ vChoice placePt
                       viewDefs vd curX targetScale viewEnts bb dims vw vh basis sLay
-                      createdCount clean-up)
+                      blkPrefix eIdx eCodeStr createdCount clean-up)
   (setq doc    (vla-get-ActiveDocument (vlax-get-acad-object))
         mspace (vla-get-ModelSpace doc)
         oldCmd (getvar "CMDECHO")
@@ -1480,21 +1796,26 @@
                        ("RIGHT" "YZ" (1.0 0.0 0.0))
                        ("ISO"   "ISO" (1.0 -1.0 1.0))))))
 
-              (setq curX (car placePt))
+              (setq curX      (car placePt)
+                    blkPrefix (util:sanitize-block-prefix (util:resolve-input-block-name entVlaList))
+                    eIdx      1)
               (foreach vd viewDefs
                 (setq viewEnts (native:run-solprof doc mspace scratchLay solids others center3d (caddr vd))
                       dims     (geom:center-ms-ents viewEnts)
                       vw       (if dims (car dims) spanX)
                       vh       (if dims (cadr dims) spanZ)
-                      basis    (math:view-basis (caddr vd)))
-                (ms2d:place-1to1-view doc mspace viewEnts
+                      basis    (math:view-basis (caddr vd))
+                      eCodeStr (strcat "E" (if (< eIdx 10) (strcat "0" (itoa eIdx)) (itoa eIdx))))
+                (ms2d:place-1to1-view-named doc mspace viewEnts
                   (list (+ curX (* 0.5 vw)) (cadr placePt)) targetScale
-                  (vla-get-Handle (car entVlaList)))
+                  (vla-get-Handle (car entVlaList)) nil
+                  blkPrefix eCodeStr (sym:default-view-title (car vd)))
                 (a2d:create-view-frame mspace (vla-get-Handle (car entVlaList))
                   (car vd) (cadr vd) targetScale center3d
                   (list (+ curX (* 0.5 vw)) (cadr placePt))
                   vw vh (car basis) (cadr basis))
                 (setq curX (+ curX vw (* 0.35 (max spanX spanY spanZ)))
+                      eIdx (1+ eIdx)
                       createdCount (1+ createdCount))
               )
             )

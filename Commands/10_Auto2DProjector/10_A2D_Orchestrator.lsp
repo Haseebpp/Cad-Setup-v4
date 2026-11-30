@@ -161,7 +161,7 @@
 ;; job = (list jobKind entVlaList rawName ownerHandle)
 ;; jobOverrides = optional alist: ((sections . ...) (details . ...) (auto-mode . T))
 (defun a2d:process-single-job (doc mspace job scratchLay usedBases jobOverrides /
-                               entVlaList rawName blkHandle baseName lay3dName
+                               entVlaList rawName blkHandle baseName blkPrefix lay3dName
                                decomp allTemp solids others featData features totalVol
                                asmBB minP maxP center3d spanX spanY spanZ asmSpan
                                shapeStats compMetrics gci symX symY symZ nSolids
@@ -230,6 +230,7 @@
         )
         (progn
           (setq baseName  (sheet:resolve-unique-base doc rawName blkHandle usedBases)
+                blkPrefix (util:resolve-unique-block-prefix rawName baseName)
                 lay3dName (strcat baseName "_3D"))
           (sheet:cleanup-old-continuations doc baseName blkHandle)
 
@@ -486,7 +487,7 @@
           (setq createdLayouts nil)
           (setq vpLayouts
             (a2d:build-ms-and-vp-layouts
-              doc mspace baseName blkHandle
+              doc mspace baseName blkPrefix blkHandle
               msFront1to1 msTop1to1 msRight1to1 msIso1to1
               minP maxP center3d spanX spanY spanZ isoW isoH
               features shapeStats sections details

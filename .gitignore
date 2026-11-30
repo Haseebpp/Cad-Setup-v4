@@ -1,0 +1,27 @@
+# AutoCAD runtime, profile, and temporary folders
+Temp/
+temp/
+ErrorReports/
+Local/
+Roaming/
+Logs/
+
+# AutoCAD temporary, backup, lock, and log files
+*.ac$
+*.sv$
+*.bak
+*.dwl
+*.dwl2
+*.err
+*.lock
+*.log
+
+# Build outputs
+bin/
+obj/
+
+# OS and IDE files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vs/

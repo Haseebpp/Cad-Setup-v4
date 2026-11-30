@@ -16,7 +16,9 @@ A complete, pure-native AutoCAD 3D-to-2D/3D engineering drafting system featurin
 | **`A2D-LEAD`** | Smart Auto-Leader Toolset | Generates deduplicated, non-crossing Left/Right `MLEADER` rails (`Material + Thickness`, `Nested Part Name`, `BOM Balloon #`) or a BOM Schedule Table. |
 | **`A2D-SHEET`** | Sheet Packer Toolset | Packs all 1:1 Model Space views (including manual `A2D-SECT` / `A2D-DET` additions) onto `<Base>_2D` viewport layouts using active CSV paper/scale. |
 | **`A2D-3D`** | 3D Presentation Toolset | Rebuilds `<Base>_3D` with 4 live hardware-shaded 3D viewports (`Shaded with edges`, `Conceptual`, `Trimetric`, `X-Ray`). |
-| **`A2D-RELOAD`** | Hot Reloader | Reloads all `00_`..`11_` modules and CSV files (`Config/*.csv`) without restarting AutoCAD. |
+| **`A2S`** / **`A2B`** | Interactive 3D Staging & Build | `A2D-STAGE` (`A2S`) places 3D elevation arrows, section planes, and an editable 12-column tab-spaced RGB-to-Layer MText on `A2D-STAGE`; `A2D-BUILD` (`A2B`) incrementally builds/updates 2D views and syncs layers/hatches directly from the MText. |
+| **`A2R2L`** / **`R2L`** | RGB-to-Layer Sync | `A2D-R2L` (`A2R2L`) adds or replaces a staged assembly's editable RGB-to-Layer MText; `RGB2LAYER` (`R2L`) runs the standalone RGB-to-Layer sync & hatch conversion tool (supports both LISP rows and tab-spaced rows). |
+| **`A2D-RELOAD`** | Hot Reloader | Reloads all `00_`..`13_` modules and CSV files (`Config/*.csv`) without restarting AutoCAD. |
 
 ## CSV Configuration Files (`Config/`)
 

@@ -9,7 +9,8 @@
 ;;;   A2D-ADD-DET     (alias A2DET)  - Fast 1-click loop to embed detail frames on section planes
 ;;;   A2D-FLIP-SEC    (alias A2FLIP) - Flip section plane (and embedded detail frames) 180 deg
 ;;;   A2D-ADD-VIEW    (alias A2VIEW) - Restore deleted elevation arrow or add custom angled view
-;;;   A2D-CLEAR-STAGE (alias A2CLR)  - Remove 3D staging gizmos cleanly
+;;;   A2D-R2L         (alias A2R2L)  - Add or replace editable RGB-to-Layer MText on staged assembly
+;;;   A2D-CLEAR-STAGE (alias A2CLR)  - Remove 3D staging gizmos & R2L MText cleanly
 ;;; ============================================================================
 
 (vl-load-com)
@@ -1078,6 +1079,7 @@
 ;; ============================================================================
 (defun c:A2D-STAGE ( / *error* doc mspace oldCmd oldOs oldLay autoActive
                        selFilter ss i allSelected jobList seedKw existKw
+                       r2lDlgRes existMtRec existMtPlain existMtPos existMtH r2lPlaced
                        job entVlaList rawName ownerHandle membersCsv obj
                        decomp allTemp featData features asmBB minP maxP center3d
                        vIdx vk sIdx secList secSpec secObjs nDet totalAsms)
@@ -1089,6 +1091,7 @@
         autoActive nil)
 
   (defun *error* (msg)
+    (if (fboundp '_R2L:CleanupAllTempFiles) (_R2L:CleanupAllTempFiles))
     (foreach obj *A2D-TEMP-ENTS* (util:safe-delete obj))
     (setq *A2D-TEMP-ENTS* nil)
     (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd))
@@ -1129,107 +1132,158 @@
       )
       (setq allSelected (reverse allSelected)
             jobList     (stage:partition-selection allSelected)
-            totalAsms   0)
+            totalAsms   0
+            r2lPlaced   0)
 
-      (a2d:undo-start doc)
-      (setvar "CMDECHO" 0)
-      (setvar "OSMODE"  0)
-      (setvar "CTAB"    "Model")
-      (vl-catch-all-apply 'setvar (list "TRANSPARENCYDISPLAY" 1))
-      (draft:ensure-layers doc)
-
-      ;; Ensure A2D-STAGE layer is ON, Thawed, and Unlocked
-      (vl-catch-all-apply
-        (function (lambda ( / layObj)
-          (setq layObj (vla-Item (vla-get-Layers doc) (a2d:layer-name "STAGE")))
-          (vla-put-LayerOn layObj :vlax-true)
-          (vla-put-Freeze  layObj :vlax-false)
-          (vla-put-Lock    layObj :vlax-false))))
-
-      (if (> (length jobList) 1)
-        (geom:separate-overlapping-jobs jobList)
-      )
-
-      (foreach job jobList
-        (setq entVlaList  (nth 1 job)
-              rawName     (nth 2 job)
-              ownerHandle (nth 3 job)
-              membersCsv  (stage:handles-csv entVlaList))
-
-        ;; If already staged, replace cleanly with fresh baseline/AutoKDE gizmos
-        (stage:clear-owner-gizmos ownerHandle)
-
-        (setq decomp   (geom:clone-and-explode-input doc entVlaList (a2d:cfg 'max-explode-depth))
-              allTemp  (car decomp)
-              *A2D-TEMP-ENTS* allTemp
-              featData (geom:extract-step-features allTemp)
-              features (car featData)
-              asmBB    (geom:group-bbox allTemp))
-        (foreach obj allTemp (util:safe-delete obj))
-        (setq *A2D-TEMP-ENTS* nil)
-
-        (if asmBB
-          (progn
-            (setq minP     (car asmBB)
-                  maxP     (cadr asmBB)
-                  center3d (v* (v+ minP maxP) 0.5)
-                  totalAsms (1+ totalAsms))
-
-            ;; 1. Always place all 7 standard Elevation Arrows (E01..E07)
-            (setq vIdx 1)
-            (foreach vk '("FRONT" "TOP" "RIGHT" "LEFT" "BACK" "BOTTOM" "ISO")
-              (stage:spawn-view-arrow doc mspace ownerHandle rawName membersCsv
-                minP maxP center3d (stage:fmt-code "E" vIdx) vk nil)
-              (setq vIdx (1+ vIdx))
-            )
-
-            ;; 2. Place Section Planes (S01, S02...)
-            (setq secList
-              (if (= seedKw "AutoKDE")
-                (progn
-                  (setq secList (algo:detect-sections features minP maxP))
-                  (if (null secList)
-                    (list (list (cons 'axis 'X) (cons 'coord (car center3d))  (cons 'flip nil))
-                          (list (cons 'axis 'Y) (cons 'coord (cadr center3d)) (cons 'flip nil)))
-                    secList
-                  )
-                )
-                ;; Clean fixed baseline: 1 center X section (S01) + 1 center Y section (S02)
-                (list (list (cons 'axis 'X) (cons 'coord (car center3d))  (cons 'flip nil))
-                      (list (cons 'axis 'Y) (cons 'coord (cadr center3d)) (cons 'flip nil)))
-              )
-            )
-            (setq sIdx 1 secObjs nil)
-            (foreach secSpec secList
-              (setq secObjs
-                (cons (stage:spawn-section-plane doc mspace ownerHandle rawName membersCsv
-                        minP maxP center3d (stage:fmt-code "S" sIdx) secSpec (1- sIdx))
-                      secObjs))
-              (setq sIdx (1+ sIdx))
-            )
-            (setq secObjs (reverse secObjs))
-
-            ;; 3. Optional AutoKDE embedded detail frames on those section planes
-            (setq nDet 0)
-            (if (= seedKw "AutoKDE")
-              (setq nDet (stage:seed-kde-details-on-sections doc mspace secObjs features minP maxP))
-            )
-            (princ (strcat "\n[A2D-STAGE] Staged [" rawName "]: 7 Elevations (E01-E07), "
-                           (itoa (length secObjs)) " Section(s)"
-                           (if (> nDet 0) (strcat ", " (itoa nDet) " Embedded Detail(s)") "")
-                           "."))
+      ;; Check if any selected assembly already has an editable R2L MText (for fallback pre-load)
+      (setq existMtPlain nil)
+      (if (fboundp 'a2d:r2l-find-owner-mtext)
+        (foreach job jobList
+          (if (and (null existMtPlain)
+                   (setq existMtRec (a2d:r2l-find-owner-mtext (nth 3 job))))
+            (setq existMtPlain (a2d:r2l-read-mtext-plain (cdr (assoc 'obj existMtRec))))
           )
         )
       )
 
-      (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd))
-      (vl-catch-all-apply 'setvar (list "OSMODE"  oldOs))
-      (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
-      (a2d:undo-end doc)
-      (princ (strcat "\n[A2D-STAGE OK] " (itoa totalAsms)
-                     " assembly(s) staged on layer A2D-STAGE."
-                     "\n  Edit freely: MOVE / ROTATE / COPY / ERASE / SCALE"
-                     "\n  1-Click helpers: A2SEC (+Section) | A2DET (+Detail on Section) | A2FLIP | A2VIEW | A2B (Build/Update)"))
+      ;; Prompt RGB-to-Layer input ONCE before mutating drawing (Apply / Skip / Cancel)
+      (setq r2lDlgRes
+        (if (fboundp '_R2L:ShowDialogEx)
+          (_R2L:ShowDialogEx 'STAGE existMtPlain nil)
+          'SKIP
+        )
+      )
+
+      (if (null r2lDlgRes)
+        (princ "\n[A2D-STAGE] Cancelled.")
+        (progn
+          (a2d:undo-start doc)
+          (setvar "CMDECHO" 0)
+          (setvar "OSMODE"  0)
+          (setvar "CTAB"    "Model")
+          (vl-catch-all-apply 'setvar (list "TRANSPARENCYDISPLAY" 1))
+          (draft:ensure-layers doc)
+
+          ;; Ensure A2D-STAGE layer is ON, Thawed, and Unlocked
+          (vl-catch-all-apply
+            (function (lambda ( / layObj)
+              (setq layObj (vla-Item (vla-get-Layers doc) (a2d:layer-name "STAGE")))
+              (vla-put-LayerOn layObj :vlax-true)
+              (vla-put-Freeze  layObj :vlax-false)
+              (vla-put-Lock    layObj :vlax-false))))
+
+          (if (> (length jobList) 1)
+            (geom:separate-overlapping-jobs jobList)
+          )
+
+          (foreach job jobList
+            (setq entVlaList  (nth 1 job)
+                  rawName     (nth 2 job)
+                  ownerHandle (nth 3 job)
+                  membersCsv  (stage:handles-csv entVlaList))
+
+            ;; Capture existing R2L MText pos/height before clearing gizmos (Skip preserves existing MText!)
+            (setq existMtRec (if (fboundp 'a2d:r2l-find-owner-mtext) (a2d:r2l-find-owner-mtext ownerHandle) nil)
+                  existMtPos (if existMtRec
+                               (util:variant-safearray->list
+                                 (vl-catch-all-apply 'vla-get-InsertionPoint (list (cdr (assoc 'obj existMtRec)))))
+                               nil)
+                  existMtH   (if existMtRec
+                               (vl-catch-all-apply 'vla-get-Height (list (cdr (assoc 'obj existMtRec))))
+                               nil))
+            (if (vl-catch-all-error-p existMtH) (setq existMtH nil))
+
+            ;; If already staged, replace 3D gizmos cleanly (leaves any existing R2L MText intact on Skip)
+            (stage:clear-owner-gizmos ownerHandle)
+
+            (setq decomp   (geom:clone-and-explode-input doc entVlaList (a2d:cfg 'max-explode-depth))
+                  allTemp  (car decomp)
+                  *A2D-TEMP-ENTS* allTemp
+                  featData (geom:extract-step-features allTemp)
+                  features (car featData)
+                  asmBB    (geom:group-bbox allTemp))
+            (foreach obj allTemp (util:safe-delete obj))
+            (setq *A2D-TEMP-ENTS* nil)
+
+            (if asmBB
+              (progn
+                (setq minP     (car asmBB)
+                      maxP     (cadr asmBB)
+                      center3d (v* (v+ minP maxP) 0.5)
+                      totalAsms (1+ totalAsms))
+
+                ;; 1. Always place all 7 standard Elevation Arrows (E01..E07)
+                (setq vIdx 1)
+                (foreach vk '("FRONT" "TOP" "RIGHT" "LEFT" "BACK" "BOTTOM" "ISO")
+                  (stage:spawn-view-arrow doc mspace ownerHandle rawName membersCsv
+                    minP maxP center3d (stage:fmt-code "E" vIdx) vk nil)
+                  (setq vIdx (1+ vIdx))
+                )
+
+                ;; 2. Place Section Planes (S01, S02...)
+                (setq secList
+                  (if (= seedKw "AutoKDE")
+                    (progn
+                      (setq secList (algo:detect-sections features minP maxP))
+                      (if (null secList)
+                        (list (list (cons 'axis 'X) (cons 'coord (car center3d))  (cons 'flip nil))
+                              (list (cons 'axis 'Y) (cons 'coord (cadr center3d)) (cons 'flip nil)))
+                        secList
+                      )
+                    )
+                    ;; Clean fixed baseline: 1 center X section (S01) + 1 center Y section (S02)
+                    (list (list (cons 'axis 'X) (cons 'coord (car center3d))  (cons 'flip nil))
+                          (list (cons 'axis 'Y) (cons 'coord (cadr center3d)) (cons 'flip nil)))
+                  )
+                )
+                (setq sIdx 1 secObjs nil)
+                (foreach secSpec secList
+                  (setq secObjs
+                    (cons (stage:spawn-section-plane doc mspace ownerHandle rawName membersCsv
+                            minP maxP center3d (stage:fmt-code "S" sIdx) secSpec (1- sIdx))
+                          secObjs))
+                  (setq sIdx (1+ sIdx))
+                )
+                (setq secObjs (reverse secObjs))
+
+                ;; 3. Optional AutoKDE embedded detail frames on those section planes
+                (setq nDet 0)
+                (if (= seedKw "AutoKDE")
+                  (setq nDet (stage:seed-kde-details-on-sections doc mspace secObjs features minP maxP))
+                )
+
+                ;; 4. Place editable tab-spaced RGB-to-Layer MText beside staging preview (if user clicked Apply)
+                (if (and (listp r2lDlgRes) (fboundp 'a2d:r2l-spawn-mtext))
+                  (progn
+                    (a2d:r2l-spawn-mtext doc mspace ownerHandle rawName membersCsv
+                      minP maxP center3d (nth 5 r2lDlgRes) (nth 3 r2lDlgRes) existMtPos existMtH)
+                    (setq r2lPlaced (1+ r2lPlaced))
+                  )
+                )
+
+                (princ (strcat "\n[A2D-STAGE] Staged [" rawName "]: 7 Elevations (E01-E07), "
+                               (itoa (length secObjs)) " Section(s)"
+                               (if (> nDet 0) (strcat ", " (itoa nDet) " Embedded Detail(s)") "")
+                               (cond
+                                 ((listp r2lDlgRes)
+                                  (strcat ", R2L MText (" (itoa (length (nth 0 r2lDlgRes))) " layers)"))
+                                 (existMtRec ", R2L MText (preserved)")
+                                 (T ""))
+                               "."))
+              )
+            )
+          )
+
+          (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd))
+          (vl-catch-all-apply 'setvar (list "OSMODE"  oldOs))
+          (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
+          (a2d:undo-end doc)
+          (princ (strcat "\n[A2D-STAGE OK] " (itoa totalAsms)
+                         " assembly(s) staged on layer A2D-STAGE."
+                         "\n  Edit freely: MOVE / ROTATE / COPY / ERASE / SCALE (double-click R2L MText to edit layers)"
+                         "\n  1-Click helpers: A2SEC (+Section) | A2DET (+Detail) | A2FLIP | A2VIEW | A2R2L (R2L Table) | A2B (Build/Update)"))
+        )
+      )
     )
   )
   (if autoActive (progn (setq autoActive nil) (a2d:end-auto-cfg)))
@@ -1662,30 +1716,36 @@
 
 ;; ============================================================================
 ;; COMMAND 6: A2D-CLEAR-STAGE (Alias: A2CLR)
-;; Cleanly removes 3D staging gizmos on A2D-STAGE (leaves all 2D/3D sheets intact!)
+;; Cleanly removes 3D staging gizmos & R2L MTexts on A2D-STAGE (leaves all 2D/3D sheets intact!)
 ;; ============================================================================
-(defun c:A2D-CLEAR-STAGE ( / doc kw es ent obj meta own nDel)
+(defun c:A2D-CLEAR-STAGE ( / doc kw es ent obj meta own nDel nMt)
   (setq doc (vla-get-ActiveDocument (vlax-get-acad-object)))
   (initget "All Select")
-  (setq kw (getkword "\n[A2D-CLEAR-STAGE] Remove 3D staging gizmos [All/Select] <All>: "))
+  (setq kw (getkword "\n[A2D-CLEAR-STAGE] Remove 3D staging gizmos & R2L MText [All/Select] <All>: "))
   (if (or (null kw) (= kw "")) (setq kw "All"))
   (a2d:undo-start doc)
   (if (= kw "Select")
     (progn
-      (setq es (entsel "\nPick any gizmo of the assembly to clear: "))
+      (setq es (entsel "\nPick any gizmo or R2L MText of the assembly to clear: "))
       (if (and es (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list (car es))))
                (setq meta (stage:read-meta obj)))
         (progn
           (setq own  (cdr (assoc 'owner meta))
-                nDel (stage:clear-owner-gizmos own))
-          (princ (strcat "\n[A2D-CLEAR-STAGE] Removed " (itoa nDel) " gizmo(s) for [" (cdr (assoc 'raw-name meta)) "]."))
+                nDel (stage:clear-owner-gizmos own)
+                nMt  (if (fboundp 'a2d:r2l-clear-owner-mtexts) (a2d:r2l-clear-owner-mtexts own) 0))
+          (princ (strcat "\n[A2D-CLEAR-STAGE] Removed " (itoa nDel) " gizmo(s)"
+                         (if (> nMt 0) (strcat " & " (itoa nMt) " R2L MText(s)") "")
+                         " for [" (cdr (assoc 'raw-name meta)) "]."))
         )
-        (princ "\n[A2D-CLEAR-STAGE] No valid staging gizmo selected.")
+        (princ "\n[A2D-CLEAR-STAGE] No valid staging gizmo or R2L MText selected.")
       )
     )
     (progn
-      (setq nDel (stage:clear-owner-gizmos nil))
-      (princ (strcat "\n[A2D-CLEAR-STAGE] Removed " (itoa nDel) " staging gizmo(s) from Model Space."))
+      (setq nDel (stage:clear-owner-gizmos nil)
+            nMt  (if (fboundp 'a2d:r2l-clear-owner-mtexts) (a2d:r2l-clear-owner-mtexts nil) 0))
+      (princ (strcat "\n[A2D-CLEAR-STAGE] Removed " (itoa nDel) " staging gizmo(s)"
+                     (if (> nMt 0) (strcat " & " (itoa nMt) " R2L MText(s)") "")
+                     " from Model Space."))
     )
   )
   (a2d:undo-end doc)
@@ -3013,6 +3073,18 @@
             )
           )
           (setq liveDets (reverse liveDets))
+
+          ;; ----------------------------------------------------------------
+          ;; PHASE D2: Zero-Prompt RGB-to-Layer Sync from Editable Staging MText
+          ;;           Updates all 2D projected blocks (E/S/D) in-place with zero SOLPROF!
+          ;; ----------------------------------------------------------------
+          (if (fboundp 'a2d:r2l-apply-to-assembly)
+            (a2d:r2l-apply-to-assembly doc ownerHandle
+              (append (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveViews)
+                      (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveSecs)
+                      (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveDets))
+              targetScale)
+          )
 
           ;; Advance global MS X cursor cleanly past this assembly's 1:1 canonical footprint
           (setq *A2D-MS2D-NEXT-X*

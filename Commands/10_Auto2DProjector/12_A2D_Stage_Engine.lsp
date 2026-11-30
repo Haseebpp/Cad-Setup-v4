@@ -1718,14 +1718,18 @@
 )
 
 ;; Create or incrementally update the 1:1 Model Space attributed Drawing Title block (A2D_SYM_TITLE)
-;; directly below a view. Updates "#" & "TITLE" attributes in-place on cache-hit renumbering!
+;; directly below a view. Updates "#" & "TITLE" attributes AND snaps position/scale in-place!
 (defun stage:sync-view-title-block (doc mspace ownerHandle oldCode newCode titleStr
                                     msPt viewH viewScale /
-                                    oldTag newTag ents o updated titleY symSc)
+                                    oldTag newTag ents o updated titleY symSc
+                                    titleU estW tgtPt curPt curSc)
   (setq oldTag  (if oldCode (strcat oldCode "_TITLE") nil)
         newTag  (strcat newCode "_TITLE")
         symSc   (/ 1.0 (max 1e-6 (float viewScale)))
         titleY  (- (cadr msPt) (* 0.5 (float viewH)) (* 9.0 symSc))
+        titleU  (strcase (if titleStr titleStr "VIEW"))
+        estW    (max 26.0 (+ 14.0 (* 2.25 (float (strlen titleU)))))
+        tgtPt   (list (- (float (car msPt)) (* 0.5 estW symSc)) (float titleY) 0.0)
         updated nil)
   (if oldTag
     (progn
@@ -1736,8 +1740,19 @@
       (foreach o ents
         (if (= (vla-get-ObjectName o) "AcDbBlockReference")
           (progn
-            (sym:set-block-attrs o (list (cons "#" newCode) (cons "TITLE" titleStr)))
-            (setq updated T)
+            (setq curSc (vl-catch-all-apply 'vla-get-XScaleFactor (list o)))
+            (if (and (numberp curSc) (<= (abs (- curSc symSc)) (* 0.01 (max 1e-4 symSc))))
+              (progn
+                (sym:set-block-attrs o (list (cons "#" newCode) (cons "TITLE" titleStr)))
+                (setq curPt (util:variant-safearray->list (vl-catch-all-apply 'vla-get-InsertionPoint (list o))))
+                (if (and curPt (> (vdist2d curPt tgtPt) 0.05))
+                  (vl-catch-all-apply 'vla-Move
+                    (list o (vlax-3d-point (float (car curPt)) (float (cadr curPt)) 0.0)
+                            (vlax-3d-point (car tgtPt) (cadr tgtPt) 0.0)))
+                )
+                (setq updated T)
+              )
+            )
           )
         )
       )
@@ -1750,6 +1765,183 @@
         newCode titleStr symSc ownerHandle newTag)
     )
   )
+)
+
+;; Relocate ALL Model Space entities of a staged view/section/detail to its canonical newMsPt,
+;; even if the user manually moved the view while A2D-VPFRAME was hidden!
+;; Moves named geometry blocks, XCLIPped detail blocks & border, A2D-VPFRAME + A2D_VIEW_META,
+;; and any A2D_ANNO_VIEW-tagged dimensions/leaders. Returns T if any entity or metadata moved.
+(defun stage:relocate-view-to-pt (ownerHandle viewCode newMsPt storedMsPt isDetailP oldCodeOrNil /
+                                  vpLayU detLayU dimLayU ledLayU allEnts frObjs detBndObjs geomEnts
+                                  obj layU movedAny refOldPt insPt bb curCtr dx dy
+                                  fMeta fMsPt ssAnno i aEnt aObj aOwn aView tagSet)
+  (setq vpLayU     (strcase (a2d:layer-name "VPFRAME"))
+        detLayU    (strcase (a2d:layer-name "DETAIL"))
+        dimLayU    (strcase (a2d:layer-name "DIM"))
+        ledLayU    (strcase (a2d:layer-name "LEDR"))
+        allEnts    (ms2d:collect-entities-by-view-tag ownerHandle viewCode nil)
+        frObjs     nil
+        detBndObjs nil
+        geomEnts   nil
+        movedAny   nil
+        refOldPt   nil)
+
+  (foreach obj allEnts
+    (if (util:live-vla-p obj)
+      (progn
+        (setq layU (strcase (vla-get-Layer obj)))
+        (cond
+          ((= layU vpLayU)  (setq frObjs     (cons obj frObjs)))
+          ((= layU detLayU) (setq detBndObjs (cons obj detBndObjs)))
+          (T                (setq geomEnts   (cons obj geomEnts)))
+        )
+      )
+    )
+  )
+
+  ;; 1. Move Geometry Entities to exact canonical newMsPt
+  (if isDetailP
+    (progn
+      ;; Detail piece center is anchored by its A2D-DETAIL border (fallback: geometry bbox / storedMsPt)
+      (setq bb (if detBndObjs (geom:group-bbox detBndObjs) nil))
+      (if (null bb) (setq bb (if geomEnts (geom:group-bbox geomEnts) nil)))
+      (setq curCtr (if bb
+                     (list (* 0.5 (+ (car (car bb)) (car (cadr bb))))
+                           (* 0.5 (+ (cadr (car bb)) (cadr (cadr bb))))
+                           0.0)
+                     storedMsPt)
+            refOldPt curCtr)
+      (if (and curCtr (> (vdist2d curCtr newMsPt) 0.05))
+        (progn
+          (setq dx (- (float (car newMsPt))  (float (car curCtr)))
+                dy (- (float (cadr newMsPt)) (float (cadr curCtr))))
+          (foreach obj (append detBndObjs geomEnts)
+            (vl-catch-all-apply 'vla-Move
+              (list obj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point dx dy 0.0)))
+          )
+          (setq movedAny T)
+        )
+      )
+    )
+    (progn
+      ;; Elevation / Section: every named block's InsertionPoint sits strictly at the view center!
+      (foreach obj geomEnts
+        (if (= (vla-get-ObjectName obj) "AcDbBlockReference")
+          (progn
+            (setq insPt (util:variant-safearray->list (vl-catch-all-apply 'vla-get-InsertionPoint (list obj))))
+            (if insPt
+              (progn
+                (if (null refOldPt) (setq refOldPt insPt))
+                (if (> (vdist2d insPt newMsPt) 0.05)
+                  (progn
+                    (vl-catch-all-apply 'vla-Move
+                      (list obj (vlax-3d-point (float (car insPt)) (float (cadr insPt)) 0.0)
+                                (vlax-3d-point (float (car newMsPt)) (float (cadr newMsPt)) 0.0)))
+                    (setq movedAny T)
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+      (if (null refOldPt) (setq refOldPt storedMsPt))
+      ;; Move any non-block fallback geometry entities rigidly by refOldPt -> newMsPt
+      (if (and refOldPt (> (vdist2d refOldPt newMsPt) 0.05))
+        (progn
+          (setq dx (- (float (car newMsPt))  (float (car refOldPt)))
+                dy (- (float (cadr newMsPt)) (float (cadr refOldPt))))
+          (foreach obj geomEnts
+            (if (/= (vla-get-ObjectName obj) "AcDbBlockReference")
+              (progn
+                (vl-catch-all-apply 'vla-Move
+                  (list obj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point dx dy 0.0)))
+                (setq movedAny T)
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+
+  ;; 2. Move A2D-VPFRAME Polyline(s) & Sync A2D_VIEW_META ms-center
+  (foreach obj frObjs
+    (setq bb     (geom:get-bbox obj)
+          curCtr (if bb
+                   (list (* 0.5 (+ (car (car bb)) (car (cadr bb))))
+                         (* 0.5 (+ (cadr (car bb)) (cadr (cadr bb))))
+                         0.0)
+                   storedMsPt))
+    (if (and curCtr (> (vdist2d curCtr newMsPt) 0.05))
+      (progn
+        (vl-catch-all-apply 'vla-Move
+          (list obj (vlax-3d-point (float (car curCtr)) (float (cadr curCtr)) 0.0)
+                    (vlax-3d-point (float (car newMsPt)) (float (cadr newMsPt)) 0.0)))
+        (setq movedAny T)
+      )
+    )
+    (setq fMeta (a2d:read-view-meta obj))
+    (if fMeta
+      (progn
+        (setq fMsPt (cdr (assoc 'ms-center fMeta)))
+        (if (or (null fMsPt) (> (vdist2d fMsPt newMsPt) 0.05))
+          (progn
+            (a2d:set-view-meta obj
+              (subst (cons 'ms-center (list (float (car newMsPt)) (float (cadr newMsPt)) 0.0))
+                     (assoc 'ms-center fMeta)
+                     fMeta))
+            (setq movedAny T)
+          )
+        )
+      )
+    )
+  )
+
+  ;; 3. Move any A2D_ANNO_VIEW-tagged dimensions/leaders owned by this view along with it
+  (if (and refOldPt (> (vdist2d refOldPt newMsPt) 0.05))
+    (progn
+      (setq dx     (- (float (car newMsPt))  (float (car refOldPt)))
+            dy     (- (float (cadr newMsPt)) (float (cadr refOldPt)))
+            tagSet (list (strcase viewCode)))
+      (if (and oldCodeOrNil (/= (strcase oldCodeOrNil) (strcase viewCode)))
+        (setq tagSet (cons (strcase oldCodeOrNil) tagSet))
+      )
+      (setq ssAnno (ssget "_X" (list '(410 . "Model") (cons 8 (strcat dimLayU "," ledLayU)))))
+      (if ssAnno
+        (progn
+          (setq i 0)
+          (while (< i (sslength ssAnno))
+            (setq aEnt (ssname ssAnno i)
+                  aObj (vl-catch-all-apply 'vlax-ename->vla-object (list aEnt)))
+            (if (util:live-vla-p aObj)
+              (progn
+                (setq aOwn  (sheet:get-layout-owner aObj)
+                      aView (a2d:get-anno-view aObj))
+                (if (and aOwn (= aOwn ownerHandle)
+                         aView (member (strcase aView) tagSet))
+                  (progn
+                    (vl-catch-all-apply 'vla-Move
+                      (list aObj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point dx dy 0.0)))
+                    (if (and oldCodeOrNil (/= (strcase aView) (strcase viewCode)))
+                      (a2d:tag-anno-view aObj ownerHandle viewCode)
+                    )
+                  )
+                )
+              )
+            )
+            (setq i (1+ i))
+          )
+        )
+      )
+    )
+  )
+
+  ;; Ensure Paper Space sheet sync triggers whenever stored ms-center differed from canonical newMsPt
+  (if (and storedMsPt (> (vdist2d storedMsPt newMsPt) 0.05))
+    (setq movedAny T)
+  )
+  movedAny
 )
 
 ;; Compute optimal engineering scale & pack ALL live staged views (E01.., S01.., D01..)
@@ -1956,7 +2148,10 @@
                                     asmSig targetScale estSc needSolprof blkRenPairs
                                     decomp allTemp solids others featData features totalVol shapeStats
                                     wantHandles obsoleteCount cachedCount rebuiltCount newCount
-                                    renumberedAny detSizeChanged
+                                    renumberedAny detSizeChanged layoutShiftedAny
+                                    nonDetFr uScale middleGap titleDrop estIsoH topEstH globalMinY
+                                    topMaxH elevMaxH curTopX curElevX canonPt updatedViews updatedSecs
+                                    isTopRow detW detH
                                     existRects r o baseMsX baseElevY baseTopY gapMS
                                     liveViews liveSecs liveDets item exFr exMeta oldMsPt oldCode
                                     vEnts dims vw vh shX shY basis msPt vTitle fObj
@@ -2281,28 +2476,34 @@
             )
           )
 
-          ;; Baseline 1:1 Model Space origin (below all 3D geometry in -Y)
-          ;; Estimate realistic sheet scale up front (or reuse existing cached scale) so
+          ;; Baseline 1:1 Model Space origin (below all 3D geometry in -Y, matching A2D middle-gap formula)
+          ;; Estimate realistic sheet scale up front (or reuse existing non-detail cached scale) so
           ;; 1:1 section hatch patterns and cutline/callout text heights match the printed sheet!
-          (setq estSc (layout:snap-eng-scale
-                        (min (/ (* 0.34 (a2d:cfg 'sheet-w)) (max 1.0 maxSpan))
-                             (/ (* 0.34 (a2d:cfg 'sheet-h)) (max 1.0 maxSpan))))
+          (setq nonDetFr    (car (vl-remove-if
+                                   (function (lambda (f)
+                                     (= (strcase (vl-princ-to-string (cdr (assoc 'plane-mode (nth 1 f))))) "DETAIL")))
+                                   existingFrames))
+                estSc       (layout:snap-eng-scale
+                              (min (/ (* 0.34 (a2d:cfg 'sheet-w)) (max 1.0 maxSpan))
+                                   (/ (* 0.34 (a2d:cfg 'sheet-h)) (max 1.0 maxSpan))))
                 targetScale (cond
                               ((= (strcase (vl-princ-to-string (a2d:cfg 'scale-mode))) "FIXED")
                                (a2d:parse-scale-str (a2d:cfg 'fixed-scale)))
-                              (existingFrames
-                               (cdr (assoc 'scale (nth 1 (car existingFrames)))))
+                              (nonDetFr
+                               (cdr (assoc 'scale (nth 1 nonDetFr))))
                               (T (max 0.005 (min 2.0 estSc))))
-                gapMS       (max (* 0.35 maxSpan) (/ 26.0 (max 1e-4 targetScale)))
+                uScale      (/ 1.0 (max 1e-4 targetScale))
+                gapMS       (max (* 0.35 maxSpan) (* 26.0 uScale))
+                middleGap   (max (* (max 0.2 (a2d:cfg-or 'ms-model-gap-ratio 1.35)) maxSpan)
+                                 (* 95.0 uScale))
+                titleDrop   (* 18.0 uScale)
+                estIsoH     (+ (* 0.42 (+ spanX spanY)) (* 0.82 spanZ))
+                topEstH     (max spanY spanZ estIsoH)
+                globalMinY  (if *A2D-GLOBAL-MIN3D-Y* *A2D-GLOBAL-MIN3D-Y* (cadr minP))
                 baseMsX     (if *A2D-MS2D-NEXT-X* (max (car minP) *A2D-MS2D-NEXT-X*) (car minP))
-                baseElevY   (- (if *A2D-GLOBAL-MIN3D-Y* *A2D-GLOBAL-MIN3D-Y* (cadr minP))
-                               (max (* 1.6 maxSpan) (* 1.8 spanZ)))
-                baseTopY    (+ baseElevY (* 0.5 spanZ) gapMS (* 0.5 (max spanY spanZ))))
-          ;; If existing frames already anchor our rows, reuse their exact baseline Y!
-          (foreach r existRects
-            (if (= (nth 4 r) 'ELEV) (setq baseElevY (nth 1 r)))
-            (if (= (nth 4 r) 'TOP)  (setq baseTopY  (nth 1 r)))
-          )
+                baseTopY    (- globalMinY middleGap (* 0.5 topEstH))
+                baseElevY   (- baseTopY (* 0.5 topEstH) titleDrop gapMS (* 0.5 spanZ))
+                layoutShiftedAny nil)
 
           ;; Lazy-clone 3D geometry & create scratch viewport ONLY if SOLPROF/ACIS is needed!
           (setq allTemp nil solids nil others nil features nil
@@ -2380,27 +2581,27 @@
                         (subst (cons 'view-id code) (assoc 'view-id exMeta) exMeta)))
                   )
                 )
-                (stage:sync-view-title-block doc mspace ownerHandle oldCode code vTitle
-                  (cdr (assoc 'ms-center exMeta)) (cdr (assoc 'view-h exMeta)) targetScale)
                 (setq cachedCount (1+ cachedCount)
                       liveViews (cons (append item
                                         (list (cons 'ms-center (cdr (assoc 'ms-center exMeta)))
                                               (cons 'view-w    (cdr (assoc 'view-w exMeta)))
                                               (cons 'view-h    (cdr (assoc 'view-h exMeta)))
-                                              (cons 'proj-shift (cdr (assoc 'proj-shift exMeta)))))
+                                              (cons 'proj-shift (cdr (assoc 'proj-shift exMeta)))
+                                              (cons 'old-code  oldCode)))
                                       liveViews))
               )
               ;; DIRTY OR NEW -> Generate ONLY this elevation view!
               (progn
                 (if exFr
                   (progn
-                    (setq oldMsPt (cdr (assoc 'ms-center exMeta)))
-                    (ms2d:delete-entities-by-view-tag ownerHandle (cdr (assoc 'view-id exMeta)))
-                    (ms2d:delete-entities-by-view-tag ownerHandle (strcat (cdr (assoc 'view-id exMeta)) "_TITLE"))
+                    (setq oldCode (cdr (assoc 'view-id exMeta))
+                          oldMsPt (cdr (assoc 'ms-center exMeta)))
+                    (ms2d:delete-entities-by-view-tag ownerHandle oldCode)
+                    (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_TITLE"))
                     (util:safe-delete (nth 0 exFr))
                     (setq rebuiltCount (1+ rebuiltCount))
                   )
-                  (setq oldMsPt nil newCount (1+ newCount))
+                  (setq oldCode nil oldMsPt nil newCount (1+ newCount))
                 )
                 (princ (strcat "\n  -> Projecting " vTitle "..."))
                 (setq vEnts  (native:run-solprof doc mspace scratchLay solids others center3d vdir)
@@ -2424,9 +2625,6 @@
                         (cons 'gizmo-handle gh)
                         (cons 'view-title vTitle)
                         (cons 'proj-shift (list shX shY 0.0))))
-                (stage:sync-view-title-block doc mspace ownerHandle
-                  (if exFr (cdr (assoc 'view-id exMeta)) nil)
-                  code vTitle msPt vh targetScale)
                 (setq existRects (cons (list (car msPt) (cadr msPt) vw vh
                                              (if (member vKey '("TOP" "BOTTOM" "ISO")) 'TOP 'ELEV))
                                        existRects)
@@ -2434,7 +2632,8 @@
                                         (list (cons 'ms-center msPt)
                                               (cons 'view-w vw)
                                               (cons 'view-h vh)
-                                              (cons 'proj-shift (list shX shY 0.0))))
+                                              (cons 'proj-shift (list shX shY 0.0))
+                                              (cons 'old-code oldCode)))
                                       liveViews))
               )
             )
@@ -2467,8 +2666,6 @@
                         (subst (cons 'view-id code) (assoc 'view-id exMeta) exMeta)))
                   )
                 )
-                (stage:sync-view-title-block doc mspace ownerHandle oldCode code vTitle
-                  (cdr (assoc 'ms-center exMeta)) (cdr (assoc 'view-h exMeta)) targetScale)
                 (setq cachedCount (1+ cachedCount)
                       liveSecs (cons (append item
                                        (list (cons 'ms-center  (cdr (assoc 'ms-center exMeta)))
@@ -2476,20 +2673,22 @@
                                              (cons 'view-h     (cdr (assoc 'view-h exMeta)))
                                              (cons 'basis-x    (cdr (assoc 'basis-x exMeta)))
                                              (cons 'basis-y    (cdr (assoc 'basis-y exMeta)))
-                                             (cons 'proj-shift (cdr (assoc 'proj-shift exMeta)))))
+                                             (cons 'proj-shift (cdr (assoc 'proj-shift exMeta)))
+                                             (cons 'old-code   oldCode)))
                                      liveSecs))
               )
               ;; DIRTY OR NEW -> Cut & project ONLY this Section Plane!
               (progn
                 (if exFr
                   (progn
-                    (setq oldMsPt (cdr (assoc 'ms-center exMeta)))
-                    (ms2d:delete-entities-by-view-tag ownerHandle (cdr (assoc 'view-id exMeta)))
-                    (ms2d:delete-entities-by-view-tag ownerHandle (strcat (cdr (assoc 'view-id exMeta)) "_TITLE"))
+                    (setq oldCode (cdr (assoc 'view-id exMeta))
+                          oldMsPt (cdr (assoc 'ms-center exMeta)))
+                    (ms2d:delete-entities-by-view-tag ownerHandle oldCode)
+                    (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_TITLE"))
                     (util:safe-delete (nth 0 exFr))
                     (setq rebuiltCount (1+ rebuiltCount))
                   )
-                  (setq oldMsPt nil newCount (1+ newCount))
+                  (setq oldCode nil oldMsPt nil newCount (1+ newCount))
                 )
                 (princ (strcat "\n  -> Cutting ACIS " vTitle "..."))
                 (setq secMS (native:build-section-ms-geometry doc mspace scratchLay solids secSpec center3d)
@@ -2514,9 +2713,6 @@
                         (cons 'gizmo-handle gh)
                         (cons 'view-title vTitle)
                         (cons 'proj-shift (list shX shY 0.0))))
-                (stage:sync-view-title-block doc mspace ownerHandle
-                  (if exFr (cdr (assoc 'view-id exMeta)) nil)
-                  code vTitle msPt vh targetScale)
                 (setq existRects (cons (list (car msPt) (cadr msPt) vw vh (if (= ax 'Z) 'TOP 'ELEV)) existRects)
                       liveSecs (cons (append item
                                        (list (cons 'ms-center  msPt)
@@ -2524,7 +2720,8 @@
                                              (cons 'view-h     vh)
                                              (cons 'basis-x    (car basis))
                                              (cons 'basis-y    (cadr basis))
-                                             (cons 'proj-shift (list shX shY 0.0))))
+                                             (cons 'proj-shift (list shX shY 0.0))
+                                             (cons 'old-code   oldCode)))
                                      liveSecs))
               )
             )
@@ -2538,6 +2735,100 @@
           (if (util:live-vla-p sLay)
             (progn (setvar "CTAB" "Model") (util:safe-delete sLay))
           )
+
+          ;; ----------------------------------------------------------------
+          ;; PHASE B2: Canonical Top-Down 1:1 Model Space Layout & Forced Repositioning
+          ;;   - Guarantees clear middle gap = max(ms-model-gap-ratio * maxSpan, 95 * uScale)
+          ;;     from 3D model bottom (globalMinY) down to the top edge of the topmost 2D row.
+          ;;   - Snaps EVERY live view/section (even if cached or manually moved) into exact
+          ;;     collision-free canonical slots with zero re-projection!
+          ;; ----------------------------------------------------------------
+          (setvar "CTAB" "Model")
+          (setq topMaxH nil elevMaxH nil)
+          (foreach item liveViews
+            (setq vh (max 1.0 (float (cdr (assoc 'view-h item)))))
+            (if (member (cdr (assoc 'view-key item)) '("TOP" "BOTTOM" "ISO"))
+              (setq topMaxH  (if topMaxH  (max topMaxH  vh) vh))
+              (setq elevMaxH (if elevMaxH (max elevMaxH vh) vh))
+            )
+          )
+          (foreach item liveSecs
+            (setq vh (max 1.0 (float (cdr (assoc 'view-h item))))
+                  ax (cdr (assoc 'axis (cdr (assoc 'sec-spec item)))))
+            (if (= ax 'Z)
+              (setq topMaxH  (if topMaxH  (max topMaxH  vh) vh))
+              (setq elevMaxH (if elevMaxH (max elevMaxH vh) vh))
+            )
+          )
+          (foreach item normDets
+            (setq vh (max 2.0 (* 2.0 (float (cdr (assoc 'hh item))))))
+            (setq topMaxH (if topMaxH (max topMaxH vh) vh))
+          )
+
+          (if topMaxH
+            (setq baseTopY  (- globalMinY middleGap (* 0.5 topMaxH))
+                  baseElevY (- baseTopY (* 0.5 topMaxH) titleDrop gapMS
+                               (* 0.5 (if elevMaxH elevMaxH spanZ))))
+            (setq baseElevY (- globalMinY middleGap (* 0.5 (if elevMaxH elevMaxH spanZ)))
+                  baseTopY  baseElevY)
+          )
+
+          (setq curTopX      baseMsX
+                curElevX     baseMsX
+                updatedViews nil
+                updatedSecs  nil)
+
+          (foreach item liveViews
+            (setq code     (cdr (assoc 'code item))
+                  oldCode  (cdr (assoc 'old-code item))
+                  vKey     (cdr (assoc 'view-key item))
+                  vTitle   (cdr (assoc 'view-title item))
+                  vw       (max 1.0 (float (cdr (assoc 'view-w item))))
+                  vh       (max 1.0 (float (cdr (assoc 'view-h item))))
+                  isTopRow (member vKey '("TOP" "BOTTOM" "ISO")))
+            (if isTopRow
+              (setq canonPt (list (+ curTopX (* 0.5 vw)) baseTopY 0.0)
+                    curTopX (+ curTopX vw gapMS))
+              (setq canonPt  (list (+ curElevX (* 0.5 vw)) baseElevY 0.0)
+                    curElevX (+ curElevX vw gapMS))
+            )
+            (if (stage:relocate-view-to-pt ownerHandle code canonPt
+                  (cdr (assoc 'ms-center item)) nil oldCode)
+              (setq layoutShiftedAny T)
+            )
+            (stage:sync-view-title-block doc mspace ownerHandle oldCode code vTitle
+              canonPt vh targetScale)
+            (setq updatedViews
+              (cons (subst (cons 'ms-center canonPt) (assoc 'ms-center item) item)
+                    updatedViews))
+          )
+          (setq liveViews (reverse updatedViews))
+
+          (foreach item liveSecs
+            (setq code     (cdr (assoc 'code item))
+                  oldCode  (cdr (assoc 'old-code item))
+                  vTitle   (cdr (assoc 'view-title item))
+                  vw       (max 1.0 (float (cdr (assoc 'view-w item))))
+                  vh       (max 1.0 (float (cdr (assoc 'view-h item))))
+                  ax       (cdr (assoc 'axis (cdr (assoc 'sec-spec item))))
+                  isTopRow (= ax 'Z))
+            (if isTopRow
+              (setq canonPt (list (+ curTopX (* 0.5 vw)) baseTopY 0.0)
+                    curTopX (+ curTopX vw gapMS))
+              (setq canonPt  (list (+ curElevX (* 0.5 vw)) baseElevY 0.0)
+                    curElevX (+ curElevX vw gapMS))
+            )
+            (if (stage:relocate-view-to-pt ownerHandle code canonPt
+                  (cdr (assoc 'ms-center item)) nil oldCode)
+              (setq layoutShiftedAny T)
+            )
+            (stage:sync-view-title-block doc mspace ownerHandle oldCode code vTitle
+              canonPt vh targetScale)
+            (setq updatedSecs
+              (cons (subst (cons 'ms-center canonPt) (assoc 'ms-center item) item)
+                    updatedSecs))
+          )
+          (setq liveSecs (reverse updatedSecs))
 
           ;; ----------------------------------------------------------------
           ;; PHASE C: Refresh 1:1 Model Space Cutlines on FRONT / TOP Views
@@ -2597,6 +2888,8 @@
                   localV  (cdr (assoc 'local-v item))
                   effHW   (cdr (assoc 'hw item))
                   effHH   (cdr (assoc 'hh item))
+                  detW    (max 2.0 (* 2.0 effHW))
+                  detH    (max 2.0 (* 2.0 effHH))
                   shape   (cdr (assoc 'shape item))
                   mag     (cdr (assoc 'mag item))
                   callTag (strcat code "_CALLOUT")
@@ -2608,17 +2901,19 @@
                                      liveSecs)))
             (if parentEntry
               (progn
-                (setq pMsPt   (cdr (assoc 'ms-center parentEntry))
-                      pShiftX (car  (cdr (assoc 'proj-shift parentEntry)))
-                      pShiftY (cadr (cdr (assoc 'proj-shift parentEntry)))
+                (setq pMsPt      (cdr (assoc 'ms-center parentEntry))
+                      pShiftX    (car  (cdr (assoc 'proj-shift parentEntry)))
+                      pShiftY    (cadr (cdr (assoc 'proj-shift parentEntry)))
                       srcPtOnSec (list (+ (car pMsPt)  (- localU pShiftX))
                                        (+ (cadr pMsPt) (- localV pShiftY))
-                                       0.0))
+                                       0.0)
+                      canonPt    (list (+ curTopX (* 0.5 detW)) baseTopY 0.0)
+                      curTopX    (+ curTopX detW gapMS))
 
                 (if (and exFr
                          (= (cdr (assoc 'sig exMeta)) (cdr (assoc 'sig item)))
                          (ms2d:collect-entities-by-view-tag ownerHandle (cdr (assoc 'view-id exMeta)) nil))
-                  ;; CACHE HIT! Zero re-XCLIP!
+                  ;; CACHE HIT! Zero re-XCLIP — snap to exact canonical slot!
                   (progn
                     (setq oldCode (cdr (assoc 'view-id exMeta)))
                     (if (or (/= (strcase oldCode) (strcase code))
@@ -2628,13 +2923,7 @@
                         (if (/= (strcase oldCode) (strcase code))
                           (progn
                             (ms2d:retag-view-entities ownerHandle oldCode code)
-                            (ms2d:retag-view-entities ownerHandle (strcat oldCode "_CALLOUT") callTag)
-                            ;; Update "#" attribute in-place on cached 45-deg Detail Callout block!
-                            (foreach o (ms2d:collect-entities-by-view-tag ownerHandle callTag nil)
-                              (if (= (vla-get-ObjectName o) "AcDbBlockReference")
-                                (sym:set-block-attrs o (list (cons "#" code)))
-                              )
-                            )
+                            (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_CALLOUT"))
                           )
                         )
                         (a2d:set-view-meta (nth 0 exFr)
@@ -2643,38 +2932,44 @@
                               (subst (cons 'view-id code) (assoc 'view-id exMeta) exMeta))))
                       )
                     )
+                    (if (stage:relocate-view-to-pt ownerHandle code canonPt
+                          (cdr (assoc 'ms-center exMeta)) T oldCode)
+                      (setq layoutShiftedAny T)
+                    )
                     (stage:sync-view-title-block doc mspace ownerHandle oldCode code vTitle
-                      (cdr (assoc 'ms-center exMeta)) (* 2.0 effHH) (* targetScale mag))
+                      canonPt detH (* targetScale mag))
+                    ;; Refresh detail callout block strictly onto parent Section's final canonical position
+                    (ms2d:delete-entities-by-view-tag ownerHandle callTag)
+                    (sym:place-detail-callout-block doc mspace srcPtOnSec effHW effHH shape code
+                      (/ 1.0 (max 1e-6 targetScale)) ownerHandle callTag)
                     (setq cachedCount (1+ cachedCount)
                           liveDets (cons (append item
-                                           (list (cons 'ms-center (cdr (assoc 'ms-center exMeta)))
-                                                 (cons 'view-w    (* 2.0 effHW))
-                                                 (cons 'view-h    (* 2.0 effHH))))
+                                           (list (cons 'ms-center canonPt)
+                                                 (cons 'view-w    detW)
+                                                 (cons 'view-h    detH)))
                                          liveDets))
                   )
-                  ;; DIRTY OR NEW -> Select FULL parent section geometry and XCLIP cleanly!
+                  ;; DIRTY OR NEW -> Select FULL parent section geometry and XCLIP cleanly at canonPt!
                   (progn
                     (if exFr
                       (progn
-                        (setq oldMsPt (cdr (assoc 'ms-center exMeta)))
-                        (if (or (> (abs (- (cdr (assoc 'view-w exMeta)) (* 2.0 effHW))) 2.0)
-                                (> (abs (- (cdr (assoc 'view-h exMeta)) (* 2.0 effHH))) 2.0))
+                        (setq oldCode (cdr (assoc 'view-id exMeta)))
+                        (if (or (> (abs (- (cdr (assoc 'view-w exMeta)) detW)) 2.0)
+                                (> (abs (- (cdr (assoc 'view-h exMeta)) detH)) 2.0)
+                                (> (vdist2d (cdr (assoc 'ms-center exMeta)) canonPt) 0.05))
                           (setq detSizeChanged T)
                         )
-                        (ms2d:delete-entities-by-view-tag ownerHandle (cdr (assoc 'view-id exMeta)))
-                        (ms2d:delete-entities-by-view-tag ownerHandle (strcat (cdr (assoc 'view-id exMeta)) "_TITLE"))
-                        (ms2d:delete-entities-by-view-tag ownerHandle (strcat (cdr (assoc 'view-id exMeta)) "_CALLOUT"))
+                        (ms2d:delete-entities-by-view-tag ownerHandle oldCode)
+                        (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_TITLE"))
+                        (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_CALLOUT"))
                         (util:safe-delete (nth 0 exFr))
                         (setq rebuiltCount (1+ rebuiltCount))
                       )
-                      (setq oldMsPt nil newCount (1+ newCount))
+                      (setq newCount (1+ newCount))
                     )
                     ;; Select 100% of parent Section's generated 1:1 entities (SOLPROF blocks, Regions, Hatches!)
                     (setq secEnts (ms2d:collect-entities-by-view-tag ownerHandle secCode T)
-                          msPt    (if oldMsPt
-                                    oldMsPt
-                                    (stage:alloc-ms-slot existRects 'TOP
-                                      baseMsX baseElevY baseTopY (* 2.0 effHW) (* 2.0 effHH) gapMS)))
+                          msPt    canonPt)
                     (if secEnts
                       (progn
                         (princ (strcat "\n  -> XCLIPping (" code ") " vTitle " from full Section " secCode
@@ -2686,7 +2981,7 @@
                           (progn
                             (a2d:create-view-frame-ext mspace ownerHandle code "DETAIL"
                               (cdr (assoc 'vp-scale detMeta)) center3d msPt
-                              (* 2.0 effHW) (* 2.0 effHH)
+                              detW detH
                               (cdr (assoc 'basis-x parentEntry))
                               (cdr (assoc 'basis-y parentEntry))
                               (list (cons 'sig (cdr (assoc 'sig item)))
@@ -2695,18 +2990,17 @@
                                     (cons 'parent-tag secCode)))
                             ;; Place attributed Drawing Title Block ("(D01) DETAIL") below the 1:1 Detail cutout!
                             (stage:sync-view-title-block doc mspace ownerHandle nil code vTitle
-                              msPt (* 2.0 effHH) (cdr (assoc 'vp-scale detMeta)))
+                              msPt detH (cdr (assoc 'vp-scale detMeta)))
                             ;; Place combined attributed Detail Callout Block ON the 1:1 parent Section view!
                             ;; (Dashed frame + 45-deg callout line + horizontal stepped landing + "#" attribute)
                             (ms2d:delete-entities-by-view-tag ownerHandle callTag)
                             (sym:place-detail-callout-block doc mspace srcPtOnSec effHW effHH shape code
                               (/ 1.0 (max 1e-6 targetScale)) ownerHandle callTag)
 
-                            (setq existRects (cons (list (car msPt) (cadr msPt) (* 2.0 effHW) (* 2.0 effHH) 'TOP) existRects)
-                                  liveDets (cons (append item
+                            (setq liveDets (cons (append item
                                                    (list (cons 'ms-center msPt)
-                                                         (cons 'view-w (* 2.0 effHW))
-                                                         (cons 'view-h (* 2.0 effHH))))
+                                                         (cons 'view-w detW)
+                                                         (cons 'view-h detH)))
                                                  liveDets))
                           )
                         )
@@ -2720,12 +3014,10 @@
           )
           (setq liveDets (reverse liveDets))
 
-          ;; Advance global MS X cursor cleanly past this assembly's 1:1 footprint
-          (foreach r existRects
-            (setq *A2D-MS2D-NEXT-X*
-              (max (if *A2D-MS2D-NEXT-X* *A2D-MS2D-NEXT-X* (+ baseMsX maxSpan))
-                   (+ (nth 0 r) (* 0.5 (nth 2 r)) (* 2.0 gapMS))))
-          )
+          ;; Advance global MS X cursor cleanly past this assembly's 1:1 canonical footprint
+          (setq *A2D-MS2D-NEXT-X*
+            (max (if *A2D-MS2D-NEXT-X* *A2D-MS2D-NEXT-X* (+ baseMsX maxSpan))
+                 (+ (max curTopX curElevX) gapMS)))
 
           ;; ----------------------------------------------------------------
           ;; PHASE E: Smart Paper Space <Base>_2D Layout Preservation / Rebuild
@@ -2735,7 +3027,8 @@
                                      (> obsoleteCount 0)
                                      (> newCount 0)
                                      renumberedAny
-                                     detSizeChanged)
+                                     detSizeChanged
+                                     layoutShiftedAny)
                 createdLayouts nil)
           (if (= (a2d:cfg 'enable-2d-sheets) 1)
             (if needSheetRebuild

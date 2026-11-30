@@ -32,7 +32,7 @@
     ;; Views & Color Controls
     (cons 'views-enabled      "FRONT|TOP|RIGHT|ISO")
     (cons 'show-hidden        1)
-    (cons 'enable-elev-fill   1)
+    (cons 'enable-elev-fill   0)
     (cons 'elev-fill-mode     "OCCLUDED")
     (cons 'elev-fill-transparency 50)
     (cons 'color-mode         "SOLID_COLOR")
@@ -64,7 +64,7 @@
     (cons 'clip-segments      36)
 
     ;; Auto-Dimensioning & Density parameters
-    (cons 'dim-density        60)
+    (cons 'dim-density        0)
     (cons 'dim-style-mode     "ARCH_TICK")
     (cons 'dim-scopes         "PRIMARY|HOLES")
     (cons 'dim-txt-h          2.8)
@@ -76,7 +76,7 @@
     (cons 'dim-max-cyls       3)
 
     ;; Automated Leader Generation parameters
-    (cons 'enable-leaders     1)
+    (cons 'enable-leaders     0)
     (cons 'leader-mode        "MATERIAL_THK")
     (cons 'leader-scopes      "PRIMARY|SECTION")
     (cons 'leader-dedup       1)
@@ -86,6 +86,7 @@
     ;; Entropy, Simulated Annealing Packing & Whitespace Relaxation
     (cons 'voxel-res          5)
     (cons 'pack-gap-mm        16.0)
+    (cons 'ms-model-gap-ratio 1.35)
     (cons 'target-fill-ratio  0.76)
     (cons 'sa-iterations      48)
     (cons 'relax-iterations   16)
@@ -114,14 +115,8 @@
 )
 
 (setq *A2D-SETTINGS-SCHEMA* nil)
-(setq *A2D-PROFILES* '("Current" "Profile_Auto_A1" "Profile_Shop_A3" "Profile_Joinery_Dense"))
+(setq *A2D-PROFILES* '("Current" "Profile_Auto_Balanced" "Profile_Shop_Dense" "Profile_Research_Lab"))
 (setq *A2D-ACTIVE-PROFILE* "Current")
-
-;; Dedicated runtime configuration & CSV schema for A2D-AUTO (Config/a2d-auto_settings.csv)
-(setq *A2D-AUTO-CFG* nil)
-(setq *A2D-AUTO-SCHEMA* nil)
-(setq *A2D-AUTO-PROFILES* '("Current" "Profile_Auto_Balanced" "Profile_Shop_Dense" "Profile_Research_Lab"))
-(setq *A2D-AUTO-ACTIVE-PROFILE* "Current")
 (setq *A2D-CFG-STACK* nil)
 
 (defun a2d:cfg (key) (cdr (assoc key *A2D-CFG*)))
@@ -138,19 +133,6 @@
   (if (setq pair (assoc key *A2D-CFG*))
     (setq *A2D-CFG* (subst (cons key val) pair *A2D-CFG*))
     (setq *A2D-CFG* (cons (cons key val) *A2D-CFG*))
-  )
-  val
-)
-
-(defun a2d:auto-cfg (key / pair)
-  (setq pair (assoc key *A2D-AUTO-CFG*))
-  (if pair (cdr pair) (a2d:cfg key))
-)
-
-(defun a2d:set-auto-cfg (key val / pair)
-  (if (setq pair (assoc key *A2D-AUTO-CFG*))
-    (setq *A2D-AUTO-CFG* (subst (cons key val) pair *A2D-AUTO-CFG*))
-    (setq *A2D-AUTO-CFG* (cons (cons key val) *A2D-AUTO-CFG*))
   )
   val
 )
@@ -537,9 +519,10 @@
   )
 )
 
-(defun a2d:load-settings-csv ( / p parsed)
-  (setq p (a2d:config-path "A2D_Settings.csv"))
-  (if (setq parsed (a2d:read-settings-table p "Current"))
+(defun a2d:load-settings-csv ( / p prof parsed)
+  (setq p    (a2d:config-path "A2D_Settings.csv")
+        prof (if *A2D-ACTIVE-PROFILE* *A2D-ACTIVE-PROFILE* "Current"))
+  (if (setq parsed (a2d:read-settings-table p prof))
     (progn
       (setq *A2D-SETTINGS-SCHEMA* (nth 0 parsed)
             *A2D-PROFILES*        (nth 1 parsed)
@@ -551,31 +534,13 @@
   )
 )
 
-(defun a2d:load-auto-settings-csv ( / p prof parsed)
-  (setq p    (a2d:config-path "a2d-auto_settings.csv")
-        prof (if *A2D-AUTO-ACTIVE-PROFILE* *A2D-AUTO-ACTIVE-PROFILE* "Current"))
-  (if (setq parsed (a2d:read-settings-table p prof))
-    (progn
-      (setq *A2D-AUTO-SCHEMA*   (nth 0 parsed)
-            *A2D-AUTO-PROFILES* (nth 1 parsed)
-            *A2D-AUTO-CFG*      (a2d:merge-cfg-alist *A2D-CFG* (nth 2 parsed)))
-      T
-    )
-    (progn
-      (if (null *A2D-AUTO-CFG*) (setq *A2D-AUTO-CFG* *A2D-CFG*))
-      nil
-    )
-  )
-)
-
 (defun a2d:load-all-csvs ()
   (a2d:load-papers-csv)
   (a2d:load-layers-csv)
   (a2d:load-settings-csv)
-  (a2d:load-auto-settings-csv)
 )
 
-(defun a2d:load-profile (profName / p rows parsed)
+(defun a2d:load-profile (profName / p parsed)
   (setq p (a2d:config-path "A2D_Settings.csv"))
   (if (setq parsed (a2d:read-settings-table p profName))
     (progn
@@ -590,29 +555,13 @@
   )
 )
 
-(defun a2d:load-auto-profile (profName / p parsed)
-  (setq p (a2d:config-path "a2d-auto_settings.csv"))
-  (if (setq parsed (a2d:read-settings-table p profName))
-    (progn
-      (setq *A2D-AUTO-ACTIVE-PROFILE* profName
-            *A2D-AUTO-SCHEMA*         (nth 0 parsed)
-            *A2D-AUTO-PROFILES*       (nth 1 parsed)
-            *A2D-AUTO-CFG*            (a2d:merge-cfg-alist *A2D-CFG* (nth 2 parsed)))
-      T
-    )
-    nil
-  )
-)
-
-;; Scoped Config Isolation for A2D-AUTO:
-;; Loads Config/a2d-auto_settings.csv fresh, saves previous *A2D-CFG* onto *A2D-CFG-STACK*,
-;; and binds *A2D-CFG* to *A2D-AUTO-CFG* for the duration of A2D-AUTO.
+;; Scoped Config Refresh for A2D-AUTO / A2S / A2B:
+;; Saves previous *A2D-CFG* onto *A2D-CFG-STACK* and reloads Config/A2D_Settings.csv fresh.
 (defun a2d:begin-auto-cfg ()
+  (setq *A2D-CFG-STACK* (cons *A2D-CFG* *A2D-CFG-STACK*))
   (a2d:load-papers-csv)
   (a2d:load-layers-csv)
-  (a2d:load-auto-settings-csv)
-  (setq *A2D-CFG-STACK* (cons *A2D-CFG* *A2D-CFG-STACK*))
-  (setq *A2D-CFG* (a2d:merge-cfg-alist *A2D-CFG* *A2D-AUTO-CFG*))
+  (a2d:load-settings-csv)
   (a2d:apply-paper (a2d:cfg 'paper-id))
   *A2D-CFG*
 )
@@ -640,19 +589,6 @@
   )
 )
 
-(defun a2d:save-auto-settings-csv (targetPathOrNil / p src written)
-  (setq src (a2d:config-path "a2d-auto_settings.csv")
-        p   (if targetPathOrNil targetPathOrNil src))
-  (setq written (a2d:write-settings-table p src *A2D-AUTO-CFG* *A2D-AUTO-SCHEMA*))
-  (if written
-    (progn
-      (if (null targetPathOrNil) (setq *A2D-AUTO-SCHEMA* written))
-      T
-    )
-    nil
-  )
-)
-
 (defun a2d:import-settings-csv (path / parsed)
   (if (and path (setq parsed (a2d:read-settings-table path "Current")))
     (progn
@@ -673,53 +609,6 @@
     )
     nil
   )
-)
-
-;; Dedicated A2D-AUTO Settings & Profile Utility Command
-(defun c:A2D-AUTO-CFG ( / kw profList idx p)
-  (a2d:load-auto-settings-csv)
-  (initget "OpenExcel Profile Reload Status")
-  (setq kw (getkword (strcat "\n[A2D-AUTO Config] Active Profile="
-                             (if *A2D-AUTO-ACTIVE-PROFILE* *A2D-AUTO-ACTIVE-PROFILE* "Current")
-                             " [OpenExcel/Profile/Reload/Status] <OpenExcel>: ")))
-  (if (or (null kw) (= kw "")) (setq kw "OpenExcel"))
-  (cond
-    ((= kw "OpenExcel")
-      (if (a2d:open-csv-in-excel "a2d-auto_settings.csv")
-        (princ "\n[A2D-AUTO] Opened Config/a2d-auto_settings.csv. Edits are loaded automatically on next A2D-AUTO run.")
-        (princ "\n[A2D-AUTO ERR] Config/a2d-auto_settings.csv not found.")
-      )
-    )
-    ((= kw "Reload")
-      (if (a2d:load-auto-settings-csv)
-        (princ (strcat "\n[A2D-AUTO] Reloaded a2d-auto_settings.csv (Profile: " *A2D-AUTO-ACTIVE-PROFILE* ") [OK]."))
-        (princ "\n[A2D-AUTO ERR] Failed to reload a2d-auto_settings.csv.")
-      )
-    )
-    ((= kw "Profile")
-      (setq profList *A2D-AUTO-PROFILES* idx 1)
-      (princ "\nAvailable A2D-AUTO profiles:")
-      (foreach p profList
-        (princ (strcat "\n  " (itoa idx) ". " p))
-        (setq idx (1+ idx))
-      )
-      (setq idx (getint "\nEnter profile number: "))
-      (if (and idx (>= idx 1) (<= idx (length profList)))
-        (progn
-          (setq p (nth (1- idx) profList))
-          (a2d:load-auto-profile p)
-          (princ (strcat "\n[A2D-AUTO] Active profile set to [" p "]."))
-        )
-        (princ "\n[A2D-AUTO] Profile unchanged.")
-      )
-    )
-    ((= kw "Status")
-      (princ (strcat "\n[A2D-AUTO] CSV: " (vl-princ-to-string (a2d:config-path "a2d-auto_settings.csv"))
-                     " | Profile: " (vl-princ-to-string *A2D-AUTO-ACTIVE-PROFILE*)
-                     " | Keys: " (itoa (length *A2D-AUTO-CFG*))))
-    )
-  )
-  (princ)
 )
 
 ;; Standalone hot-reload command for Auto2DProjector modules + CSV configs

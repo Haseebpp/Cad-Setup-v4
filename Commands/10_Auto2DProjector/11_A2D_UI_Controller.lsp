@@ -577,6 +577,13 @@
     (set_tile "tog_lead_dedup" (if (= (a2d:cfg 'leader-dedup) 1) "1" "0"))
     (set_tile "tog_lead_bom"   (if (= (a2d:cfg 'leader-bom-table) 1) "1" "0"))
 
+    (set_tile "eb_ms_gap"    (rtos (float (a2d:cfg-or 'ms-model-gap-ratio 1.35)) 2 2))
+    (set_tile "eb_pack_gap"  (rtos (float (a2d:cfg-or 'pack-gap-mm 16.0)) 2 1))
+    (set_tile "eb_clust_gap" (rtos (float (a2d:cfg-or 'cluster-gap-ratio 0.35)) 2 2))
+    (set_tile "eb_hatch_sc"  (rtos (float (a2d:cfg-or 'hatch-scale-mm 1.8)) 2 2))
+    (set_tile "eb_dim_txth"  (rtos (float (a2d:cfg-or 'dim-txt-h 2.8)) 2 1))
+    (set_tile "eb_dim_gap"   (rtos (float (a2d:cfg-or 'dim-min-gap-mm 13.0)) 2 1))
+
     (set_tile "txt_status"
       (if (cdr (assoc 'is-demo scanData))
         "Preview Mode (No 3D solids selected - showing demo assembly)."
@@ -633,6 +640,13 @@
     (a2d:set-cfg 'leader-scopes    (a2d:pipe-join ls))
     (a2d:set-cfg 'leader-dedup     (atoi (get_tile "tog_lead_dedup")))
     (a2d:set-cfg 'leader-bom-table (atoi (get_tile "tog_lead_bom")))
+
+    (a2d:set-cfg 'ms-model-gap-ratio (max 0.2  (min 5.0  (atof (get_tile "eb_ms_gap")))))
+    (a2d:set-cfg 'pack-gap-mm        (max 4.0  (min 40.0 (atof (get_tile "eb_pack_gap")))))
+    (a2d:set-cfg 'cluster-gap-ratio  (max 0.05 (min 2.0  (atof (get_tile "eb_clust_gap")))))
+    (a2d:set-cfg 'hatch-scale-mm     (max 0.2  (min 20.0 (atof (get_tile "eb_hatch_sc")))))
+    (a2d:set-cfg 'dim-txt-h          (max 1.5  (min 8.0  (atof (get_tile "eb_dim_txth")))))
+    (a2d:set-cfg 'dim-min-gap-mm     (max 4.0  (min 40.0 (atof (get_tile "eb_dim_gap")))))
   )
 
   (defun add-section-from-pt (px py / uMin uSpan vMin vSpan scl offX offY ih u v ax coord lbl newSec)
@@ -842,7 +856,8 @@
            (set_tile \"pop_dim_preset\" \"0\")
            (read-cfg-from-ui) (refresh-previews)")
         (foreach k '("pop_dim_style" "tog_dim_prim" "tog_dim_sec" "tog_dim_det" "tog_dim_hole"
-                     "tog_lead_on" "pop_lead_mode" "tog_lead_prim" "tog_lead_sec" "tog_lead_dedup" "tog_lead_bom")
+                     "tog_lead_on" "pop_lead_mode" "tog_lead_prim" "tog_lead_sec" "tog_lead_dedup" "tog_lead_bom"
+                     "eb_ms_gap" "eb_pack_gap" "eb_clust_gap" "eb_hatch_sc" "eb_dim_txth" "eb_dim_gap")
           (action_tile k "(read-cfg-from-ui) (refresh-previews)")
         )
 

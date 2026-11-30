@@ -175,6 +175,22 @@ a2d_main_dialog : dialog {
       }
 
       : boxed_column {
+        label = "Spacing & Drafting Tuning";
+        : row {
+          : edit_box { key = "eb_ms_gap";    label = "3D-2D Gap:"; edit_width = 5; }
+          : edit_box { key = "eb_pack_gap";  label = "Sheet Gap:"; edit_width = 5; }
+        }
+        : row {
+          : edit_box { key = "eb_clust_gap"; label = "Clust Gap:"; edit_width = 5; }
+          : edit_box { key = "eb_hatch_sc";  label = "Hatch Sc:";  edit_width = 5; }
+        }
+        : row {
+          : edit_box { key = "eb_dim_txth";  label = "Dim Txt H:"; edit_width = 5; }
+          : edit_box { key = "eb_dim_gap";   label = "Dim Gap:";   edit_width = 5; }
+        }
+      }
+
+      : boxed_column {
         label = "Standalone Toolset Launchers";
         : row {
           : button { key = "btn_tool_proj";  label = "Project 2D";  width = 18; }

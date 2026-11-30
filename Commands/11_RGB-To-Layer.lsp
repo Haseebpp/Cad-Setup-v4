@@ -13,12 +13,13 @@
 ;;;            and Linetype / Lineweight / Transparency set to ByBlock FIRST,
 ;;;            queuing any matched HATCH entities for Step 3.
 ;;;   Step 3 — Convert all queued HATCH entities one by one (with full error
-;;;            isolation & .pat pre-validation): existing SOLID hatches keep
-;;;            their SOLID type untouched; patterned/gradient hatches convert
-;;;            to layer pattern/scale (x CANNOSCALE)/rotation ("NONE" or
-;;;            missing .pat -> SOLID). All hatches get Color ByLayer and
-;;;            Linetype / Lineweight / Transparency ByBlock (NO draw order
-;;;            changes, ZERO entmod on AcDbHatch).
+;;;            isolation & .pat pre-validation): existing SOLID hatches are
+;;;            left untouched (keep SOLID, Color ByLayer & ByBlock props from
+;;;            Step 2); non-SOLID / gradient hatches convert to layer pattern/
+;;;            scale (x CANNOSCALE)/rotation ("NONE" or missing .pat -> SOLID)
+;;;            with Color ACI 8, Transparency 50%, Linetype/Lineweight ByBlock,
+;;;            and cleared background fill (NO draw order changes, ZERO entmod
+;;;            on AcDbHatch).
 ;;;
 ;;; Portability: Works standalone via APPLOAD on any AutoCAD workstation and
 ;;;              also auto-loads cleanly via Cad-Setup-v4 Autorun.lsp.
@@ -799,8 +800,8 @@
             (set_tile "chk_blocks"  (if includeBlocks  "1" "0"))
             (set_tile "chk_hatches" (if convertHatches "1" "0"))
             (set_tile "lbl_hatch_info"
-              (strcat "All Objects: Color ByLayer, Ltype/Lwt/Transp ByBlock | Hatches: Scale x CANNOSCALE ("
-                      annoName " = " (rtos annoRatio 2 2) "x), SOLID kept"))
+              (strcat "Non-SOLID Hatches: Scale x CANNOSCALE (" annoName " = " (rtos annoRatio 2 2)
+                      "x), ACI 8, Transp 50% | SOLID Hatches: untouched (ByLayer)"))
             (_RefreshUi sourceTag)
 
             (action_tile "chk_blocks"  "(setq includeBlocks  (= $value \"1\"))")
@@ -1198,33 +1199,48 @@
   )
 )
 
-;; _R2L:SetEntityColorByLayer - Pure ActiveX Color = ByLayer (ZERO entmod on HATCH)
-(defun _R2L:SetEntityColorByLayer (obj / tcObj)
+;; _R2L:SetEntityTransparencyValue - Pure ActiveX transparency setter ("ByBlock", "ByLayer", or "0".."90")
+(defun _R2L:SetEntityTransparencyValue (obj strVal / res)
+  (if (and obj (not (vl-catch-all-error-p obj)) (= (type obj) 'VLA-OBJECT) (= (type strVal) 'STR))
+    (progn
+      (setq res (vl-catch-all-apply 'vlax-put-property (list obj 'EntityTransparency strVal)))
+      (if (vl-catch-all-error-p res)
+        (vl-catch-all-apply 'vlax-put-property (list obj 'Transparency strVal))
+      )
+    )
+  )
+)
+
+;; _R2L:SetEntityColorAci - Pure ActiveX Color = ACI integer (ZERO entmod on HATCH)
+(defun _R2L:SetEntityColorAci (obj aciCol / tcObj)
   (if (and obj (not (vl-catch-all-error-p obj)) (= (type obj) 'VLA-OBJECT))
     (progn
       (setq tcObj (vl-catch-all-apply 'vla-get-TrueColor (list obj)))
       (if (and tcObj (not (vl-catch-all-error-p tcObj)))
-        (if (or (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-ColorMethod (list tcObj 192))) ;; acColorMethodByLayer = 192
+        (if (or (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-ColorMethod (list tcObj 195))) ;; acColorMethodByACI = 195
+                (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-ColorIndex  (list tcObj aciCol)))
                 (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-TrueColor   (list obj tcObj))))
-          (vl-catch-all-apply 'vla-put-Color (list obj 256))
+          (vl-catch-all-apply 'vla-put-Color (list obj aciCol))
         )
-        (vl-catch-all-apply 'vla-put-Color (list obj 256))
+        (vl-catch-all-apply 'vla-put-Color (list obj aciCol))
       )
     )
   )
 )
 
 ;; _R2L:ConvertHatchFromRow - Crash-proof hatch pattern & style converter (Step 3).
-;; Assumes Step 2 already assigned the entity to its target layer; re-verifies layer safely.
+;; Assumes Step 2 already assigned the entity to its target layer (Color ByLayer, ByBlock props).
 ;;   - Pure ActiveX ONLY (ZERO entmod on AcDbHatch)
 ;;   - Validates write-enabled, non-erased, NumberOfLoops > 0 BEFORE touching pattern
-;;   - Existing SOLID hatches (non-gradient) keep SOLID type untouched (Color ByLayer + ByBlock props)
-;;   - Uses pre-validated patType (1=PreDefined, 2=Custom, nil=missing -> SOLID)
-;;   - Pattern: Col 7 ("NONE" or empty -> "SOLID"; missing/failed -> "SOLID" + warning)
-;;   - Scale: Col 8 * annoRatio (literal Col 8 if hatch is already annotative)
-;;   - Rotation: Col 9 degrees -> radians
-;;   - Converts Gradient hatches (HatchObjectType 1 -> 0) and clears background fill
-;;   - Style: Color = ByLayer, Linetype/Lineweight/Transparency = ByBlock (NO draw order change)
+;;   - Existing SOLID hatches (non-gradient): untouched in Step 3 (keep SOLID, Color ByLayer, ByBlock)
+;;   - Non-SOLID / Gradient hatches:
+;;       * Uses pre-validated patType (1=PreDefined, 2=Custom, nil=missing -> SOLID)
+;;       * Pattern: Col 7 ("NONE" or empty -> "SOLID"; missing/failed -> "SOLID" + warning)
+;;       * Scale: Col 8 * annoRatio (literal Col 8 if hatch is already annotative)
+;;       * Rotation: Col 9 degrees -> radians
+;;       * Clears background fill & converts Gradient (HatchObjectType 1 -> 0)
+;;       * Style: Color = ACI 8 (Dark Gray), Transparency = 50%, Linetype/Lineweight = ByBlock
+;;         (NO draw order change)
 ;; Returns (list okFlag outcomeTag warnMsg)
 ;;   outcomeTag: 'CONVERTED | 'KEPT_SOLID | 'NONE_TO_SOLID | 'FALLBACK_SOLID | 'SKIPPED_DEGENERATE | 'FAILED
 (defun _R2L:ConvertHatchFromRow (doc ent rowSpec annoRatio patType /
@@ -1256,45 +1272,42 @@
                (not (vl-catch-all-error-p (setq oName (vl-catch-all-apply 'vla-get-ObjectName (list hObj)))))
                (= oName "AcDbHatch"))
         (progn
-          ;; Ensure target layer is set
-          (vl-catch-all-apply 'vla-put-Layer (list hObj targetLay))
-
-          ;; Check loop integrity BEFORE touching pattern/evaluate (0-loop hatches can crash AutoCAD)
-          (setq numLoops (vl-catch-all-apply 'vla-get-NumberOfLoops (list hObj)))
-          (if (or (vl-catch-all-error-p numLoops) (not (numberp numLoops)) (<= numLoops 0))
+          ;; Detect current pattern & gradient state first
+          (setq curPat (vl-catch-all-apply 'vla-get-PatternName (list hObj)))
+          (if (or (vl-catch-all-error-p curPat) (/= (type curPat) 'STR))
+            (setq curPat "")
+            (setq curPat (strcase curPat))
+          )
+          (setq isGrad nil)
+          (if (vlax-property-available-p hObj 'HatchObjectType)
             (progn
-              ;; Degenerate 0-loop hatch: apply safe visual properties ONLY, skip pattern evaluation
-              (_R2L:SetEntityColorByLayer hObj)
-              (_R2L:SetBlockInheritProps hObj)
-              (setq ok      T
-                    outcome 'SKIPPED_DEGENERATE
-                    warnMsg "degenerate hatch (0 loops) — styled only, pattern skipped")
+              (setq setRes (vl-catch-all-apply 'vla-get-HatchObjectType (list hObj)))
+              (if (and (not (vl-catch-all-error-p setRes)) (= setRes 1))
+                (setq isGrad T)
+              )
             )
-            (progn
-              ;; Detect current pattern & gradient state
-              (setq curPat (vl-catch-all-apply 'vla-get-PatternName (list hObj)))
-              (if (or (vl-catch-all-error-p curPat) (/= (type curPat) 'STR))
-                (setq curPat "")
-                (setq curPat (strcase curPat))
-              )
-              (setq isGrad nil)
-              (if (vlax-property-available-p hObj 'HatchObjectType)
-                (progn
-                  (setq setRes (vl-catch-all-apply 'vla-get-HatchObjectType (list hObj)))
-                  (if (and (not (vl-catch-all-error-p setRes)) (= setRes 1))
-                    (setq isGrad T)
-                  )
-                )
-              )
+          )
 
-              ;; Existing SOLID hatch (non-gradient): do NOT convert hatch type!
-              (if (and (not isGrad) (= curPat "SOLID"))
+          ;; Existing SOLID hatch (non-gradient): do NOT touch in Step 3!
+          ;; (Keeps SOLID pattern, Color ByLayer, and ByBlock properties from Step 2.)
+          (if (and (not isGrad) (= curPat "SOLID"))
+            (setq ok      T
+                  outcome 'KEPT_SOLID)
+            (progn
+              ;; Ensure target layer is set
+              (vl-catch-all-apply 'vla-put-Layer (list hObj targetLay))
+
+              ;; Check loop integrity BEFORE touching pattern/evaluate (0-loop hatches can crash AutoCAD)
+              (setq numLoops (vl-catch-all-apply 'vla-get-NumberOfLoops (list hObj)))
+              (if (or (vl-catch-all-error-p numLoops) (not (numberp numLoops)) (<= numLoops 0))
                 (progn
-                  (_R2L:SetEntityColorByLayer hObj)
+                  ;; Degenerate 0-loop non-SOLID hatch: apply safe styling ONLY, skip pattern evaluation
+                  (_R2L:SetEntityColorAci hObj 8)
                   (_R2L:SetBlockInheritProps hObj)
-                  (vl-catch-all-apply 'vla-Update (list hObj))
+                  (_R2L:SetEntityTransparencyValue hObj "50")
                   (setq ok      T
-                        outcome 'KEPT_SOLID)
+                        outcome 'SKIPPED_DEGENERATE
+                        warnMsg "degenerate hatch (0 loops) — styled only, pattern skipped")
                 )
                 (progn
                   ;; Convert gradient to regular hatch before pattern conversion
@@ -1359,10 +1372,11 @@
                     )
                   )
 
-                  ;; Apply hatch styling AFTER pattern conversion (NO draw order change):
-                  ;; Color = ByLayer, Linetype/Lineweight/Transparency = ByBlock
-                  (_R2L:SetEntityColorByLayer hObj)
+                  ;; Apply styling for converted non-SOLID hatches (NO draw order change):
+                  ;; Color = ACI 8 (Dark Gray), Linetype/Lineweight = ByBlock, Transparency = 50%
+                  (_R2L:SetEntityColorAci hObj 8)
                   (_R2L:SetBlockInheritProps hObj)
+                  (_R2L:SetEntityTransparencyValue hObj "50")
                   (vl-catch-all-apply 'vla-Update (list hObj))
 
                   (setq ok T)

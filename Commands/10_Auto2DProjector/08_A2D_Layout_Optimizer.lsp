@@ -930,7 +930,10 @@
 
   ;; Anchor 1:1 Model Space arrangement cleanly below (-Y) all 3D geometry
   (setq msX0 (if *A2D-MS2D-NEXT-X* (max (car minP) *A2D-MS2D-NEXT-X*) (car minP))
-        msY0 (- globalMin3dY (max (* 1.35 (max spanX spanY spanZ)) (* 95.0 uScale)) msTotalHEst))
+        msY0 (- globalMin3dY
+                (max (* (max 0.2 (a2d:cfg-or 'ms-model-gap-ratio 1.35)) (max spanX spanY spanZ))
+                     (* 95.0 uScale))
+                msTotalHEst))
 
   ;; 1. Position Locked Primary Orthographic + Isometric Views at 1:1
   (if (= projAngle 3)

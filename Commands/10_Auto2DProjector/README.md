@@ -7,8 +7,7 @@ A complete, pure-native AutoCAD 3D-to-2D/3D engineering drafting system featurin
 | Command | Role | Description |
 | :--- | :--- | :--- |
 | **`A2D`** / **`AUTO2D`** | Master DCL Dashboard | Opens the 4-zone interactive UI with live assembly preview, live sheet-packing/density preview, CSV profile switcher, and CAD pickers (`Config/A2D_Settings.csv`). |
-| **`A2D-AUTO`** / **`AUTO2DNATIVE`** | Dedicated Full Automation | Runs the adaptive math & automation pipeline using its own isolated configuration (`Config/a2d-auto_settings.csv`): PickFirst/Auto-All selection, 3D solid clustering, PCA/GCI complexity adaptation, bilateral symmetry view rules, multi-plane DBSCAN details, optimal paper selection, and CSV research telemetry (`Logs/a2d-auto_telemetry.csv`). |
-| **`A2D-AUTO-CFG`** | A2D-AUTO Config & Profiles | Opens `Config/a2d-auto_settings.csv` in Excel, switches `A2D-AUTO` research profiles (`Profile_Auto_Balanced`, `Profile_Shop_Dense`, `Profile_Research_Lab`), or reloads/inspects active `A2D-AUTO` settings. |
+| **`A2D-AUTO`** / **`AUTO2DNATIVE`** | Dedicated Full Automation | Runs the adaptive math & automation pipeline using `Config/A2D_Settings.csv`: PickFirst/Auto-All selection, 3D solid clustering, PCA/GCI complexity adaptation, bilateral symmetry view rules, multi-plane DBSCAN details, optimal paper selection, and CSV research telemetry (`Logs/a2d-auto_telemetry.csv`). |
 | **`A2D-STEP`** | Guided Step-by-Step | Walks stage-by-stage (Views -> Sections -> Details -> Dimensions -> Leaders -> Sheets) with interactive post-step `AddSection` / `AddDetailBox` / `RebuildSheets`. |
 | **`A2D-PROJ`** | Projection Toolset | Projects selected 3D block(s)/solid(s) into 1:1 Model Space views (`Front`, `Top`, `Right`, `Left`, `Back`, `Bottom`, `Iso`, `AllPrimary`) tagged with `A2D_VIEW_META`. |
 | **`A2D-SECT`** | Section Cut Toolset | Click any 1:1 view (or 3D solid) to cut `AxisX`, `AxisY`, `PlanZ`, or angled `2Points` ACIS sections with `Flip` and 1:1 ANSI31 hatch. |
@@ -21,7 +20,6 @@ A complete, pure-native AutoCAD 3D-to-2D/3D engineering drafting system featurin
 
 ## CSV Configuration Files (`Config/`)
 
-- **`Config/a2d-auto_settings.csv`**: Dedicated configuration & research workbench for **`A2D-AUTO`** / **`AUTO2DNATIVE`** (reloaded live on every `A2D-AUTO` run; includes `AutoPipeline`, `AutoMath`, symmetry/GCI weights, adaptive budgets, multi-plane details, datum saliency, optimizer energy weights, and telemetry logging).
-- **`Config/A2D_Settings.csv`**: Interactive suite & DCL dashboard decisions and named profiles (`Current`, `Profile_Auto_A1`, `Profile_Shop_A3`, `Profile_Joinery_Dense`). Editable in Excel and synced two-way via DCL (`Save CSV`, `Reload CSV`, `Open in Excel`, `Import/Export CSV`).
+- **`Config/A2D_Settings.csv`**: Unified configuration & profile table for all commands (`A2D`, `A2D-AUTO`, `A2S`/`A2B`, etc.) with named profiles (`Current`, `Profile_Auto_Balanced`, `Profile_Shop_Dense`, `Profile_Research_Lab`). Editable in Excel and synced two-way via DCL (`Save CSV`, `Reload CSV`, `Open in Excel`, `Import/Export CSV`), and reloaded live on every `A2D-AUTO`/`A2S`/`A2B` run.
 - **`Config/A2D_PaperSizes.csv`**: ISO A0-A4 (Landscape/Portrait), ANSI D, and `CUSTOM` dimensions, margins, titleblock box, and `"DWG To PDF.pc3"` canonical media names.
 - **`Config/A2D_Layers.csv`**: Dedicated `A2D-*` layer styles (`A2D-VISIBLE`..`A2D-VPFRAME`) with `FreezeIn3D` control so `<Base>_3D` viewports freeze 2D outputs cleanly without hiding 3D solids.

@@ -254,7 +254,7 @@
                 cylFront    (algo:detect-cylinders features 'XZ asmSpan)
                 cylTop      (algo:detect-cylinders features 'XY asmSpan))
 
-          ;; 2a. A2D-AUTO Mathematical Adaptation Rules (driven by Config/a2d-auto_settings.csv)
+          ;; 2a. A2D-AUTO Mathematical Adaptation Rules (driven by Config/A2D_Settings.csv)
           (if isAutoMode
             (progn
               (setq enViews (mapcar 'strcase (a2d:pipe-split (a2d:cfg 'views-enabled))))
@@ -616,7 +616,7 @@
 
 ;; Reusable Pipeline Runner (called by C:A2D-AUTO, C:AUTO2DNATIVE, C:A2D-STEP, and C:A2D DCL)
 ;; When (cdr (assoc 'auto-mode jobOverrides)) is T:
-;;   - Loads Config/a2d-auto_settings.csv via (a2d:begin-auto-cfg) and restores in clean-up / *error*
+;;   - Loads Config/A2D_Settings.csv via (a2d:begin-auto-cfg) and restores in clean-up / *error*
 ;;   - Honors auto-select-mode (PICKFIRST_OR_PROMPT | AUTO_ALL | PROMPT)
 ;;   - Runs 3D spatial clustering on disconnected loose solid groups when auto-cluster-loose=1
 (defun a2d:run-pipeline (preSelectedEnts jobOverrides /

@@ -41,6 +41,7 @@
   ("MIRRTEXT"           0          "Drafting"    "Keep text legible and un-mirrored when mirroring")
   ("EDGEMODE"           1          "Drafting"    "Trim/Extend to implied intersecting boundary edges")
   ("DYNMODE"            3          "Drafting"    "Full Dynamic Input (pointer & dimensional input)")
+  ("QPMODE"             1          "Drafting"    "Quick Properties palette ON for selected objects")
   ("DRAGMODE"           2          "Drafting"    "Automatic continuous dynamic dragging")
   ("SNAPSTYLE"          0          "Drafting"    "Standard 2D rectangular grid layout")
 
@@ -57,7 +58,7 @@
   ;; -------------------------------------------------------------------------
   ("OSMODE"             15871      "Snaps"       "All snaps enabled except Nearest (End, Mid, Cen, Node, Quad, Int, Ins, Perp, Tan, GCen, App, Ext, Par)")
   ("OSOPTIONS"          7          "Snaps"       "Suppress OSNAP on hatches and underlays for speed")
-  ("GRIDMODE"           1          "Snaps"       "Background drafting grid display ON")
+  ("GRIDMODE"           0          "Snaps"       "Background drafting grid display OFF")
   ("SNAPMODE"           0          "Snaps"       "Snap to grid cursor lock OFF")
   ("ORTHOMODE"          1          "Snaps"       "Orthographic 90° constraint ON")
 
@@ -75,6 +76,7 @@
   ("CELTYPE"            "BYLAYER"  "Display"     "Current entity linetype ByLayer")
   ("DRAWORDERCTL"       3          "Display"     "Full draw order display inheritance enabled")
   ("LAYLOCKFADECTL"     50         "Display"     "50% contrast dimming on locked background layers")
+  ("XCLIPFRAME"         0          "Display"     "Hide XREF clipping boundaries (OFF)")
 
   ;; -------------------------------------------------------------------------
   ;; 6. Performance & Visual Optimization

@@ -197,14 +197,178 @@
   (princ)
 )
 
+;; --------------------------------------------------------------------------
+;; DSL Helpers : Midpoint (EQ/EQ) Detection & Distance Multiplier Assignment
+;; --------------------------------------------------------------------------
+
+;; CadSetup:DSL:GetEntBBox - Safe ActiveX bounding box ((minX minY minZ) (maxX maxY maxZ))
+(defun CadSetup:DSL:GetEntBBox (ename / obj res pMin pMax)
+  (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list ename)))
+  (if (and obj (not (vl-catch-all-error-p obj)))
+    (progn
+      (setq res (vl-catch-all-apply 'vla-getboundingbox (list obj 'pMin 'pMax)))
+      (if (and (not (vl-catch-all-error-p res)) pMin pMax)
+        (list (vlax-safearray->list pMin) (vlax-safearray->list pMax))
+        nil
+      )
+    )
+    nil
+  )
+)
+
+;; CadSetup:DSL:HasMidVertex - T if ename has a vertex/endpoint within midTol of midVal on axis (0=X, 1=Y)
+(defun CadSetup:DSL:HasMidVertex (ename axis midVal midTol / ed etype found pair vEnt vEd sp ep)
+  (setq ed    (entget ename)
+        etype (if ed (cdr (assoc 0 ed)) "")
+        found nil)
+  (cond
+    ((= etype "LINE")
+     (if (or (<= (abs (- (nth axis (cdr (assoc 10 ed))) midVal)) midTol)
+             (<= (abs (- (nth axis (cdr (assoc 11 ed))) midVal)) midTol))
+       (setq found T)
+     )
+    )
+    ((= etype "LWPOLYLINE")
+     (foreach pair ed
+       (if (and (not found) (= (car pair) 10))
+         (if (<= (abs (- (nth axis (cdr pair)) midVal)) midTol)
+           (setq found T)
+         )
+       )
+     )
+    )
+    ((= etype "POLYLINE")
+     (setq vEnt (entnext ename))
+     (while (and vEnt (not found) (/= (cdr (assoc 0 (setq vEd (entget vEnt)))) "SEQEND"))
+       (if (and (= (cdr (assoc 0 vEd)) "VERTEX")
+                (assoc 10 vEd)
+                (<= (abs (- (nth axis (cdr (assoc 10 vEd))) midVal)) midTol))
+         (setq found T)
+       )
+       (setq vEnt (entnext vEnt))
+     )
+    )
+    ((= etype "ARC")
+     (setq sp (vl-catch-all-apply 'vlax-curve-getStartPoint (list ename))
+           ep (vl-catch-all-apply 'vlax-curve-getEndPoint (list ename)))
+     (if (or (and sp (not (vl-catch-all-error-p sp)) (<= (abs (- (nth axis sp) midVal)) midTol))
+             (and ep (not (vl-catch-all-error-p ep)) (<= (abs (- (nth axis ep) midVal)) midTol)))
+       (setq found T)
+     )
+    )
+    ((= etype "SPLINE")
+     (foreach pair ed
+       (if (and (not found) (member (car pair) '(10 11)))
+         (if (<= (abs (- (nth axis (cdr pair)) midVal)) midTol)
+           (setq found T)
+         )
+       )
+     )
+    )
+    ((= etype "MLINE")
+     (foreach pair ed
+       (if (and (not found) (= (car pair) 11))
+         (if (<= (abs (- (nth axis (cdr pair)) midVal)) midTol)
+           (setq found T)
+         )
+       )
+     )
+    )
+    ((member etype '("SOLID" "3DFACE" "TRACE"))
+     (foreach code '(10 11 12 13)
+       (if (and (not found) (assoc code ed))
+         (if (<= (abs (- (nth axis (cdr (assoc code ed))) midVal)) midTol)
+           (setq found T)
+         )
+       )
+     )
+    )
+    ((= etype "DIMENSION")
+     (foreach code '(10 13 14)
+       (if (and (not found) (assoc code ed))
+         (if (<= (abs (- (nth axis (cdr (assoc code ed))) midVal)) midTol)
+           (setq found T)
+         )
+       )
+     )
+    )
+  )
+  found
+)
+
+;; CadSetup:DSL:SetActionMultiplier - Sets Distance Multiplier (e.g. 0.5) on a Dynamic Block action
+(defun CadSetup:DSL:SetActionMultiplier (actEnt mult / ed)
+  (if (and actEnt (entget actEnt))
+    (progn
+      ;; Primary: AutoCAD property system (2012+)
+      (vl-catch-all-apply 'setpropertyvalue (list actEnt "DistanceMultiplier" mult))
+      ;; Fallback: DXF group code 141 (Distance Multiplier on Move/Stretch actions)
+      (setq ed (entget actEnt))
+      (if (and ed (assoc 141 ed) (> (abs (- (cdr (assoc 141 ed)) mult)) 1e-6))
+        (entmod (subst (cons 141 mult) (assoc 141 ed) ed))
+      )
+    )
+  )
+)
+
+;; CadSetup:DSL:ClassifyAxis - Splits block geometry on one axis (0=X, 1=Y) into:
+;;   (list ssRigid ssMidVert ssOuter)
+;;   - ssRigid   : Compact entities centered at totalSpan/2 -> 0.5x Move (excluded from 1.0x Stretch)
+;;   - ssMidVert : Spanning entities with vertices at totalSpan/2 -> 0.5x Stretch
+;;   - ssOuter   : All non-rigid entities -> eligible for 1.0x outer Stretch
+(defun CadSetup:DSL:ClassifyAxis (ssGeom axis totalSpan midTol
+                                  / midVal ssRigid ssMidVert ssOuter i e ebbox eMin eMax eCenter eSpan)
+  (setq midVal    (/ totalSpan 2.0)
+        ssRigid   (ssadd)
+        ssMidVert (ssadd)
+        ssOuter   (ssadd)
+        i         0)
+  (if ssGeom
+    (while (< i (sslength ssGeom))
+      (setq e     (ssname ssGeom i)
+            ebbox (CadSetup:DSL:GetEntBBox e))
+      (if ebbox
+        (progn
+          (setq eMin    (nth axis (car ebbox))
+                eMax    (nth axis (cadr ebbox))
+                eCenter (/ (+ eMin eMax) 2.0)
+                eSpan   (- eMax eMin))
+          ;; Centered rigid interior feature: centered within midTol, fits inside middle half (< 50% span),
+          ;; and does not touch outer edges (protects outer/inset frames from being moved rigidly)
+          (if (and (<= (abs (- eCenter midVal)) midTol)
+                   (< eSpan (* 0.5 totalSpan))
+                   (> eMin midTol)
+                   (< eMax (- totalSpan midTol)))
+            (ssadd e ssRigid)
+            (progn
+              (ssadd e ssOuter)
+              (if (CadSetup:DSL:HasMidVertex e axis midVal midTol)
+                (ssadd e ssMidVert)
+              )
+            )
+          )
+        )
+        (ssadd e ssOuter)
+      )
+      (setq i (1+ i))
+    )
+  )
+  (list ssRigid ssMidVert ssOuter)
+)
+
 ;; DSL : Dynamic Stretch Linear - Creates base block via BlockInPlace (Bottom-Left)
-;; and attaches Width & Height linear stretch (+ optional Top-Right Rotation grip).
+;; and attaches Width & Height linear stretch (+ optional EQ/EQ midpoint centering
+;; via 0.5x Distance Multiplier + optional Top-Right Rotation grip).
 (defun c:DSL (/ *error* ss bbox minPt maxPt basePt w h tol dimOffset
                 blkName oldCmd oldAtt oldOsm oldBlkLock oldCmdDia oldActionBar
-                addRot rotChoice
+                addEq eqChoice addRot rotChoice eqReport
+                midTolX midTolY ssGeom clsX clsY
+                ssRigidX ssMidVertX ssOuterX hasEqX
+                ssRigidY ssMidVertY ssOuterY hasEqY
                 ptCenter ptTopRight ptLabelRot ptActRot ptRotSel1 ptRotSel2 entBeforeRot pRot
-                ptLabelX ptFrameX1 ptFrameX2 ptActX entBefore pX
-                ptLabelY ptFrameY1 ptFrameY2 ptActY pY newEnt)
+                ptLabelX ptFrameX1 ptFrameX2 ptActX ptMidFrameX1 ptMidFrameX2 ptActMidMoveX ptActMidStretchX
+                ptLabelY ptFrameY1 ptFrameY2 ptActY ptMidFrameY1 ptMidFrameY2 ptActMidMoveY ptActMidStretchY
+                entBefore entActBefore pX pY newEnt)
   (defun *error* (msg)
     ;; If trapped inside Block Editor on failure, close and discard
     (if (and (getvar "BLOCKEDITOR") (= (getvar "BLOCKEDITOR") 1))
@@ -248,6 +412,11 @@
           (if (or (<= w 0.001) (<= h 0.001))
             (princ "\n[DSL] Error: Objects must have 2D extent (Width and Height > 0.001).")
             (progn
+              ;; Optional EQ/EQ midpoint centering prompt (default Yes)
+              (initget "Yes No")
+              (setq eqChoice (getkword "\nKeep midpoints centered (EQ/EQ)? [Yes/No] <Yes>: "))
+              (setq addEq (or (null eqChoice) (= (strcase eqChoice) "YES")))
+
               ;; Optional Top-Right Rotation grip prompt (default No to keep pure 2-axis stretch fast)
               (initget "Yes No")
               (setq rotChoice (getkword "\nInclude Top-Right Rotation grip? [Yes/No] <No>: "))
@@ -267,7 +436,11 @@
 
                   ;; Prepare dynamic block parameters & action geometry (inside Block Editor, basePt is at 0,0,0)
                   (setq tol       0.001
-                        dimOffset (max 1.0 (* 0.08 (max w h))))
+                        dimOffset (max 1.0 (* 0.08 (max w h)))
+                        midTolX   (max 0.01 (* 0.01 w))
+                        midTolY   (max 0.01 (* 0.01 h))
+                        hasEqX    nil
+                        hasEqY    nil)
 
                   (if addRot
                     (setq ptCenter   (list (/ w 2.0) (/ h 2.0) 0.0)
@@ -278,17 +451,25 @@
                           ptRotSel2  (list (+ w (* 2.0 dimOffset)) (+ h (* 2.0 dimOffset)) 0.0))
                   )
 
-                  ;; Horizontal (Width) Stretch along bottom edge
-                  (setq ptLabelX  (list (/ w 2.0) (- 0.0 dimOffset) 0.0)
-                        ptFrameX1 (list (- (/ w 2.0) tol) (- 0.0 tol) 0.0)
-                        ptFrameX2 (list (+ w tol) (+ h tol) 0.0)
-                        ptActX    (list (* 0.75 w) (* -1.5 dimOffset) 0.0))
+                  ;; Horizontal (Width) Stretch & optional 0.5x EQ/EQ geometry along bottom edge
+                  (setq ptLabelX         (list (/ w 2.0) (- 0.0 dimOffset) 0.0)
+                        ptFrameX1        (list (- (/ w 2.0) tol) (- 0.0 tol) 0.0)
+                        ptFrameX2        (list (+ w tol) (+ h tol) 0.0)
+                        ptActX           (list (* 0.75 w) (* -1.5 dimOffset) 0.0)
+                        ptMidFrameX1     (list (- (/ w 2.0) midTolX) (- 0.0 tol) 0.0)
+                        ptMidFrameX2     (list (+ (/ w 2.0) midTolX) (+ h tol) 0.0)
+                        ptActMidStretchX (list (* 0.5 w) (* -1.5 dimOffset) 0.0)
+                        ptActMidMoveX    (list (* 0.25 w) (* -1.5 dimOffset) 0.0))
 
-                  ;; Vertical (Height) Stretch along left edge
-                  (setq ptLabelY  (list (- 0.0 dimOffset) (/ h 2.0) 0.0)
-                        ptFrameY1 (list (- 0.0 tol) (- (/ h 2.0) tol) 0.0)
-                        ptFrameY2 (list (+ w tol) (+ h tol) 0.0)
-                        ptActY    (list (* -1.5 dimOffset) (* 0.75 h) 0.0))
+                  ;; Vertical (Height) Stretch & optional 0.5x EQ/EQ geometry along left edge
+                  (setq ptLabelY         (list (- 0.0 dimOffset) (/ h 2.0) 0.0)
+                        ptFrameY1        (list (- 0.0 tol) (- (/ h 2.0) tol) 0.0)
+                        ptFrameY2        (list (+ w tol) (+ h tol) 0.0)
+                        ptActY           (list (* -1.5 dimOffset) (* 0.75 h) 0.0)
+                        ptMidFrameY1     (list (- 0.0 tol) (- (/ h 2.0) midTolY) 0.0)
+                        ptMidFrameY2     (list (+ w tol) (+ (/ h 2.0) midTolY) 0.0)
+                        ptActMidStretchY (list (* -1.5 dimOffset) (* 0.5 h) 0.0)
+                        ptActMidMoveY    (list (* -1.5 dimOffset) (* 0.25 h) 0.0))
 
                   ;; Lock BACTIONBARMODE=0, unlock BEDIT, suppress dialogs
                   (if (getvar 'bactionbarmode) (setvar 'bactionbarmode 0))
@@ -304,6 +485,38 @@
                                (list (* -3.5 dimOffset) (* -3.5 dimOffset) 0.0)
                                (list (+ w (* 3.5 dimOffset)) (+ h (* 3.5 dimOffset)) 0.0))
 
+                      ;; Detect midpoint geometry on X & Y BEFORE adding any parameters/actions
+                      (if addEq
+                        (progn
+                          (setq ssGeom (ssget "_C"
+                                              (list (- 0.0 dimOffset) (- 0.0 dimOffset) 0.0)
+                                              (list (+ w dimOffset) (+ h dimOffset) 0.0)))
+                          (if ssGeom
+                            (progn
+                              (setq clsX       (CadSetup:DSL:ClassifyAxis ssGeom 0 w midTolX)
+                                    ssRigidX   (nth 0 clsX)
+                                    ssMidVertX (nth 1 clsX)
+                                    ssOuterX   (nth 2 clsX)
+                                    hasEqX     (or (> (sslength ssRigidX) 0) (> (sslength ssMidVertX) 0)))
+
+                              (setq clsY       (CadSetup:DSL:ClassifyAxis ssGeom 1 h midTolY)
+                                    ssRigidY   (nth 0 clsY)
+                                    ssMidVertY (nth 1 clsY)
+                                    ssOuterY   (nth 2 clsY)
+                                    hasEqY     (or (> (sslength ssRigidY) 0) (> (sslength ssMidVertY) 0)))
+
+                              ;; Shift 1.0x outer stretch frames past the midpoint band on axes with EQ/EQ
+                              (if hasEqX
+                                (setq ptFrameX1 (list (+ (/ w 2.0) midTolX tol) (- 0.0 tol) 0.0))
+                              )
+                              (if hasEqY
+                                (setq ptFrameY1 (list (- 0.0 tol) (+ (/ h 2.0) midTolY tol) 0.0))
+                              )
+                            )
+                          )
+                        )
+                      )
+
                       ;; 1. Optional Rotation Parameter ("Angle") centered at (W/2, H/2, 0)
                       (setq pRot nil)
                       (if addRot
@@ -316,7 +529,7 @@
                         )
                       )
 
-                      ;; 2. Horizontal Linear Parameter ("Width")
+                      ;; 2. Horizontal Linear Parameter ("Width") + 1.0x Outer Stretch + optional 0.5x EQ/EQ
                       (setq entBefore (entlast))
                       (if (not (vl-cmdf "._BPARAMETER" "_Linear" "_Name" "Width" '(0.0 0.0 0.0) (list w 0.0 0.0) ptLabelX 1))
                         (command "._BPARAMETER" "_Linear" '(0.0 0.0 0.0) (list w 0.0 0.0) ptLabelX 1)
@@ -324,16 +537,63 @@
                       (setq pX (entlast))
 
                       (if (and pX (not (eq pX entBefore)))
-                        (command "._BACTIONTOOL" "_Stretch"
-                                 (list pX (list (/ w 2.0) 0.0 0.0))
-                                 (list w 0.0 0.0)
-                                 ptFrameX1
-                                 ptFrameX2
-                                 "_C" ptFrameX1 ptFrameX2 ""
-                                 ptActX)
+                        (progn
+                          (if hasEqX
+                            (progn
+                              ;; 1.0x Outer Stretch excluding rigid centered entities
+                              (if (and ssOuterX (> (sslength ssOuterX) 0))
+                                (command "._BACTIONTOOL" "_Stretch"
+                                         (list pX (list (/ w 2.0) 0.0 0.0))
+                                         (list w 0.0 0.0)
+                                         ptFrameX1
+                                         ptFrameX2
+                                         ssOuterX ""
+                                         ptActX)
+                              )
+                              ;; 0.5x Move for centered rigid entities
+                              (if (and ssRigidX (> (sslength ssRigidX) 0))
+                                (progn
+                                  (setq entActBefore (entlast))
+                                  (command "._BACTIONTOOL" "_Move"
+                                           (list pX (list (/ w 2.0) 0.0 0.0))
+                                           (list w 0.0 0.0)
+                                           ssRigidX ""
+                                           ptActMidMoveX)
+                                  (if (not (eq (entlast) entActBefore))
+                                    (CadSetup:DSL:SetActionMultiplier (entlast) 0.5)
+                                  )
+                                )
+                              )
+                              ;; 0.5x Stretch for midpoint vertices on spanning entities
+                              (if (and ssMidVertX (> (sslength ssMidVertX) 0))
+                                (progn
+                                  (setq entActBefore (entlast))
+                                  (command "._BACTIONTOOL" "_Stretch"
+                                           (list pX (list (/ w 2.0) 0.0 0.0))
+                                           (list w 0.0 0.0)
+                                           ptMidFrameX1
+                                           ptMidFrameX2
+                                           ssMidVertX ""
+                                           ptActMidStretchX)
+                                  (if (not (eq (entlast) entActBefore))
+                                    (CadSetup:DSL:SetActionMultiplier (entlast) 0.5)
+                                  )
+                                )
+                              )
+                            )
+                            ;; Standard 1.0x Stretch when no X-midpoint geometry detected or EQ/EQ disabled
+                            (command "._BACTIONTOOL" "_Stretch"
+                                     (list pX (list (/ w 2.0) 0.0 0.0))
+                                     (list w 0.0 0.0)
+                                     ptFrameX1
+                                     ptFrameX2
+                                     "_C" ptFrameX1 ptFrameX2 ""
+                                     ptActX)
+                          )
+                        )
                       )
 
-                      ;; 3. Vertical Linear Parameter ("Height")
+                      ;; 3. Vertical Linear Parameter ("Height") + 1.0x Outer Stretch + optional 0.5x EQ/EQ
                       (setq entBefore (entlast))
                       (if (not (vl-cmdf "._BPARAMETER" "_Linear" "_Name" "Height" '(0.0 0.0 0.0) (list 0.0 h 0.0) ptLabelY 1))
                         (command "._BPARAMETER" "_Linear" '(0.0 0.0 0.0) (list 0.0 h 0.0) ptLabelY 1)
@@ -341,13 +601,60 @@
                       (setq pY (entlast))
 
                       (if (and pY (not (eq pY entBefore)))
-                        (command "._BACTIONTOOL" "_Stretch"
-                                 (list pY (list 0.0 (/ h 2.0) 0.0))
-                                 (list 0.0 h 0.0)
-                                 ptFrameY1
-                                 ptFrameY2
-                                 "_C" ptFrameY1 ptFrameY2 ""
-                                 ptActY)
+                        (progn
+                          (if hasEqY
+                            (progn
+                              ;; 1.0x Outer Stretch excluding rigid centered entities
+                              (if (and ssOuterY (> (sslength ssOuterY) 0))
+                                (command "._BACTIONTOOL" "_Stretch"
+                                         (list pY (list 0.0 (/ h 2.0) 0.0))
+                                         (list 0.0 h 0.0)
+                                         ptFrameY1
+                                         ptFrameY2
+                                         ssOuterY ""
+                                         ptActY)
+                              )
+                              ;; 0.5x Move for centered rigid entities
+                              (if (and ssRigidY (> (sslength ssRigidY) 0))
+                                (progn
+                                  (setq entActBefore (entlast))
+                                  (command "._BACTIONTOOL" "_Move"
+                                           (list pY (list 0.0 (/ h 2.0) 0.0))
+                                           (list 0.0 h 0.0)
+                                           ssRigidY ""
+                                           ptActMidMoveY)
+                                  (if (not (eq (entlast) entActBefore))
+                                    (CadSetup:DSL:SetActionMultiplier (entlast) 0.5)
+                                  )
+                                )
+                              )
+                              ;; 0.5x Stretch for midpoint vertices on spanning entities
+                              (if (and ssMidVertY (> (sslength ssMidVertY) 0))
+                                (progn
+                                  (setq entActBefore (entlast))
+                                  (command "._BACTIONTOOL" "_Stretch"
+                                           (list pY (list 0.0 (/ h 2.0) 0.0))
+                                           (list 0.0 h 0.0)
+                                           ptMidFrameY1
+                                           ptMidFrameY2
+                                           ssMidVertY ""
+                                           ptActMidStretchY)
+                                  (if (not (eq (entlast) entActBefore))
+                                    (CadSetup:DSL:SetActionMultiplier (entlast) 0.5)
+                                  )
+                                )
+                              )
+                            )
+                            ;; Standard 1.0x Stretch when no Y-midpoint geometry detected or EQ/EQ disabled
+                            (command "._BACTIONTOOL" "_Stretch"
+                                     (list pY (list 0.0 (/ h 2.0) 0.0))
+                                     (list 0.0 h 0.0)
+                                     ptFrameY1
+                                     ptFrameY2
+                                     "_C" ptFrameY1 ptFrameY2 ""
+                                     ptActY)
+                          )
+                        )
                       )
 
                       ;; 4. Rotate Action on "Angle" parameter (if requested)
@@ -375,7 +682,17 @@
                   )
 
                   (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+                  (setq eqReport
+                    (cond
+                      ((and hasEqX hasEqY) " (+ EQ/EQ: W & H)")
+                      (hasEqX              " (+ EQ/EQ: W)")
+                      (hasEqY              " (+ EQ/EQ: H)")
+                      (addEq               " (EQ/EQ: no midpoints detected)")
+                      (T                   "")
+                    )
+                  )
                   (princ (strcat "\n[DSL] Dynamic Stretch Block created: \"" blkName "\" [W: " (rtos w 2 2) " x H: " (rtos h 2 2) "]"
+                                 eqReport
                                  (if addRot " (+ Top-Right Rotation)" "") "."))
                 )
               )
@@ -2119,6 +2436,327 @@
 (defun c:REFEDIT-ALL   () (c:IB))
 (defun c:IB-DISCARD    () (c:IBD))
 (defun c:IB-HIDE       () (c:IBH))
+
+
+;;; --------------------------------------------------------------------------
+;;; 1d. IN-PLACE -REFEDIT-STYLE BLOCK EDITOR (KB, UKB, DKB, KBH, KBF, KBL,
+;;;     KBADD, KBREM, KBB, KBSTATUS)
+;;; --------------------------------------------------------------------------
+;; Workflow (backed by DotNet_KbBlockEdit.cs):
+;;   KB       : Explode a static block IN-PLACE right where it sits (supports
+;;              any rotation, uniform scale, and mirrored uniform blocks with
+;;              zero deformation). Surrounding geometry stays visible, faded
+;;              (KBF=ON), and locked (KBL=ON) while OSNAPs still work on walls.
+;;              - Inside KB: run KB on a child block to drill in (L1 -> L2 -> L3).
+;;              - Inside KB: run KB on a faded outside block to auto-save & switch.
+;;   UKB / UN : Inverse-transform working set back to block definition space,
+;;              redefine the block (updating all instances), restore the edited
+;;              block reference in-place, and step back 1 level (UNA cascades all).
+;;   DKB      : Discard current level edits (restores original block untouched)
+;;              and step back 1 level.
+;;   KBH      : Toggle Hide Rest of Model ON/OFF (default: OFF / visible).
+;;   KBF      : Toggle Fade Rest of Model ON/OFF (default: ON  / faded).
+;;   KBL      : Toggle Lock Rest of Model ON/OFF (default: ON  / locked).
+;;   KBADD    : Pull existing outside objects into the active block (REFSET Add).
+;;   KBREM    : Push objects out of the active block into parent/drawing (REFSET Remove).
+;;   KBB      : Pick a new base point for the active block (or Reset to original).
+;;   KBSTATUS : Display current KB nesting depth, breadcrumb, and toggle states.
+
+;; Helper: Returns T if the active drawing has an open KB editing stack
+(defun CadSetup:KbHasStack ()
+  (and (fboundp 'CadSetup:NetKbHasStack)
+       (CadSetup:NetKbHasStack))
+)
+
+;; Helper: Ensure DotNet_KbBlockEdit.cs is loaded; prints actionable message if missing
+(defun CadSetup:KbEnsureLoaded (tag)
+  (if (fboundp 'CadSetup:NetKbEnter)
+    T
+    (progn
+      (princ (strcat "\n[" tag "] DotNet_KbBlockEdit module is not loaded. Run DNB (or RCS) to build & load it."))
+      nil
+    )
+  )
+)
+
+;; Helper: Trigger a silent viewport REGEN safely from LISP (never inside .NET LispFunction or UndoStart)
+(defun CadSetup:KbRegenSilent ( / oldCmd )
+  (setq oldCmd (getvar "CMDECHO"))
+  (setvar "CMDECHO" 0)
+  (if (fboundp 'command-s)
+    (vl-catch-all-apply 'command-s (list "_.REGEN"))
+    (vl-cmdf "_.REGEN")
+  )
+  (setvar "CMDECHO" oldCmd)
+)
+
+;; Helper: Save & pop 1 KB level (shared by UKB, UN, UNA)
+;; Returns (T statusMsg), (nil errMsg), or nil when stack is empty.
+(defun CadSetup:KbSaveOne ( / *error* oldCmd res )
+  (defun *error* (msg)
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*,*quit*")))
+      (princ (strcat "\n[UKB] Error: " msg))
+    )
+    (princ)
+  )
+
+  (if (not (CadSetup:KbHasStack))
+    nil
+    (progn
+      (setq oldCmd (getvar "CMDECHO"))
+      (setvar "CMDECHO" 0)
+      (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+      (setq res (CadSetup:NetKbSaveOne))
+      (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+      (if (and res (car res))
+        (CadSetup:KbRegenSilent)
+      )
+      (setvar "CMDECHO" oldCmd)
+      res
+    )
+  )
+)
+
+;; Helper: Cascade-save all active KB levels (shared by UNA and QS/SV)
+;; Returns list of (okFlag statusMsg) pairs, or nil when stack is empty.
+(defun CadSetup:KbSaveAll ( / *error* oldCmd res )
+  (defun *error* (msg)
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*,*quit*")))
+      (princ (strcat "\n[KB] Error: " msg))
+    )
+    (princ)
+  )
+
+  (if (not (CadSetup:KbHasStack))
+    nil
+    (progn
+      (setq oldCmd (getvar "CMDECHO"))
+      (setvar "CMDECHO" 0)
+      (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+      (setq res (CadSetup:NetKbSaveAll))
+      (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+      (if res
+        (CadSetup:KbRegenSilent)
+      )
+      (setvar "CMDECHO" oldCmd)
+      res
+    )
+  )
+)
+
+;; Helper: Discard & pop 1 KB level (shared by DKB)
+;; Returns (T statusMsg), (nil errMsg), or nil when stack is empty.
+(defun CadSetup:KbDiscardOne ( / *error* oldCmd res )
+  (defun *error* (msg)
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*,*quit*")))
+      (princ (strcat "\n[DKB] Error: " msg))
+    )
+    (princ)
+  )
+
+  (if (not (CadSetup:KbHasStack))
+    nil
+    (progn
+      (setq oldCmd (getvar "CMDECHO"))
+      (setvar "CMDECHO" 0)
+      (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+      (setq res (CadSetup:NetKbDiscardOne))
+      (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+      (if (and res (car res))
+        (CadSetup:KbRegenSilent)
+      )
+      (setvar "CMDECHO" oldCmd)
+      res
+    )
+  )
+)
+
+;; Helper: Print standard (okFlag msg) response from NetKb* functions
+(defun CadSetup:KbPrintResult (tag res)
+  (if (and res (listp res) (cadr res) (/= (cadr res) ""))
+    (princ (strcat "\n[" tag "] " (vl-string-right-trim "." (cadr res)) "."))
+  )
+)
+
+;; KB : In-Place -REFEDIT-Style Block Editor (Enter, Drill In, or Switch Block)
+(defun c:KB ( / *error* oldCmd ss ent res )
+  (defun *error* (msg)
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg t) "*break*,*cancel*,*exit*,*quit*")))
+      (princ (strcat "\n[KB] Error: " msg))
+    )
+    (princ)
+  )
+
+  (if (CadSetup:KbEnsureLoaded "KB")
+    (progn
+      (setq oldCmd (getvar "CMDECHO"))
+      (setvar "CMDECHO" 0)
+
+      ;; Check PickFirst selection
+      (setq ss  (ssget "_I")
+            ent nil)
+      (cond
+        ((and ss (> (sslength ss) 1))
+         (sssetfirst nil nil)
+         (princ (strcat "\n[KB] Select a single block only (" (itoa (sslength ss)) " objects selected)."))
+        )
+        (T
+         (if ss
+           (progn
+             (setq ent (ssname ss 0))
+             (sssetfirst nil nil)
+           )
+         )
+         (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+         (setq res (if ent
+                     (CadSetup:NetKbEnter ent)
+                     (CadSetup:NetKbEnter)))
+         (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+         (if (and res (car res))
+           (CadSetup:KbRegenSilent)
+         )
+         (CadSetup:KbPrintResult "KB" res)
+        )
+      )
+
+      (setvar "CMDECHO" oldCmd)
+    )
+  )
+  (princ)
+)
+
+;; UKB : Save & redefine top KB block level in-place and step back 1 level
+(defun c:UKB ( / res )
+  (if (CadSetup:KbEnsureLoaded "UKB")
+    (progn
+      (setq res (CadSetup:KbSaveOne))
+      (if res
+        (CadSetup:KbPrintResult "UKB" res)
+        (princ "\n[UKB] No active KB session.")
+      )
+    )
+  )
+  (princ)
+)
+
+;; DKB : Discard top KB block level edits (restore original block untouched) and step back 1 level
+(defun c:DKB ( / res )
+  (if (CadSetup:KbEnsureLoaded "DKB")
+    (progn
+      (setq res (CadSetup:KbDiscardOne))
+      (if res
+        (CadSetup:KbPrintResult "DKB" res)
+        (princ "\n[DKB] No active KB session.")
+      )
+    )
+  )
+  (princ)
+)
+
+;; KBH : Toggle Hide Rest of Model ON/OFF during active KB session (default: OFF)
+(defun c:KBH ( / res )
+  (if (CadSetup:KbEnsureLoaded "KBH")
+    (progn
+      (setq res (CadSetup:NetKbToggleHide))
+      (if (and res (car res)) (CadSetup:KbRegenSilent))
+      (CadSetup:KbPrintResult "KBH" res)
+    )
+  )
+  (princ)
+)
+
+;; KBF : Toggle Fade Rest of Model ON/OFF during active KB session (default: ON)
+(defun c:KBF ( / res )
+  (if (CadSetup:KbEnsureLoaded "KBF")
+    (progn
+      (setq res (CadSetup:NetKbToggleFade))
+      (if (and res (car res)) (CadSetup:KbRegenSilent))
+      (CadSetup:KbPrintResult "KBF" res)
+    )
+  )
+  (princ)
+)
+
+;; KBL : Toggle Lock Rest of Model ON/OFF during active KB session (default: ON)
+(defun c:KBL ( / res )
+  (if (CadSetup:KbEnsureLoaded "KBL")
+    (progn
+      (setq res (CadSetup:NetKbToggleLock))
+      (if (and res (car res)) (CadSetup:KbRegenSilent))
+      (CadSetup:KbPrintResult "KBL" res)
+    )
+  )
+  (princ)
+)
+
+;; KBADD : Pull existing outside objects into the active KB block working set (REFSET Add)
+(defun c:KBADD ( / res )
+  (if (CadSetup:KbEnsureLoaded "KBADD")
+    (progn
+      (sssetfirst nil nil)
+      (setq res (CadSetup:NetKbAdd))
+      (if (and res (car res)) (CadSetup:KbRegenSilent))
+      (CadSetup:KbPrintResult "KBADD" res)
+    )
+  )
+  (princ)
+)
+
+;; KBREM : Push objects out of the active KB block into parent/drawing (REFSET Remove)
+(defun c:KBREM ( / res )
+  (if (CadSetup:KbEnsureLoaded "KBREM")
+    (progn
+      (sssetfirst nil nil)
+      (setq res (CadSetup:NetKbRemove))
+      (if (and res (car res)) (CadSetup:KbRegenSilent))
+      (CadSetup:KbPrintResult "KBREM" res)
+    )
+  )
+  (princ)
+)
+
+;; KBB : Pick a new base point for the active KB block (or Reset to original)
+(defun c:KBB ( / res )
+  (if (CadSetup:KbEnsureLoaded "KBB")
+    (progn
+      (setq res (CadSetup:NetKbSetBase))
+      (CadSetup:KbPrintResult "KBB" res)
+    )
+  )
+  (princ)
+)
+
+;; KBSTATUS : Display current KB nesting depth, breadcrumb, and visual/lock toggle states
+(defun c:KBSTATUS ( / st )
+  (if (and (fboundp 'CadSetup:NetKbStatus) (setq st (CadSetup:NetKbStatus)))
+    (princ (strcat "\n[KB] Level " (itoa (nth 0 st))
+                   ": " (nth 1 st)
+                   " (" (itoa (nth 6 st)) " obj, Space: " (nth 2 st) ")"
+                   " | Fade: " (if (nth 4 st) "ON" "OFF")
+                   " | Lock: " (if (nth 5 st) "ON" "OFF")
+                   " | Hide: " (if (nth 3 st) "ON" "OFF")))
+    (princ "\n[KB] At root canvas (no active KB session).")
+  )
+  (princ)
+)
+
+;; Command Aliases for KB In-Place Block Editor
+(defun c:KBBASE     () (c:KBB))
+(defun c:KB-DISCARD () (c:DKB))
+(defun c:KB-HIDE    () (c:KBH))
+(defun c:KB-FADE    () (c:KBF))
+(defun c:KB-LOCK    () (c:KBL))
+(defun c:KB-ADD     () (c:KBADD))
+(defun c:KB-REM     () (c:KBREM))
+(defun c:KB-BASE    () (c:KBB))
 
 
 ;;; --------------------------------------------------------------------------

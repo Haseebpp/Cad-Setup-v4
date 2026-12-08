@@ -330,7 +330,7 @@ d:\HASEEB\Cad-Setup-v4\
 
 
 
-│   ├── 05_Selection-Filters.lsp; Fast selection isolators (SD, SL, ST, SB, SX, SHT/SH, SP, SLN, SCIR, SVP, STB, SW, SR, SA)
+│   ├── 05_Selection-Filters.lsp; Fast selection isolators & viewport selector (SD, SL, ST, SB, SX, SHT/SH, SP, SLN, SCIR, SVP, STB, SW, SR, SA, SELVP/SV)
 
 
 

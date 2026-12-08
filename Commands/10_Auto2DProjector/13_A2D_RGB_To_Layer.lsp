@@ -12,12 +12,13 @@
 ;;;                     Assembly Drawing Settings card.
 ;;;   A2B (A2D-BUILD) - Zero-prompt: reads each assembly's R2L MText ([ R2L SETTINGS ]
 ;;;                     + layer rows), syncs all layers upfront, stamps original RGB
-;;;                     & hatch-role XData on projected 2D view block entities (pure
-;;;                     ActiveX, zero entmod on AcDbHatch), relayers & converts
-;;;                     section hatches using HATCH_SCALE_MULT / HATCH_TRANSP /
-;;;                     HATCH_COLOR, supports instant in-place re-mapping / revert
-;;;                     on cached views (zero SOLPROF), and auto-refreshes MText
-;;;                     colors/tabs when valid.
+;;;                     & region-role XData on projected 2D view block entities (pure
+;;;                     ActiveX, zero entmod on AcDbHatch), relayers entities & creates
+;;;                     fresh non-associative hatches from matched Section & Elevation
+;;;                     AcDbRegions using HATCH_SCALE_MULT / HATCH_TRANSP / HATCH_COLOR,
+;;;                     cleans up stale R2L-generated hatches for instant in-place
+;;;                     re-mapping / revert on cached views (zero SOLPROF), and
+;;;                     auto-refreshes MText colors/tabs when valid.
 ;;;
 ;;; Portability: Standalone RGB2LAYER / R2L works with zero dependencies via
 ;;;              APPLOAD; A2S/A2B/A2R2L integration auto-loads via Autorun.lsp
@@ -32,29 +33,37 @@
 
 (if (not (boundp '*R2L-LastRawText*))     (setq *R2L-LastRawText*     nil))
 (if (not (boundp '*R2L-IncludeBlocks*))   (setq *R2L-IncludeBlocks*   T))
-(if (not (boundp '*R2L-ConvertHatches*))  (setq *R2L-ConvertHatches*  T))
-(if (not (boundp '*R2L-HatchScaleMult*))  (setq *R2L-HatchScaleMult*  1.0))
+(if (not (boundp '*R2L-CreateHatches*))   (setq *R2L-CreateHatches*   T))
+(if (not (boundp '*R2L-AutoAlignAnsi31*)) (setq *R2L-AutoAlignAnsi31* T))
+(if (not (boundp '*R2L-OverwriteLayers*)) (setq *R2L-OverwriteLayers* nil))
+(if (not (boundp '*R2L-HatchScaleMult*))  (setq *R2L-HatchScaleMult*  0.2))
 (if (not (boundp '*R2L-HatchTransp*))     (setq *R2L-HatchTransp*     "50"))
 (if (not (boundp '*R2L-HatchColor*))      (setq *R2L-HatchColor*      "8"))
-(if (not (boundp '*R2L-EntityProps*))     (setq *R2L-EntityProps*     "BYBLOCK"))
-(if (not (boundp '*R2L-ActiveTempFiles*)) (setq *R2L-ActiveTempFiles* nil))
+(if (not (boundp '*R2L-EntityProps*))       (setq *R2L-EntityProps*       "BYBLOCK"))
+(if (not (boundp '*R2L-ActiveTempFiles*))   (setq *R2L-ActiveTempFiles*   nil))
+(if (not (boundp '*R2L-LayersAllUnlocked*)) (setq *R2L-LayersAllUnlocked* nil))
+(if (not (boundp '*R2L-XDataAppsReady*))    (setq *R2L-XDataAppsReady*    nil))
 
 ;; Standard AutoCAD AcLineWeight enum values (in 0.01 mm)
 (setq *R2L-ValidLineweights*
   '(0 5 9 13 15 18 20 25 30 35 40 50 53 60 70 80 90 100 106 120 140 158 200 211))
 
-;; XData AppIDs for lossless in-place re-mapping of cached 2D view blocks
-(setq *R2L-XD-ORIG-RGB*   "A2D_R2L_ORIG_RGB")
-(setq *R2L-XD-HATCH-ROLE* "A2D_R2L_HATCH_ROLE")
+;; XData AppIDs for lossless in-place re-mapping, region-to-hatch regeneration & cache sync
+(setq *R2L-XD-ORIG-RGB*  "A2D_R2L_ORIG_RGB")
+(setq *R2L-XD-REG-ROLE*  "A2D_R2L_REG_ROLE")
+(setq *R2L-XD-GEN-HATCH* "A2D_R2L_GEN_HATCH")
+(setq *R2L-XD-SYNC-SIG*  "A2D_R2L_SYNC_SIG")
 
 ;; Extensible R2L settings schema: (KEY LABEL HINT)
-;; Add future R2L settings here and wire their normalizer in _R2L:NormalizeSettingValue.
+;; Add future R2L settings here and wire their normalizer in _R2L:NormalizeSettingPair.
 (setq *R2L-SETTINGS-SCHEMA*
-  '(("HATCH_SCALE_MULT" "Hatch Scale Mult"  "Overall hatch scale multiplier (e.g. 1.0, 10.0, 20.0)")
-    ("HATCH_TRANSP"     "Hatch Transp"      "Converted hatch transparency (0..90 | BYLAYER | BYBLOCK)")
-    ("HATCH_COLOR"      "Hatch Color"       "Converted hatch color (ACI 1..255 | R,G,B | BYLAYER | BYBLOCK)")
-    ("CONVERT_HATCHES"  "Convert Hatches"   "Convert non-SOLID / section hatches (T | nil)")
-    ("ENTITY_PROPS"     "Entity Props"      "Relayered entity Ltype/Lwt/Transp (BYBLOCK | BYLAYER)"))
+  '(("HATCH_SCALE_MULT"  "Hatch Scale Mult"  "Section hatch scale multiplier (e.g. 1.0, 10.0, 20.0)")
+    ("HATCH_TRANSP"      "Hatch Transp"      "Created hatch transparency (0..90 | BYLAYER | BYBLOCK)")
+    ("HATCH_COLOR"       "Hatch Color"       "Section hatch color (ACI 1..255 | R,G,B | BYLAYER | BYBLOCK)")
+    ("CREATE_HATCHES"    "Create Hatches"    "Create hatches from Section & Elevation regions (T | nil)")
+    ("AUTO_ALIGN_ANSI31" "Auto-Align ANSI31" "ANSI31: tall=V(+45), wide=H(-45), square=ANSI37 (T | nil)")
+    ("OVERWRITE_LAYERS"  "Overwrite Layers"  "Overwrite existing layer properties (T | nil)")
+    ("ENTITY_PROPS"      "Entity Props"      "Relayered entity Ltype/Lwt/Transp (BYBLOCK | BYLAYER)"))
 )
 
 ;;; --------------------------------------------------------------------------
@@ -511,11 +520,13 @@
 ;; _R2L:DefaultSettings - Returns fresh settings alist seeded from session defaults
 (defun _R2L:DefaultSettings ()
   (list
-    (cons "HATCH_SCALE_MULT" (if (and (numberp *R2L-HatchScaleMult*) (> *R2L-HatchScaleMult* 0.0)) (float *R2L-HatchScaleMult*) 1.0))
-    (cons "HATCH_TRANSP"     (if (_R2L:ParseHatchTransp *R2L-HatchTransp*) (_R2L:ParseHatchTransp *R2L-HatchTransp*) "50"))
-    (cons "HATCH_COLOR"      (if (_R2L:ParseHatchColorSpec *R2L-HatchColor*) (nth 2 (_R2L:ParseHatchColorSpec *R2L-HatchColor*)) "8"))
-    (cons "CONVERT_HATCHES"  (not (null *R2L-ConvertHatches*)))
-    (cons "ENTITY_PROPS"     (if (_R2L:ParseEntityProps *R2L-EntityProps*) (_R2L:ParseEntityProps *R2L-EntityProps*) "BYBLOCK"))
+    (cons "HATCH_SCALE_MULT"  (if (and (numberp *R2L-HatchScaleMult*) (> *R2L-HatchScaleMult* 0.0)) (float *R2L-HatchScaleMult*) 0.2))
+    (cons "HATCH_TRANSP"      (if (_R2L:ParseHatchTransp *R2L-HatchTransp*) (_R2L:ParseHatchTransp *R2L-HatchTransp*) "50"))
+    (cons "HATCH_COLOR"       (if (_R2L:ParseHatchColorSpec *R2L-HatchColor*) (nth 2 (_R2L:ParseHatchColorSpec *R2L-HatchColor*)) "8"))
+    (cons "CREATE_HATCHES"    (not (null *R2L-CreateHatches*)))
+    (cons "AUTO_ALIGN_ANSI31" (not (null *R2L-AutoAlignAnsi31*)))
+    (cons "OVERWRITE_LAYERS"  (not (null *R2L-OverwriteLayers*)))
+    (cons "ENTITY_PROPS"      (if (_R2L:ParseEntityProps *R2L-EntityProps*) (_R2L:ParseEntityProps *R2L-EntityProps*) "BYBLOCK"))
   )
 )
 
@@ -547,11 +558,13 @@
 
 ;; _R2L:SaveSettingsToSession - Persists settings alist into session globals
 (defun _R2L:SaveSettingsToSession (settings)
-  (setq *R2L-HatchScaleMult* (_R2L:SettingGet settings "HATCH_SCALE_MULT" 1.0)
-        *R2L-HatchTransp*    (_R2L:SettingGet settings "HATCH_TRANSP"     "50")
-        *R2L-HatchColor*     (_R2L:SettingGet settings "HATCH_COLOR"      "8")
-        *R2L-ConvertHatches* (_R2L:SettingGet settings "CONVERT_HATCHES"  T)
-        *R2L-EntityProps*    (_R2L:SettingGet settings "ENTITY_PROPS"     "BYBLOCK"))
+  (setq *R2L-HatchScaleMult*  (_R2L:SettingGet settings "HATCH_SCALE_MULT"  0.2)
+        *R2L-HatchTransp*     (_R2L:SettingGet settings "HATCH_TRANSP"      "50")
+        *R2L-HatchColor*      (_R2L:SettingGet settings "HATCH_COLOR"       "8")
+        *R2L-CreateHatches*   (_R2L:SettingGet settings "CREATE_HATCHES"    T)
+        *R2L-AutoAlignAnsi31* (_R2L:SettingGet settings "AUTO_ALIGN_ANSI31" T)
+        *R2L-OverwriteLayers* (_R2L:SettingGet settings "OVERWRITE_LAYERS"  nil)
+        *R2L-EntityProps*     (_R2L:SettingGet settings "ENTITY_PROPS"      "BYBLOCK"))
 )
 
 ;; _R2L:NormalizeSettingPair - Validates (keyStr, rawValStr) against *R2L-SETTINGS-SCHEMA*.
@@ -574,7 +587,15 @@
      (if (setq spec (_R2L:ParseHatchColorSpec rawValStr))
        (cons 'OK (cons k (nth 2 spec)))
        (cons 'INVALID k)))
-    ((= k "CONVERT_HATCHES")
+    ((= k "CREATE_HATCHES")
+     (if (setq bRes (_R2L:ParseBoolStrict rawValStr))
+       (cons 'OK (cons k (cadr bRes)))
+       (cons 'INVALID k)))
+    ((= k "AUTO_ALIGN_ANSI31")
+     (if (setq bRes (_R2L:ParseBoolStrict rawValStr))
+       (cons 'OK (cons k (cadr bRes)))
+       (cons 'INVALID k)))
+    ((= k "OVERWRITE_LAYERS")
      (if (setq bRes (_R2L:ParseBoolStrict rawValStr))
        (cons 'OK (cons k (cadr bRes)))
        (cons 'INVALID k)))
@@ -1211,18 +1232,20 @@
                               colLtCont colLtSpec colLwHi colLwMid colLwLo
                               colPlotY colPlotN colHatchOn colHatchOff colHatchSol
                               colNumOn colNumOff colTrOn colLockOn colDesc
-                              settings effMult effTr effCol effConv effEp
+                              settings effMult effTr effCol effConv effAlign effOver effEp
                               titleStr lines prevKind hTxt sSpec sKey sHint sValStr sValCode
                               aciCode rgbCode ltU ltCode lwVal lwCode plotCode
                               hatchU hatchCode numCode trCode lockCode styledCols rowStr
                               _RowCells _StyleCell)
   (setq tab        (chr 9)
         settings   (_R2L:MergeSettings (_R2L:DefaultSettings) r2lSettings)
-        effMult    (_R2L:SettingGet settings "HATCH_SCALE_MULT" 1.0)
-        effTr      (_R2L:SettingGet settings "HATCH_TRANSP"     "50")
-        effCol     (_R2L:SettingGet settings "HATCH_COLOR"      "8")
-        effConv    (_R2L:SettingGet settings "CONVERT_HATCHES"  T)
-        effEp      (_R2L:SettingGet settings "ENTITY_PROPS"     "BYBLOCK")
+        effMult    (_R2L:SettingGet settings "HATCH_SCALE_MULT"  0.2)
+        effTr      (_R2L:SettingGet settings "HATCH_TRANSP"      "50")
+        effCol     (_R2L:SettingGet settings "HATCH_COLOR"       "8")
+        effConv    (_R2L:SettingGet settings "CREATE_HATCHES"    T)
+        effAlign   (_R2L:SettingGet settings "AUTO_ALIGN_ANSI31" T)
+        effOver    (_R2L:SettingGet settings "OVERWRITE_LAYERS"  nil)
+        effEp      (_R2L:SettingGet settings "ENTITY_PROPS"      "BYBLOCK")
         hdrCols    '("; Layer" "ACI" "RGB" "Ltype" "Lwt" "Plot" "Hatch" "HScale" "HRot" "Transp" "Lock" "Description")
         maxLens    (list 18 4 11 10 4 5 10 6 5 6 5)
         rowCount   0
@@ -1310,19 +1333,19 @@
   )
 
   ;; Exact Consolas advance width in AutoCAD: adv/capHeight = 1126/1307 = 0.8615 -> 0.88 + 3.5 gutter
-  (setq charW     (* (max 1.0 (float txtH)) 0.88)
+  (setq charW     (* (max 0.1 (float txtH)) 0.88)
         curPos    0.0
         stops     nil
         ruleChars 0)
   (foreach cLen maxLens
     (setq curPos    (+ curPos (* (+ cLen 3.5) charW))
           ruleChars (+ ruleChars (+ cLen 4))
-          stops     (cons (rtos curPos 2 1) stops))
+          stops     (cons (rtos curPos 2 2) stops))
   )
   ;; Dedicated 2-stop ruler for [ R2L SETTINGS ] block: KEY (22 chars) | VALUE (16 chars) | ; hint
   (setq setTab1      (* 22.0 charW)
         setTab2      (+ setTab1 (* 16.0 charW))
-        stopStrSet   (strcat "\\pxt" (rtos setTab1 2 1) "," (rtos setTab2 2 1) ";")
+        stopStrSet   (strcat "\\pxt" (rtos setTab1 2 2) "," (rtos setTab2 2 2) ";")
         stopStrTable (strcat "\\pxt" (_R2L:JoinStrings "," (reverse stops)) ";")
         ruleChars    (min 155 (+ ruleChars (min 42 maxDescLen)))
         heavyRule    (strcat "; " (_R2L:RepeatChar "=" ruleChars))
@@ -1357,9 +1380,15 @@
       ((= sKey "HATCH_COLOR")
        (setq sValStr  effCol
              sValCode (_R2L:HatchColorPreviewCode effCol)))
-      ((= sKey "CONVERT_HATCHES")
+      ((= sKey "CREATE_HATCHES")
        (setq sValStr  (if effConv "T" "nil")
              sValCode (if effConv colPlotY colPlotN)))
+      ((= sKey "AUTO_ALIGN_ANSI31")
+       (setq sValStr  (if effAlign "T" "nil")
+             sValCode (if effAlign colPlotY colPlotN)))
+      ((= sKey "OVERWRITE_LAYERS")
+       (setq sValStr  (if effOver "T" "nil")
+             sValCode (if effOver colPlotY colPlotN)))
       ((= sKey "ENTITY_PROPS")
        (setq sValStr  effEp
              sValCode (if (= effEp "BYBLOCK") colValEp colLtSpec)))
@@ -1497,15 +1526,26 @@
 )
 
 ;;; --------------------------------------------------------------------------
-;;; 2d. PURE-ACTIVEX XDATA HELPERS (ORIGINAL RGB & HATCH ROLE - ZERO ENTMOD)
+;;; 2d. PURE-ACTIVEX XDATA HELPERS (ORIG RGB, REGION ROLE & GENERATED HATCH)
 ;;; --------------------------------------------------------------------------
 
 (defun _R2L:EnsureXDataApps ()
-  (if (null (tblsearch "APPID" *R2L-XD-ORIG-RGB*))
-    (vl-catch-all-apply 'regapp (list *R2L-XD-ORIG-RGB*))
-  )
-  (if (null (tblsearch "APPID" *R2L-XD-HATCH-ROLE*))
-    (vl-catch-all-apply 'regapp (list *R2L-XD-HATCH-ROLE*))
+  (if (not *R2L-XDataAppsReady*)
+    (progn
+      (if (null (tblsearch "APPID" *R2L-XD-ORIG-RGB*))
+        (vl-catch-all-apply 'regapp (list *R2L-XD-ORIG-RGB*))
+      )
+      (if (null (tblsearch "APPID" *R2L-XD-REG-ROLE*))
+        (vl-catch-all-apply 'regapp (list *R2L-XD-REG-ROLE*))
+      )
+      (if (null (tblsearch "APPID" *R2L-XD-GEN-HATCH*))
+        (vl-catch-all-apply 'regapp (list *R2L-XD-GEN-HATCH*))
+      )
+      (if (null (tblsearch "APPID" *R2L-XD-SYNC-SIG*))
+        (vl-catch-all-apply 'regapp (list *R2L-XD-SYNC-SIG*))
+      )
+      (setq *R2L-XDataAppsReady* T)
+    )
   )
 )
 
@@ -1545,11 +1585,11 @@
   )
 )
 
-(defun _R2L:GetHatchRoleXData (ent / ed xd appData pair)
-  (if (and ent (= (type ent) 'ENAME)
-           (setq ed (entget ent (list *R2L-XD-HATCH-ROLE*)))
+(defun _R2L:GetStrXData (ent appId / ed xd appData pair)
+  (if (and ent (= (type ent) 'ENAME) (= (type appId) 'STR)
+           (setq ed (entget ent (list appId)))
            (setq xd (assoc -3 ed))
-           (setq appData (assoc *R2L-XD-HATCH-ROLE* (cdr xd)))
+           (setq appData (assoc appId (cdr xd)))
            (setq pair (assoc 1000 (cdr appData)))
            (= (type (cdr pair)) 'STR))
     (strcase (cdr pair))
@@ -1557,11 +1597,13 @@
   )
 )
 
-(defun _R2L:SetHatchRoleXData (ent roleStr / obj saType saVal)
-  (if (and ent (= (type ent) 'ENAME) (= (type roleStr) 'STR))
+(defun _R2L:SetStrXData (entOrObj appId strVal / obj saType saVal)
+  (if (and entOrObj (= (type appId) 'STR) (= (type strVal) 'STR))
     (progn
       (_R2L:EnsureXDataApps)
-      (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+      (setq obj (if (= (type entOrObj) 'ENAME)
+                  (vl-catch-all-apply 'vlax-ename->vla-object (list entOrObj))
+                  entOrObj))
       (if (and obj (not (vl-catch-all-error-p obj)) (= (type obj) 'VLA-OBJECT)
                (not (vlax-erased-p obj)) (vlax-write-enabled-p obj))
         (progn
@@ -1569,8 +1611,8 @@
                 saVal  (vlax-make-safearray vlax-vbVariant '(0 . 1)))
           (vlax-safearray-fill saType '(1001 1000))
           (vlax-safearray-fill saVal
-            (list (vlax-make-variant *R2L-XD-HATCH-ROLE* vlax-vbString)
-                  (vlax-make-variant (strcase roleStr) vlax-vbString)))
+            (list (vlax-make-variant appId vlax-vbString)
+                  (vlax-make-variant (strcase strVal) vlax-vbString)))
           (not (vl-catch-all-error-p
                  (vl-catch-all-apply 'vla-SetXData (list obj saType saVal))))
         )
@@ -1579,6 +1621,89 @@
     )
     nil
   )
+)
+
+(defun _R2L:GetRegRoleXData (ent)
+  (_R2L:GetStrXData ent *R2L-XD-REG-ROLE*)
+)
+
+(defun _R2L:SetRegRoleXData (entOrObj roleStr)
+  (_R2L:SetStrXData entOrObj *R2L-XD-REG-ROLE* roleStr)
+)
+
+(defun _R2L:GetGenHatchXData (ent)
+  (_R2L:GetStrXData ent *R2L-XD-GEN-HATCH*)
+)
+
+(defun _R2L:SetGenHatchXData (entOrObj tagStr)
+  (_R2L:SetStrXData entOrObj *R2L-XD-GEN-HATCH* tagStr)
+)
+
+(defun _R2L:GetSyncSigXData (entOrObj / ent)
+  (setq ent (if (= (type entOrObj) 'VLA-OBJECT)
+              (vl-catch-all-apply 'vlax-vla-object->ename (list entOrObj))
+              entOrObj))
+  (if (and ent (not (vl-catch-all-error-p ent)) (= (type ent) 'ENAME))
+    (_R2L:GetStrXData ent *R2L-XD-SYNC-SIG*)
+    nil
+  )
+)
+
+(defun _R2L:SetSyncSigXData (entOrObj sigStr)
+  (_R2L:SetStrXData entOrObj *R2L-XD-SYNC-SIG* sigStr)
+)
+
+;; _R2L:HashString - 32-bit overflow-safe dual prime rolling hash for R2L cache signatures.
+;; Max intermediate values: 16777212*31+255 = 520M and 16777198*65+255 = 1.09B (< INT32_MAX).
+(defun _R2L:HashString (s / i len ch h1 h2)
+  (setq h1  5381
+        h2  216613
+        i   1
+        len (if (and s (= (type s) 'STR)) (strlen s) 0))
+  (while (<= i len)
+    (setq ch (ascii (substr s i 1))
+          h1 (rem (+ (* h1 31) ch) 16777213)
+          h2 (rem (+ (* h2 65) ch) 16777199)
+          i  (1+ i))
+  )
+  (strcat (itoa len) ":" (itoa h1) ":" (itoa h2))
+)
+
+;; _R2L:ComputeR2LSig - Produces a compact deterministic signature covering all R2L settings
+;; and every field of every unique layer row (fits easily in a single DXF 1000 XData string).
+(defun _R2L:ComputeR2LSig (r2lSettings uniqueRows / parts r)
+  (setq parts
+    (list
+      "R2L_SIG_V2"
+      (rtos (float (_R2L:SettingGet r2lSettings "HATCH_SCALE_MULT" 0.2)) 2 4)
+      (strcase (vl-princ-to-string (_R2L:SettingGet r2lSettings "HATCH_TRANSP" "50")))
+      (strcase (vl-princ-to-string (_R2L:SettingGet r2lSettings "HATCH_COLOR" "8")))
+      (if (_R2L:SettingGet r2lSettings "CREATE_HATCHES" T) "1" "0")
+      (if (_R2L:SettingGet r2lSettings "AUTO_ALIGN_ANSI31" T) "1" "0")
+      (if (_R2L:SettingGet r2lSettings "OVERWRITE_LAYERS" nil) "1" "0")
+      (strcase (vl-princ-to-string (_R2L:SettingGet r2lSettings "ENTITY_PROPS" "BYBLOCK")))
+      (itoa (length uniqueRows))
+    )
+  )
+  (foreach r uniqueRows
+    (setq parts
+      (cons
+        (strcat (strcase (nth 0 r)) "|"
+                (itoa (nth 1 r)) "|"
+                (nth 2 r) "|"
+                (strcase (nth 4 r)) "|"
+                (itoa (nth 5 r)) "|"
+                (if (nth 6 r) "1" "0") "|"
+                (strcase (nth 7 r)) "|"
+                (rtos (float (nth 8 r)) 2 4) "|"
+                (rtos (float (nth 9 r)) 2 2) "|"
+                (itoa (nth 10 r)) "|"
+                (if (nth 11 r) "1" "0") "|"
+                (if (nth 12 r) (nth 12 r) ""))
+        parts))
+  )
+  (strcat "V1|" (itoa (length uniqueRows)) "|"
+          (_R2L:HashString (_R2L:JoinStrings "\n" (reverse parts))))
 )
 
 ;;; --------------------------------------------------------------------------
@@ -1595,7 +1720,7 @@
         okLbl    (if isStage "Apply" "Run")
         stepDesc (if isStage
                    "Places an editable MText ([ R2L SETTINGS ] + 12-col table) on A2D-STAGE; A2B reads & applies it automatically."
-                   "Step 1: Sync ALL layers | Step 2: Relayer ALL elements | Step 3: Convert matched HATCHes one by one."))
+                   "Step 1: Sync ALL layers | Step 2: Relayer ALL elements | Step 3: Create HATCHes from Section & Elevation REGIONs."))
   (setq btnRow
     (if isStage
       (list
@@ -1682,16 +1807,28 @@
             "    : row {"
             "      : toggle {"
             "        key = \"chk_blocks\";"
-            "        label = \"Include nested entities inside blocks\";"
+            "        label = \"Include entities inside selected blocks (1 level)\";"
             "      }"
             "      : toggle {"
             "        key = \"chk_hatches\";"
-            "        label = \"Convert non-SOLID / section HATCHes\";"
+            "        label = \"Create hatches from Section & Elevation regions\";"
             "      }"
             "      : popup_list {"
             "        key = \"pop_eprops\";"
             "        label = \"Entity Props:\";"
             "        edit_width = 12;"
+            "      }"
+            "    }"
+            "    : row {"
+            "      : toggle {"
+            "        key = \"chk_overwrite\";"
+            "        label = \"Overwrite existing layer properties (unchecked = create missing layers only)\";"
+            "      }"
+            "    }"
+            "    : row {"
+            "      : toggle {"
+            "        key = \"chk_ansi31\";"
+            "        label = \"Auto-align ANSI31 hatches (tall = V / +45 deg, wide = H / -45 deg, square = ANSI37)\";"
             "      }"
             "    }"
             "    : row {"
@@ -1754,7 +1891,7 @@
 )
 
 ;; _R2L:FormatPreviewRow - Formats one layer row for the fixed-width DCL list_box
-(defun _R2L:FormatPreviewRow (row tag / lName lAci rgbStr lHatch lHScale lHRot hatchDisp baseAction status)
+(defun _R2L:FormatPreviewRow (row tag overwriteP / lName lAci rgbStr lHatch lHScale lHRot hatchDisp baseAction status)
   (setq lName      (nth 0 row)
         lAci       (nth 1 row)
         rgbStr     (nth 2 row)
@@ -1766,7 +1903,9 @@
                      ((= lHatch "SOLID") "SOLID")
                      (T (strcat lHatch " S:" (rtos lHScale 2 1)
                                 (if (/= lHRot 0.0) (strcat " R:" (rtos lHRot 2 0)) ""))))
-        baseAction (if (tblsearch "LAYER" lName) "OVERWRITE existing" "CREATE new")
+        baseAction (if (tblsearch "LAYER" lName)
+                     (if overwriteP "OVERWRITE existing" "KEEP existing")
+                     "CREATE new")
         status     (cond
                      ((eq tag 'DUP_NAME) "DUP NAME (skipped)")
                      ((eq tag 'DUP_RGB)  (strcat baseAction " [DUP RGB]"))
@@ -1783,21 +1922,23 @@
 ;;   initialTextOrNil : optional existing plain text (e.g., from existing MText)
 ;;   preferInitialP   : if T, prefer initialTextOrNil over Clipboard on open (used by A2R2L)
 ;; Returns:
-;;   On Run/Apply : (list uniqueRows lookup includeBlocks convertHatches rawText entries r2lSettings)
+;;   On Run/Apply : (list uniqueRows lookup includeBlocks createHatches rawText entries r2lSettings)
 ;;   On Skip      : 'SKIP (only in 'STAGE mode)
 ;;   On Cancel    : nil
 (defun _R2L:ShowDialogEx (mode initialTextOrNil preferInitialP /
                           isStage dclPath dclId rawText sourceTag rows entries built
                           uniqueRows lookup dupRgb dupName annotated
-                          includeBlocks convertHatches hScaleStr hTranspStr hColorStr ePropsStr
+                          includeBlocks createHatches autoAlignAnsi31 overwriteLayers hScaleStr hTranspStr hColorStr ePropsStr
                           loopDone dlgRc result edited clipTxt curSpec defAci pickedAci
                           finalSettings _SyncSettingsFromParsed _UpdateHatchInfo _RefreshUi)
-  (setq isStage        (eq mode 'STAGE)
-        includeBlocks  (if isStage T *R2L-IncludeBlocks*)
-        convertHatches *R2L-ConvertHatches*
+  (setq isStage         (eq mode 'STAGE)
+        includeBlocks   (if isStage T *R2L-IncludeBlocks*)
+        createHatches   *R2L-CreateHatches*
+        autoAlignAnsi31 *R2L-AutoAlignAnsi31*
+        overwriteLayers *R2L-OverwriteLayers*
         hScaleStr      (_R2L:FormatNumCompact
                          (if (and (numberp *R2L-HatchScaleMult*) (> *R2L-HatchScaleMult* 0.0))
-                           *R2L-HatchScaleMult* 1.0)
+                           *R2L-HatchScaleMult* 0.2)
                          2)
         hTranspStr     (if (_R2L:ParseHatchTransp *R2L-HatchTransp*) (_R2L:ParseHatchTransp *R2L-HatchTransp*) "50")
         hColorStr      (if (_R2L:ParseHatchColorSpec *R2L-HatchColor*) (nth 2 (_R2L:ParseHatchColorSpec *R2L-HatchColor*)) "8")
@@ -1843,8 +1984,14 @@
         (if (setq pair (assoc "HATCH_COLOR" pSet))
           (setq hColorStr (cdr pair))
         )
-        (if (setq pair (assoc "CONVERT_HATCHES" pSet))
-          (setq convertHatches (not (null (cdr pair))))
+        (if (setq pair (assoc "CREATE_HATCHES" pSet))
+          (setq createHatches (not (null (cdr pair))))
+        )
+        (if (setq pair (assoc "AUTO_ALIGN_ANSI31" pSet))
+          (setq autoAlignAnsi31 (not (null (cdr pair))))
+        )
+        (if (setq pair (assoc "OVERWRITE_LAYERS" pSet))
+          (setq overwriteLayers (not (null (cdr pair))))
         )
         (if (setq pair (assoc "ENTITY_PROPS" pSet))
           (setq ePropsStr (cdr pair))
@@ -1859,11 +2006,11 @@
           vTr  (_R2L:ParseHatchTransp    hTranspStr)
           vCol (_R2L:ParseHatchColorSpec hColorStr)
           errs nil)
-    (mode_tile "edt_hscale"  (if convertHatches 0 1))
-    (mode_tile "edt_htransp" (if convertHatches 0 1))
-    (mode_tile "edt_hcolor"  (if convertHatches 0 1))
-    (mode_tile "btn_hcolor"  (if convertHatches 0 1))
-    (if convertHatches
+    (mode_tile "edt_hscale"  (if createHatches 0 1))
+    (mode_tile "edt_htransp" (if createHatches 0 1))
+    (mode_tile "edt_hcolor"  (if createHatches 0 1))
+    (mode_tile "btn_hcolor"  (if createHatches 0 1))
+    (if createHatches
       (progn
         (if (null vSc)  (setq errs (cons "Scale Mult must be > 0" errs)))
         (if (null vTr)  (setq errs (cons "Transp must be 0..90 / BYLAYER / BYBLOCK" errs)))
@@ -1872,7 +2019,7 @@
     )
     (if errs
       (set_tile "lbl_hatch_info" (strcat "Invalid setting: " (_R2L:JoinStrings " | " (reverse errs))))
-      (if convertHatches
+      (if createHatches
         (progn
           (setq colDisp (cond
                           ((eq (nth 0 vCol) 'ACI) (strcat "ACI " (nth 2 vCol)))
@@ -1880,12 +2027,15 @@
                           (T (nth 2 vCol)))
                 trDisp  (if (_R2L:ParseNonNegIntStrict vTr) (strcat vTr "%") vTr))
           (set_tile "lbl_hatch_info"
-            (strcat "Converted Hatches: Scale = HScale x " (_R2L:FormatNumCompact vSc 2)
-                    " | Color = " colDisp " | Transp = " trDisp
-                    " | Props = " ePropsStr " | SOLID: untouched"))
+            (strcat "Created Hatches: Sec = HScale x " (_R2L:FormatNumCompact vSc 2)
+                    ", Col=" colDisp ", Tr=" trDisp
+                    (if autoAlignAnsi31 ", ANSI31=Auto(V/H/37)" "")
+                    " | Elev = SOLID (ByLayer, Tr=" trDisp ") | Props=" ePropsStr))
         )
         (set_tile "lbl_hatch_info"
-          (strcat "Hatch conversion OFF | Relayered entity props = " ePropsStr " (Color ByLayer)"))
+          (strcat "Hatch creation OFF"
+                  (if autoAlignAnsi31 " (matched ANSI31 Auto-Align ON)" "")
+                  " | Relayered entity props = " ePropsStr " (Color ByLayer)"))
       )
     )
     (setq canAccept (and (> (length uniqueRows) 0) (null errs)))
@@ -1912,11 +2062,13 @@
     (if (and applyParsedSettingsP pSet)
       (progn
         (_SyncSettingsFromParsed pSet)
-        (set_tile "chk_hatches" (if convertHatches "1" "0"))
-        (set_tile "edt_hscale"  hScaleStr)
-        (set_tile "edt_htransp" hTranspStr)
-        (set_tile "edt_hcolor"  hColorStr)
-        (set_tile "pop_eprops"  (if (= ePropsStr "BYLAYER") "1" "0"))
+        (set_tile "chk_hatches"   (if createHatches   "1" "0"))
+        (set_tile "chk_ansi31"    (if autoAlignAnsi31 "1" "0"))
+        (set_tile "chk_overwrite" (if overwriteLayers "1" "0"))
+        (set_tile "edt_hscale"    hScaleStr)
+        (set_tile "edt_htransp"   hTranspStr)
+        (set_tile "edt_hcolor"    hColorStr)
+        (set_tile "pop_eprops"    (if (= ePropsStr "BYLAYER") "1" "0"))
       )
     )
     (if (> invalidCount 0)
@@ -1942,7 +2094,7 @@
               (setq prevKind 'HEADING)
             )
             (progn
-              (add_list (_R2L:FormatPreviewRow (cadr item) (caddr item)))
+              (add_list (_R2L:FormatPreviewRow (cadr item) (caddr item) overwriteLayers))
               (setq prevKind 'ROW)
             )
           )
@@ -1991,18 +2143,22 @@
             (add_list "ByBlock")
             (add_list "ByLayer")
             (end_list)
-            (set_tile "pop_eprops"  (if (= ePropsStr "BYLAYER") "1" "0"))
-            (set_tile "chk_blocks"  (if includeBlocks  "1" "0"))
+            (set_tile "pop_eprops"    (if (= ePropsStr "BYLAYER") "1" "0"))
+            (set_tile "chk_blocks"    (if includeBlocks  "1" "0"))
             (if isStage (mode_tile "chk_blocks" 1))
-            (set_tile "chk_hatches" (if convertHatches "1" "0"))
-            (set_tile "edt_hscale"  hScaleStr)
-            (set_tile "edt_htransp" hTranspStr)
-            (set_tile "edt_hcolor"  hColorStr)
+            (set_tile "chk_hatches"   (if createHatches   "1" "0"))
+            (set_tile "chk_ansi31"    (if autoAlignAnsi31 "1" "0"))
+            (set_tile "chk_overwrite" (if overwriteLayers "1" "0"))
+            (set_tile "edt_hscale"    hScaleStr)
+            (set_tile "edt_htransp"   hTranspStr)
+            (set_tile "edt_hcolor"    hColorStr)
             (_RefreshUi sourceTag nil)
 
-            (action_tile "chk_blocks"  "(setq includeBlocks  (= $value \"1\"))")
-            (action_tile "chk_hatches" "(progn (setq convertHatches (= $value \"1\")) (_UpdateHatchInfo))")
-            (action_tile "pop_eprops"  "(progn (setq ePropsStr (if (= $value \"1\") \"BYLAYER\" \"BYBLOCK\")) (_UpdateHatchInfo))")
+            (action_tile "chk_blocks"    "(setq includeBlocks  (= $value \"1\"))")
+            (action_tile "chk_hatches"   "(progn (setq createHatches (= $value \"1\")) (_UpdateHatchInfo))")
+            (action_tile "chk_ansi31"    "(progn (setq autoAlignAnsi31 (= $value \"1\")) (_UpdateHatchInfo))")
+            (action_tile "chk_overwrite" "(progn (setq overwriteLayers (= $value \"1\")) (_RefreshUi sourceTag nil))")
+            (action_tile "pop_eprops"    "(progn (setq ePropsStr (if (= $value \"1\") \"BYLAYER\" \"BYBLOCK\")) (_UpdateHatchInfo))")
             (action_tile "edt_hscale"  "(progn (setq hScaleStr  $value) (_UpdateHatchInfo))")
             (action_tile "edt_htransp" "(progn (setq hTranspStr $value) (_UpdateHatchInfo))")
             (action_tile "edt_hcolor"  "(progn (setq hColorStr  $value) (_UpdateHatchInfo))")
@@ -2033,16 +2189,18 @@
               ((= dlgRc 1)
                (setq finalSettings
                  (list
-                   (cons "HATCH_SCALE_MULT" (if (_R2L:ParseHatchScaleMult hScaleStr) (_R2L:ParseHatchScaleMult hScaleStr) 1.0))
-                   (cons "HATCH_TRANSP"     (if (_R2L:ParseHatchTransp    hTranspStr) (_R2L:ParseHatchTransp hTranspStr) "50"))
-                   (cons "HATCH_COLOR"      (if (_R2L:ParseHatchColorSpec hColorStr) (nth 2 (_R2L:ParseHatchColorSpec hColorStr)) "8"))
-                   (cons "CONVERT_HATCHES"  convertHatches)
-                   (cons "ENTITY_PROPS"     ePropsStr)))
+                   (cons "HATCH_SCALE_MULT"  (if (_R2L:ParseHatchScaleMult hScaleStr) (_R2L:ParseHatchScaleMult hScaleStr) 0.2))
+                   (cons "HATCH_TRANSP"      (if (_R2L:ParseHatchTransp    hTranspStr) (_R2L:ParseHatchTransp hTranspStr) "50"))
+                   (cons "HATCH_COLOR"       (if (_R2L:ParseHatchColorSpec hColorStr) (nth 2 (_R2L:ParseHatchColorSpec hColorStr)) "8"))
+                   (cons "CREATE_HATCHES"    createHatches)
+                   (cons "AUTO_ALIGN_ANSI31" autoAlignAnsi31)
+                   (cons "OVERWRITE_LAYERS"  overwriteLayers)
+                   (cons "ENTITY_PROPS"      ePropsStr)))
                (if (not isStage) (setq *R2L-IncludeBlocks* includeBlocks))
                (_R2L:SaveSettingsToSession finalSettings)
                (if (> (length uniqueRows) 0)
                  (setq *R2L-LastRawText* rawText
-                       result            (list uniqueRows lookup includeBlocks convertHatches rawText entries finalSettings))
+                       result            (list uniqueRows lookup includeBlocks createHatches rawText entries finalSettings))
                )
                (setq loopDone T)
               )
@@ -2144,8 +2302,8 @@
   )
 )
 
-(defun _R2L:EnsureAndSyncLayer (doc rowSpec / existed lName lAci lType lWt lPlot lTrans lDesc
-                                              layers layObj tcObj ltReady warns res)
+(defun _R2L:EnsureAndSyncLayer (doc rowSpec overwriteP / existed lName lAci lType lWt lPlot lTrans lDesc
+                                                         layers layObj tcObj ltReady warns res)
   (setq lName   (nth 0 rowSpec)
         lAci    (nth 1 rowSpec)
         lType   (nth 4 rowSpec)
@@ -2156,9 +2314,13 @@
         existed (not (null (tblsearch "LAYER" lName)))
         warns   nil)
 
-  (if (not (and doc lName (snvalid lName)))
-    (list "FAILED" "Invalid layer name or inactive document")
-    (progn
+  (cond
+    ((not (and doc lName (snvalid lName)))
+     (list "FAILED" "Invalid layer name or inactive document"))
+    ((and existed (not overwriteP))
+     (list "KEPT" nil))
+    (T
+     (progn
       (setq ltReady (_R2L:LoadLinetype doc lType))
       (if (and (not ltReady) (/= (strcase lType) "CONTINUOUS"))
         (setq warns (cons (strcat "linetype '" lType "' not found") warns))
@@ -2210,6 +2372,7 @@
           )
         )
       )
+     )
     )
   )
 )
@@ -2224,13 +2387,16 @@
     (progn
       (setq layers (vl-catch-all-apply 'vla-get-Layers (list doc)))
       (if (and layers (not (vl-catch-all-error-p layers)))
-        (vlax-for layObj layers
-          (if (= (vla-get-Lock layObj) :vlax-true)
-            (progn
-              (setq locked (cons (vla-get-Name layObj) locked))
-              (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false))
+        (progn
+          (vlax-for layObj layers
+            (if (= (vla-get-Lock layObj) :vlax-true)
+              (progn
+                (setq locked (cons (vla-get-Name layObj) locked))
+                (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false))
+              )
             )
           )
+          (setq *R2L-LayersAllUnlocked* T)
         )
       )
     )
@@ -2238,16 +2404,25 @@
   locked
 )
 
-(defun _R2L:EnsureLayerUnlocked (doc layName / layers layObj)
-  (if (and doc layName (= (type layName) 'STR) (tblsearch "LAYER" layName))
+;; Fast O(1) short-circuit when batch UnlockAllLayers is active; otherwise checks DXF 70 lock bit
+;; BEFORE invoking COM vla-get-Layers / vla-Item so unlocked layers incur zero COM overhead.
+(defun _R2L:EnsureLayerUnlocked (doc layName / layRec flags layers layObj)
+  (if (and (not *R2L-LayersAllUnlocked*)
+           doc layName (= (type layName) 'STR)
+           (setq layRec (tblsearch "LAYER" layName)))
     (progn
-      (setq layers (vl-catch-all-apply 'vla-get-Layers (list doc)))
-      (if (and layers (not (vl-catch-all-error-p layers)))
+      (setq flags (cdr (assoc 70 layRec)))
+      (if (and (numberp flags) (/= (logand flags 4) 0))
         (progn
-          (setq layObj (vl-catch-all-apply 'vla-Item (list layers layName)))
-          (if (and layObj (not (vl-catch-all-error-p layObj))
-                   (= (vla-get-Lock layObj) :vlax-true))
-            (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false))
+          (setq layers (vl-catch-all-apply 'vla-get-Layers (list doc)))
+          (if (and layers (not (vl-catch-all-error-p layers)))
+            (progn
+              (setq layObj (vl-catch-all-apply 'vla-Item (list layers layName)))
+              (if (and layObj (not (vl-catch-all-error-p layObj))
+                       (= (vla-get-Lock layObj) :vlax-true))
+                (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false))
+              )
+            )
           )
         )
       )
@@ -2256,6 +2431,8 @@
 )
 
 (defun _R2L:SetLayersLocked (doc layerNames / layers layObj)
+  (setq *R2L-LayersAllUnlocked* nil
+        *R2L-XDataAppsReady*    nil)
   (if (and doc layerNames)
     (progn
       (setq layers (vl-catch-all-apply 'vla-get-Layers (list doc)))
@@ -2413,9 +2590,14 @@
     (progn
       (setq isHatch   (= (cdr (assoc 0 ed)) "HATCH")
             isByLayer (= (strcase (if propsMode propsMode "BYBLOCK")) "BYLAYER")
-            curLay    (cdr (assoc 8 ed)))
-      (if curLay (_R2L:EnsureLayerUnlocked doc curLay))
-      (_R2L:EnsureLayerUnlocked doc targetLay)
+            curLay    (cdr (assoc 8 ed))
+            needFix   nil)
+      (if (not *R2L-LayersAllUnlocked*)
+        (progn
+          (if curLay (_R2L:EnsureLayerUnlocked doc curLay))
+          (_R2L:EnsureLayerUnlocked doc targetLay)
+        )
+      )
 
       ;; Method 1: ActiveX Layer + Color = ByLayer + Linetype/Lineweight/Transparency = propsMode
       (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
@@ -2465,15 +2647,20 @@
         )
       )
 
-      ;; Final verification
-      (setq ed (entget ent))
-      (if (and ed
-               (= (strcase (cdr (assoc 8 ed))) (strcase targetLay))
-               (not (assoc 420 ed))
-               (not (assoc 430 ed))
-               (or (not (assoc 62 ed)) (= (cdr (assoc 62 ed)) 256)))
+      ;; Final verification (skip redundant 3rd entget when non-hatch Method 1 already verified clean!)
+      (if (and (not isHatch) (not needFix) ed)
         T
-        nil
+        (progn
+          (setq ed (entget ent))
+          (if (and ed
+                   (= (strcase (cdr (assoc 8 ed))) (strcase targetLay))
+                   (not (assoc 420 ed))
+                   (not (assoc 430 ed))
+                   (or (not (assoc 62 ed)) (= (cdr (assoc 62 ed)) 256)))
+            T
+            nil
+          )
+        )
       )
     )
     nil
@@ -2483,12 +2670,10 @@
 ;; _R2L:RevertEntityToOrigRgb - Restores an entity whose RGB row was removed from the MText
 ;; back to Layer "0" + its original 24-bit RGB TrueColor + ByLayer props.
 ;; Pure ActiveX ONLY (zero entmod on AcDbHatch).
-(defun _R2L:RevertEntityToOrigRgb (doc ent origRgbInt hatchRole targetScale /
-                                       ed isHatch curLay obj defPat defSc patSc numLoops)
+(defun _R2L:RevertEntityToOrigRgb (doc ent origRgbInt / ed curLay obj)
   (if (and ent (= (type ent) 'ENAME) (numberp origRgbInt) (setq ed (entget ent)))
     (progn
-      (setq isHatch (= (cdr (assoc 0 ed)) "HATCH")
-            curLay  (cdr (assoc 8 ed)))
+      (setq curLay (cdr (assoc 8 ed)))
       (if curLay (_R2L:EnsureLayerUnlocked doc curLay))
       (_R2L:EnsureLayerUnlocked doc "0")
 
@@ -2499,33 +2684,6 @@
           (vl-catch-all-apply 'vla-put-Layer (list obj "0"))
           (_R2L:SetEntityInheritProps obj "BYLAYER")
           (_R2L:SetEntityColorRgb obj origRgbInt)
-
-          (if (and isHatch (= hatchRole "SECTION_HATCH"))
-            (progn
-              (setq numLoops (vl-catch-all-apply 'vla-get-NumberOfLoops (list obj)))
-              (if (and (not (vl-catch-all-error-p numLoops)) (numberp numLoops) (> numLoops 0))
-                (progn
-                  (setq defPat (if (fboundp 'a2d:cfg) (a2d:cfg 'hatch-pattern) "ANSI31")
-                        defSc  (if (fboundp 'a2d:cfg) (a2d:cfg 'hatch-scale-mm) 1.8)
-                        patSc  (/ (if (numberp defSc) (float defSc) 1.8)
-                                  (max 1e-6 (if (and (numberp targetScale) (> targetScale 0.0))
-                                              (float targetScale) 0.1))))
-                  (if (or (null defPat) (= defPat "")) (setq defPat "ANSI31"))
-                  (if (not (vl-catch-all-error-p
-                             (vl-catch-all-apply 'vla-SetPattern (list obj 1 defPat))))
-                    (progn
-                      (vl-catch-all-apply 'vla-put-PatternScale (list obj patSc))
-                      (vl-catch-all-apply 'vla-put-PatternAngle (list obj 0.0))
-                      (vl-catch-all-apply 'vla-Evaluate (list obj))
-                    )
-                  )
-                  (_R2L:SetEntityColorRgb obj origRgbInt)
-                  (_R2L:SetEntityTransparencyValue obj "ByLayer")
-                )
-              )
-            )
-          )
-          (vl-catch-all-apply 'vla-Update (list obj))
           T
         )
         nil
@@ -2535,184 +2693,553 @@
   )
 )
 
-;; _R2L:ClearHatchBackgroundColor - Pure ActiveX background fill removal (ZERO entmod on HATCH)
-(defun _R2L:ClearHatchBackgroundColor (hObj / bgCol curMeth noneMethod)
-  (if (and hObj (not (vl-catch-all-error-p hObj)) (= (type hObj) 'VLA-OBJECT)
-           (vlax-property-available-p hObj 'BackgroundColor))
+;; _R2L:DetectRegionRole - Determines whether an AcDbRegion belongs to a Section cut
+;; ("SECTION") or an Elevation fill ("ELEVATION"), or returns nil for non-hatchable block regions.
+;; Priority:
+;;   1) Cached XData (*R2L-XD-REG-ROLE*) for idempotent repeat runs after relayering
+;;   2) Block/entity layer (*SECTION* / *ELEVATION*) before block name (prevents
+;;      "*_ELEVATION_*_A2D-SECTION" blocks from being misclassified as ELEVATION SOLID)
+;;   3) Explicit A2D block suffixes (*_A2D-SECTION / *_A2D-ELEVATION) then generic block name
+;;   4) Standalone loose REGION fallback (blkName = nil): defaults to "SECTION"
+(defun _R2L:DetectRegionRole (ent blkName blkLayU / stored bLayU bNameU entLayU ed role)
+  (setq stored (_R2L:GetRegRoleXData ent))
+  (cond
+    ((member stored '("SECTION" "ELEVATION")) stored)
+    (T
+     (setq bLayU   (if (and blkLayU (= (type blkLayU) 'STR)) (strcase blkLayU) "")
+           bNameU  (if (and blkName (= (type blkName) 'STR)) (strcase blkName) "")
+           entLayU (if (and ent (= (type ent) 'ENAME) (setq ed (entget ent)))
+                     (strcase (if (cdr (assoc 8 ed)) (cdr (assoc 8 ed)) ""))
+                     "")
+           role    (cond
+                     ;; 1. Explicit layer match takes highest priority
+                     ((or (wcmatch bLayU "*SECTION*")
+                          (wcmatch entLayU "*SECTION*"))
+                      "SECTION")
+                     ((or (wcmatch bLayU "*ELEVATION*")
+                          (wcmatch entLayU "*ELEVATION*"))
+                      "ELEVATION")
+                     ;; 2. Explicit A2D block suffix takes priority over view title in block name
+                     ((or (wcmatch bNameU "*_A2D-SECTION")
+                          (wcmatch bNameU "*-SECTION"))
+                      "SECTION")
+                     ((or (wcmatch bNameU "*_A2D-ELEVATION")
+                          (wcmatch bNameU "*-ELEVATION"))
+                      "ELEVATION")
+                     ;; 3. Generic block name fallback
+                     ((wcmatch bNameU "*SECTION*")
+                      "SECTION")
+                     ((wcmatch bNameU "*ELEVATION*")
+                      "ELEVATION")
+                     ;; 4. Loose top-level REGION in standalone R2L defaults to SECTION
+                     ((null blkName)
+                      "SECTION")
+                     (T nil)))
+     (if role
+       (_R2L:SetRegRoleXData ent role)
+     )
+     role
+    )
+  )
+)
+
+;; _R2L:DeleteEntitySafe - Safely deletes an ENAME or VLA-OBJECT via ActiveX
+(defun _R2L:DeleteEntitySafe (entOrObj / obj)
+  (if entOrObj
     (progn
-      (setq bgCol (vl-catch-all-apply 'vla-get-BackgroundColor (list hObj)))
-      (if (and bgCol (not (vl-catch-all-error-p bgCol)))
+      (setq obj (if (= (type entOrObj) 'ENAME)
+                  (vl-catch-all-apply 'vlax-ename->vla-object (list entOrObj))
+                  entOrObj))
+      (if (and obj (not (vl-catch-all-error-p obj)) (= (type obj) 'VLA-OBJECT)
+               (not (vlax-erased-p obj)))
+        (not (vl-catch-all-error-p (vl-catch-all-apply 'vla-Delete (list obj))))
+        nil
+      )
+    )
+    nil
+  )
+)
+
+;; _R2L:DeleteLooseGenHatchesForRegs - Removes previously R2L-generated top-level hatches
+;; whose XData tag matches any handle in regHandles (prevents duplicates on repeat loose R2L).
+(defun _R2L:DeleteLooseGenHatchesForRegs (regHandles / targetTags h ss i ent tag cnt)
+  (setq cnt 0)
+  (if regHandles
+    (progn
+      (setq targetTags nil)
+      (foreach h regHandles
+        (if (and h (= (type h) 'STR) (> (strlen h) 0))
+          (setq targetTags (cons (strcat "SEC:"  (strcase h))
+                                 (cons (strcat "ELEV:" (strcase h)) targetTags)))
+        )
+      )
+      (if (and targetTags
+               (setq ss (ssget "_X" (list '(0 . "HATCH") (list -3 (list *R2L-XD-GEN-HATCH*))))))
         (progn
-          (setq noneMethod (if (boundp 'acColorMethodNone) acColorMethodNone 198)
-                curMeth    (vl-catch-all-apply 'vla-get-ColorMethod (list bgCol)))
-          (if (and (not (vl-catch-all-error-p curMeth))
-                   (numberp curMeth)
-                   (/= curMeth noneMethod)
-                   (/= curMeth 0))
+          (setq i 0)
+          (while (< i (sslength ss))
+            (setq ent (ssname ss i)
+                  tag (_R2L:GetGenHatchXData ent))
+            (if (and tag (member tag targetTags))
+              (if (_R2L:DeleteEntitySafe ent)
+                (setq cnt (1+ cnt))
+              )
+            )
+            (setq i (1+ i))
+          )
+        )
+      )
+    )
+  )
+  cnt
+)
+
+;; _R2L:ResolveAnsi31Orientation - Inspects a VLA object's 2D bounding box and returns
+;; the auto-aligned pattern & angle for ANSI31 hatches:
+;;   Square (|dx - dy| <= max(1e-3, 0.01 * max(dx, dy))) -> ("ANSI37" 0.0   'SQUARE)
+;;   Tall   (dy > dx)                                   -> ("ANSI31" 45.0  'VERTICAL)
+;;   Wide   (dx > dy)                                   -> ("ANSI31" 315.0 'HORIZONTAL)
+;; Note: ANSI31 is natively slanted at 45 deg, so +45 deg = vertical lines (90 deg)
+;; and 315 deg (-45 deg normalized to [0, 360)) = horizontal lines (0 deg).
+;; Returns nil if bounding box cannot be read or is degenerate.
+(defun _R2L:ResolveAnsi31Orientation (vlaObj / bbRes minPt maxPt minL maxL dx dy maxDim tol)
+  (if (and vlaObj (not (vl-catch-all-error-p vlaObj)) (= (type vlaObj) 'VLA-OBJECT)
+           (not (vlax-erased-p vlaObj)))
+    (progn
+      (setq bbRes (vl-catch-all-apply 'vla-GetBoundingBox (list vlaObj 'minPt 'maxPt)))
+      (if (and (not (vl-catch-all-error-p bbRes)) minPt maxPt)
+        (progn
+          (setq minL   (vl-catch-all-apply 'vlax-safearray->list (list minPt))
+                maxL   (vl-catch-all-apply 'vlax-safearray->list (list maxPt)))
+          (if (and (listp minL) (listp maxL) (>= (length minL) 2) (>= (length maxL) 2))
             (progn
-              (vl-catch-all-apply 'vla-put-ColorMethod (list bgCol noneMethod))
-              (vl-catch-all-apply 'vla-put-BackgroundColor (list hObj bgCol))
+              (setq dx     (abs (- (float (car maxL))  (float (car minL))))
+                    dy     (abs (- (float (cadr maxL)) (float (cadr minL))))
+                    maxDim (max dx dy))
+              (if (> maxDim 1e-6)
+                (progn
+                  (setq tol (max 1e-3 (* 0.01 maxDim)))
+                  (cond
+                    ((<= (abs (- dx dy)) tol) (list "ANSI37" 0.0   'SQUARE))
+                    ((> dy dx)                (list "ANSI31" 45.0  'VERTICAL))
+                    (T                        (list "ANSI31" 315.0 'HORIZONTAL))
+                  )
+                )
+                nil
+              )
+            )
+            nil
+          )
+        )
+        nil
+      )
+    )
+    nil
+  )
+)
+
+;; _R2L:AutoAlignExistingAnsi31Hatch - Applies ANSI31 auto-alignment to a pre-existing
+;; non-R2L AcDbHatch via pure ActiveX (zero entmod). Only modifies hatches whose current
+;; PatternName is ANSI31. Preserves PatternScale when switching square hatches to ANSI37.
+;; Returns 'VERTICAL, 'HORIZONTAL, 'SQUARE on success, or nil if skipped/failed.
+(defun _R2L:AutoAlignExistingAnsi31Hatch (hEnt / hObj oName patName alignSpec
+                                                 targetPat targetDeg targetTag
+                                                 oldScale r1 r2 r3 r4)
+  (if (and hEnt (= (type hEnt) 'ENAME))
+    (progn
+      (setq hObj (vl-catch-all-apply 'vlax-ename->vla-object (list hEnt)))
+      (if (and hObj (not (vl-catch-all-error-p hObj)) (= (type hObj) 'VLA-OBJECT)
+               (not (vlax-erased-p hObj)) (vlax-write-enabled-p hObj)
+               (not (vl-catch-all-error-p (setq oName (vl-catch-all-apply 'vla-get-ObjectName (list hObj)))))
+               (= oName "AcDbHatch")
+               (not (vl-catch-all-error-p (setq patName (vl-catch-all-apply 'vla-get-PatternName (list hObj)))))
+               (= (type patName) 'STR)
+               (= (strcase (vl-string-trim " \t" patName)) "ANSI31")
+               (setq alignSpec (_R2L:ResolveAnsi31Orientation hObj)))
+        (progn
+          (setq targetPat (nth 0 alignSpec)
+                targetDeg (nth 1 alignSpec)
+                targetTag (nth 2 alignSpec)
+                r1        nil
+                r2        nil
+                r3        nil)
+          (if (= targetPat "ANSI37")
+            (progn
+              (setq oldScale (vl-catch-all-apply 'vla-get-PatternScale (list hObj))
+                    r1       (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "ANSI37")))
+              (if (and (not (vl-catch-all-error-p r1))
+                       (numberp oldScale) (> (float oldScale) 0.0))
+                (setq r2 (vl-catch-all-apply 'vla-put-PatternScale (list hObj (float oldScale))))
+              )
+              (if (not (vl-catch-all-error-p r1))
+                (setq r3 (vl-catch-all-apply 'vla-put-PatternAngle (list hObj 0.0)))
+              )
+            )
+            (setq r3 (vl-catch-all-apply 'vla-put-PatternAngle (list hObj (* targetDeg (/ pi 180.0)))))
+          )
+          (if (and (not (vl-catch-all-error-p r1))
+                   (not (vl-catch-all-error-p r2))
+                   (not (vl-catch-all-error-p r3)))
+            (progn
+              (setq r4 (vl-catch-all-apply 'vla-Evaluate (list hObj)))
+              (if (not (vl-catch-all-error-p r4)) targetTag nil)
+            )
+            nil
+          )
+        )
+        nil
+      )
+    )
+    nil
+  )
+)
+
+;; _R2L:GetRegionPlaneInfo - Extracts (list normVariant elevReal) from an AcDbRegion
+;; so a newly created AcDbHatch can be aligned to the region's exact WCS plane
+;; regardless of the user's active UCS, flipped (0,0,-1) normals, or Z elevation.
+(defun _R2L:GetRegionPlaneInfo (regVla / nVar nVal nList bbRes minPt maxPt minL maxL
+                                         px py pz elev)
+  (setq nVar (vl-catch-all-apply 'vla-get-Normal (list regVla)))
+  (if (and nVar (not (vl-catch-all-error-p nVar)))
+    (progn
+      (setq nVal  (vl-catch-all-apply 'vlax-variant-value (list nVar))
+            nList (if (and nVal (not (vl-catch-all-error-p nVal)))
+                    (vl-catch-all-apply 'vlax-safearray->list (list nVal))
+                    nil))
+      (if (and (listp nList) (= (length nList) 3))
+        (progn
+          (setq elev  0.0
+                bbRes (vl-catch-all-apply 'vla-GetBoundingBox (list regVla 'minPt 'maxPt)))
+          (if (and (not (vl-catch-all-error-p bbRes)) minPt maxPt)
+            (progn
+              (setq minL (vl-catch-all-apply 'vlax-safearray->list (list minPt))
+                    maxL (vl-catch-all-apply 'vlax-safearray->list (list maxPt)))
+              (if (and (listp minL) (listp maxL) (>= (length minL) 3) (>= (length maxL) 3))
+                (setq px   (* 0.5 (+ (float (nth 0 minL)) (float (nth 0 maxL))))
+                      py   (* 0.5 (+ (float (nth 1 minL)) (float (nth 1 maxL))))
+                      pz   (* 0.5 (+ (float (nth 2 minL)) (float (nth 2 maxL))))
+                      elev (+ (* px (float (nth 0 nList)))
+                              (* py (float (nth 1 nList)))
+                              (* pz (float (nth 2 nList)))))
+              )
+            )
+          )
+          (list nVar elev)
+        )
+        nil
+      )
+    )
+    nil
+  )
+)
+
+;; _R2L:SplitDisjointRegion - Attempts to split a multi-island (disjoint) AcDbRegion into
+;; individual single-body AcDbRegion temp copies via vla-Copy + vla-Explode.
+;; Returns a list of temporary AcDbRegion VLA-OBJECTs (caller MUST delete them all),
+;; or nil if srcReg is already a single connected region (all temp entities cleaned up).
+(defun _R2L:SplitDisjointRegion (srcReg / tmpCopy expRes expVal expList subRegs oName item)
+  (setq subRegs nil
+        tmpCopy (vl-catch-all-apply 'vla-Copy (list srcReg)))
+  (if (and tmpCopy (not (vl-catch-all-error-p tmpCopy)) (= (type tmpCopy) 'VLA-OBJECT))
+    (progn
+      (setq expRes (vl-catch-all-apply 'vla-Explode (list tmpCopy)))
+      (_R2L:DeleteEntitySafe tmpCopy)
+      (if (and expRes (not (vl-catch-all-error-p expRes)))
+        (progn
+          (setq expVal  (vl-catch-all-apply 'vlax-variant-value (list expRes))
+                expList (if (and expVal (not (vl-catch-all-error-p expVal)))
+                          (vl-catch-all-apply 'vlax-safearray->list (list expVal))
+                          nil))
+          (if (and (listp expList) (> (length expList) 0))
+            (progn
+              (foreach item expList
+                (if (and item (= (type item) 'VLA-OBJECT) (not (vlax-erased-p item)))
+                  (progn
+                    (setq oName (vl-catch-all-apply 'vla-get-ObjectName (list item)))
+                    (if (and (not (vl-catch-all-error-p oName)) (= oName "AcDbRegion"))
+                      (setq subRegs (cons item subRegs))
+                      (_R2L:DeleteEntitySafe item)
+                    )
+                  )
+                )
+              )
+              (setq subRegs (reverse subRegs))
             )
           )
         )
       )
     )
   )
+  subRegs
 )
 
-;; _R2L:ConvertHatchFromRow - Crash-proof hatch pattern & style converter (Step 3).
-;; Uses r2lSettings (HATCH_SCALE_MULT, HATCH_TRANSP, HATCH_COLOR, ENTITY_PROPS) directly
-;; with NO CANNOSCALE lookup and ZERO entmod on AcDbHatch!
-;;   hatchRoleOrNil:
-;;     "ELEV_SOLID"    -> Always kept SOLID (ByLayer, untouched)
-;;     "SECTION_HATCH" -> Always converted from rowSpec + r2lSettings
-;;     nil             -> Standalone R2L behavior (existing non-gradient SOLID kept untouched)
+;; _R2L:CreateHatchFromRegion - Creates fresh non-associative (:vlax-false) AcDbHatch(es)
+;; directly inside ownerObj from a matched AcDbRegion (Step 3).
+;; Pure ActiveX ONLY (zero entmod on AcDbHatch, zero CANNOSCALE lookup).
+;; Automatically aligns hatch Normal & Elevation to the region's WCS plane (UCS-safe),
+;; splits disjoint multi-island AcDbRegions via temporary copy+explode when needed,
+;; and reports exact ActiveX failure reasons in warnMsg.
+;;   regionRole:
+;;     "ELEVATION" -> SOLID hatch on targetLay, Color=ByLayer, ENTITY_PROPS, HATCH_TRANSP
+;;     "SECTION"   -> Row pattern (NONE/blank -> SOLID) with HScale * HATCH_SCALE_MULT,
+;;                    HRot (or ANSI31 auto-align H/V/ANSI37 when enabled), targetLay,
+;;                    ENTITY_PROPS, HATCH_COLOR, HATCH_TRANSP
 ;; Returns (list okFlag outcomeTag warnMsg)
-(defun _R2L:ConvertHatchFromRow (doc ent rowSpec r2lSettings patType hatchRoleOrNil /
-                                     targetLay rawPat baseScale rotDeg curLay ed hObj
-                                     scaleMult transpStr colorSpec propsMode
-                                     oName numLoops curPat isGrad keepSolidP setRes evalRes
-                                     effScale angRad outcome warnMsg ok)
+(defun _R2L:CreateHatchFromRegion (doc ownerObj regEnt rowSpec r2lSettings patType regionRole /
+                                       targetLay rawPat baseScale rotDeg scaleMult transpStr
+                                       colorSpec propsMode autoAlign regObj oName regHandle
+                                       outcome warnMsg ok
+                                       directRes subRegs subR subRes subOk subOut subWarn
+                                       anyOk anyFallback firstWarn
+                                       _MakeHatchForReg _FinishHatchObj _HatchSingleReg)
   (setq targetLay (nth 0 rowSpec)
         rawPat    (strcase (vl-string-trim " \t" (if (nth 7 rowSpec) (nth 7 rowSpec) "")))
         baseScale (if (and (numberp (nth 8 rowSpec)) (> (nth 8 rowSpec) 0.0)) (float (nth 8 rowSpec)) 1.0)
         rotDeg    (if (numberp (nth 9 rowSpec)) (float (nth 9 rowSpec)) 0.0)
-        scaleMult (_R2L:SettingGet r2lSettings "HATCH_SCALE_MULT" 1.0)
-        transpStr (_R2L:SettingGet r2lSettings "HATCH_TRANSP"     "50")
+        scaleMult (_R2L:SettingGet r2lSettings "HATCH_SCALE_MULT"  0.2)
+        transpStr (_R2L:SettingGet r2lSettings "HATCH_TRANSP"      "50")
         colorSpec (if (setq colorSpec (_R2L:ParseHatchColorSpec (_R2L:SettingGet r2lSettings "HATCH_COLOR" "8")))
                     colorSpec
                     (list 'ACI 8 "8"))
-        propsMode (_R2L:SettingGet r2lSettings "ENTITY_PROPS" "BYBLOCK")
-        outcome   'CONVERTED
+        propsMode (_R2L:SettingGet r2lSettings "ENTITY_PROPS"      "BYBLOCK")
+        autoAlign (_R2L:SettingGet r2lSettings "AUTO_ALIGN_ANSI31" T)
+        outcome   'CREATED
         warnMsg   nil
         ok        nil)
 
   (if (or (not (numberp scaleMult)) (<= scaleMult 0.0)) (setq scaleMult 1.0))
 
-  (if (and ent (= (type ent) 'ENAME) targetLay (tblsearch "LAYER" targetLay) (setq ed (entget ent)))
-    (progn
-      (setq curLay (cdr (assoc 8 ed)))
-      (if curLay (_R2L:EnsureLayerUnlocked doc curLay))
-      (_R2L:EnsureLayerUnlocked doc targetLay)
-
-      (setq hObj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
-      (if (and hObj
-               (not (vl-catch-all-error-p hObj))
-               (= (type hObj) 'VLA-OBJECT)
-               (not (vlax-erased-p hObj))
-               (vlax-read-enabled-p hObj)
-               (vlax-write-enabled-p hObj)
-               (not (vl-catch-all-error-p (setq oName (vl-catch-all-apply 'vla-get-ObjectName (list hObj)))))
-               (= oName "AcDbHatch"))
-        (progn
-          (setq curPat (vl-catch-all-apply 'vla-get-PatternName (list hObj)))
-          (if (or (vl-catch-all-error-p curPat) (/= (type curPat) 'STR))
-            (setq curPat "")
-            (setq curPat (strcase curPat))
+  ;; Helper 1: build & evaluate a single non-associative AcDbHatch aligned to targetReg's plane.
+  ;; Returns (list hObj errDetailStr). Deletes newH on any error.
+  (defun _MakeHatchForReg (targetReg pType pName scVal angVal /
+                           newH planeInfo loopArr r1 r2 r3 r4 errStr)
+    (setq newH (vl-catch-all-apply 'vla-AddHatch (list ownerObj pType pName :vlax-false)))
+    (if (or (null newH) (vl-catch-all-error-p newH) (/= (type newH) 'VLA-OBJECT))
+      (list nil (strcat "AddHatch: " (if (vl-catch-all-error-p newH) (vl-catch-all-error-message newH) "null")))
+      (progn
+        ;; Align hatch OCS Normal & Elevation to targetReg's WCS plane (immune to active UCS & flipped normals)
+        (setq planeInfo (_R2L:GetRegionPlaneInfo targetReg))
+        (if planeInfo
+          (progn
+            (vl-catch-all-apply 'vla-put-Normal    (list newH (nth 0 planeInfo)))
+            (vl-catch-all-apply 'vla-put-Elevation (list newH (nth 1 planeInfo)))
           )
-          (setq isGrad nil)
-          (if (vlax-property-available-p hObj 'HatchObjectType)
-            (progn
-              (setq setRes (vl-catch-all-apply 'vla-get-HatchObjectType (list hObj)))
-              (if (and (not (vl-catch-all-error-p setRes)) (= setRes 1))
-                (setq isGrad T)
+        )
+        (setq loopArr (vlax-make-safearray vlax-vbObject '(0 . 0)))
+        (vlax-safearray-put-element loopArr 0 targetReg)
+        (setq r1 (vl-catch-all-apply 'vla-AppendOuterLoop (list newH loopArr)))
+        (if (vl-catch-all-error-p r1)
+          (progn
+            (setq errStr (strcat "AppendOuterLoop: " (vl-catch-all-error-message r1)))
+            (_R2L:DeleteEntitySafe newH)
+            (list nil errStr)
+          )
+          (progn
+            (setq r2 nil r3 nil)
+            (if (/= (strcase pName) "SOLID")
+              (progn
+                (setq r2 (vl-catch-all-apply 'vla-put-PatternScale (list newH (max 1e-4 (float scVal))))
+                      r3 (vl-catch-all-apply 'vla-put-PatternAngle (list newH (float angVal))))
+              )
+            )
+            (cond
+              ((vl-catch-all-error-p r2)
+               (setq errStr (strcat "PatternScale: " (vl-catch-all-error-message r2)))
+               (_R2L:DeleteEntitySafe newH)
+               (list nil errStr))
+              ((vl-catch-all-error-p r3)
+               (setq errStr (strcat "PatternAngle: " (vl-catch-all-error-message r3)))
+               (_R2L:DeleteEntitySafe newH)
+               (list nil errStr))
+              (T
+               (setq r4 (vl-catch-all-apply 'vla-Evaluate (list newH)))
+               (if (vl-catch-all-error-p r4)
+                 (progn
+                   (setq errStr (strcat "Evaluate: " (vl-catch-all-error-message r4)))
+                   (_R2L:DeleteEntitySafe newH)
+                   (list nil errStr)
+                 )
+                 (list newH nil)
+               )
               )
             )
           )
+        )
+      )
+    )
+  )
 
-          (setq keepSolidP
-            (cond
-              ((= hatchRoleOrNil "ELEV_SOLID")    T)
-              ((= hatchRoleOrNil "SECTION_HATCH") nil)
-              (T (and (not isGrad) (= curPat "SOLID")))
-            )
+  ;; Helper 2: apply layer, props, color, transparency & R2L XData tag to a newly created hatch
+  (defun _FinishHatchObj (hObj isElev)
+    (vl-catch-all-apply 'vla-put-Layer (list hObj targetLay))
+    (_R2L:SetEntityInheritProps hObj propsMode)
+    (if isElev
+      (_R2L:SetEntityColorByLayer hObj)
+      (_R2L:ApplyHatchColorSpec hObj colorSpec)
+    )
+    (_R2L:SetEntityTransparencyValue hObj transpStr)
+    (_R2L:SetGenHatchXData hObj (strcat (if isElev "ELEV:" "SEC:") regHandle))
+  )
+
+  ;; Helper 3: hatch one AcDbRegion object (ELEVATION or SECTION); returns (list okFlag outcomeTag warnMsg)
+  (defun _HatchSingleReg (targetReg / res1 res2 hObj err1 err2
+                                      effPat effPatType effRotDeg alignSpec effScale angRad
+                                      sOk sOut sWarn)
+    (setq sOk nil sOut 'FAILED sWarn nil)
+    (if (= regionRole "ELEVATION")
+      (progn
+        (setq res1 (_MakeHatchForReg targetReg 1 "SOLID" 1.0 0.0)
+              hObj (nth 0 res1)
+              err1 (nth 1 res1))
+        (if hObj
+          (progn
+            (_FinishHatchObj hObj T)
+            (setq sOk T sOut 'ELEV_SOLID)
+          )
+          (setq sOut 'FAILED
+                sWarn (strcat "elevation SOLID failed" (if err1 (strcat " (" err1 ")") "")))
+        )
+      )
+      (progn
+        ;; SECTION region hatch creation
+        (cond
+          ((or (= rawPat "") (= rawPat "NONE"))
+           (setq res1 (_MakeHatchForReg targetReg 1 "SOLID" 1.0 0.0)
+                 hObj (nth 0 res1)
+                 err1 (nth 1 res1))
+           (if hObj
+             (setq sOut 'NONE_TO_SOLID)
+             (setq sOut 'FAILED
+                   sWarn (strcat "section SOLID failed" (if err1 (strcat " (" err1 ")") "")))
+           )
+          )
+          ((= rawPat "SOLID")
+           (setq res1 (_MakeHatchForReg targetReg 1 "SOLID" 1.0 0.0)
+                 hObj (nth 0 res1)
+                 err1 (nth 1 res1))
+           (if hObj
+             (setq sOut 'CREATED)
+             (setq sOut 'FAILED
+                   sWarn (strcat "section SOLID failed" (if err1 (strcat " (" err1 ")") "")))
+           )
+          )
+          ((null patType)
+           (setq res1 (_MakeHatchForReg targetReg 1 "SOLID" 1.0 0.0)
+                 hObj (nth 0 res1)
+                 err1 (nth 1 res1))
+           (if hObj
+             (setq sOut 'FALLBACK_SOLID
+                   sWarn (strcat "pattern '" rawPat "' not found -> SOLID"))
+             (setq sOut 'FAILED
+                   sWarn (strcat "pattern '" rawPat "' not found and SOLID fallback failed"
+                                 (if err1 (strcat " (" err1 ")") "")))
+           )
+          )
+          (T
+           (setq effPat     rawPat
+                 effPatType patType
+                 effRotDeg  rotDeg)
+           (if (and autoAlign (= rawPat "ANSI31")
+                    (setq alignSpec (_R2L:ResolveAnsi31Orientation targetReg)))
+             (setq effPat     (nth 0 alignSpec)
+                   effRotDeg  (nth 1 alignSpec)
+                   effPatType (if (= effPat "ANSI37") 1 patType))
+           )
+           (setq effScale (max 1e-4 (* baseScale (float scaleMult)))
+                 angRad   (* effRotDeg (/ pi 180.0))
+                 res1     (_MakeHatchForReg targetReg effPatType effPat effScale angRad)
+                 hObj     (nth 0 res1)
+                 err1     (nth 1 res1))
+           (if hObj
+             (setq sOut 'CREATED)
+             (progn
+               (setq res2 (_MakeHatchForReg targetReg 1 "SOLID" 1.0 0.0)
+                     hObj (nth 0 res2)
+                     err2 (nth 1 res2))
+               (if hObj
+                 (setq sOut 'FALLBACK_SOLID
+                       sWarn (strcat "pattern '" effPat "' failed -> SOLID"
+                                     (if err1 (strcat " (" err1 ")") "")))
+                 (setq sOut 'FAILED
+                       sWarn (strcat "pattern '" effPat "' and SOLID fallback failed"
+                                     (if err2 (strcat " (" err2 ")")
+                                       (if err1 (strcat " (" err1 ")") ""))))
+               )
+             )
+           )
+          )
+        )
+        (if hObj
+          (progn
+            (_FinishHatchObj hObj nil)
+            (setq sOk T)
+          )
+        )
+      )
+    )
+    (list sOk sOut sWarn)
+  )
+
+  (if (and ownerObj (not (vl-catch-all-error-p ownerObj)) (= (type ownerObj) 'VLA-OBJECT)
+           regEnt (= (type regEnt) 'ENAME) targetLay (tblsearch "LAYER" targetLay)
+           (member regionRole '("SECTION" "ELEVATION")))
+    (progn
+      (_R2L:EnsureLayerUnlocked doc targetLay)
+      (setq regObj (vl-catch-all-apply 'vlax-ename->vla-object (list regEnt)))
+      (if (and regObj
+               (not (vl-catch-all-error-p regObj))
+               (= (type regObj) 'VLA-OBJECT)
+               (not (vlax-erased-p regObj))
+               (vlax-read-enabled-p regObj)
+               (not (vl-catch-all-error-p (setq oName (vl-catch-all-apply 'vla-get-ObjectName (list regObj)))))
+               (= oName "AcDbRegion"))
+        (progn
+          (setq regHandle (vl-catch-all-apply 'vla-get-Handle (list regObj)))
+          (if (or (vl-catch-all-error-p regHandle) (/= (type regHandle) 'STR))
+            (setq regHandle "")
           )
 
-          (if keepSolidP
-            (setq ok      T
-                  outcome 'KEPT_SOLID)
+          ;; Attempt 1: direct hatch on regObj (with UCS/Normal/Elevation alignment)
+          (setq directRes (_HatchSingleReg regObj)
+                ok        (nth 0 directRes)
+                outcome   (nth 1 directRes)
+                warnMsg   (nth 2 directRes))
+
+          ;; Attempt 2: if direct hatch failed, check if regObj is a disjoint multi-island AcDbRegion
+          ;; and hatch each split sub-region individually (cleaning up all temporary copies)
+          (if (not ok)
             (progn
-              (vl-catch-all-apply 'vla-put-Layer (list hObj targetLay))
-
-              ;; Check loop integrity BEFORE touching pattern/evaluate (0-loop hatches can crash AutoCAD)
-              (setq numLoops (vl-catch-all-apply 'vla-get-NumberOfLoops (list hObj)))
-              (if (or (vl-catch-all-error-p numLoops) (not (numberp numLoops)) (<= numLoops 0))
+              (setq subRegs (_R2L:SplitDisjointRegion regObj))
+              (if subRegs
                 (progn
-                  (_R2L:SetEntityInheritProps hObj propsMode)
-                  (_R2L:ApplyHatchColorSpec hObj colorSpec)
-                  (_R2L:SetEntityTransparencyValue hObj transpStr)
-                  (setq ok      T
-                        outcome 'SKIPPED_DEGENERATE
-                        warnMsg "degenerate hatch (0 loops) — styled only, pattern skipped")
-                )
-                (progn
-                  (if isGrad
-                    (vl-catch-all-apply 'vla-put-HatchObjectType (list hObj 0))
+                  (setq anyOk nil anyFallback nil firstWarn nil)
+                  (foreach subR subRegs
+                    (setq subRes  (_HatchSingleReg subR)
+                          subOk   (nth 0 subRes)
+                          subOut  (nth 1 subRes)
+                          subWarn (nth 2 subRes))
+                    (if subOk (setq anyOk T))
+                    (if (eq subOut 'FALLBACK_SOLID) (setq anyFallback T))
+                    (if (and subWarn (null firstWarn)) (setq firstWarn subWarn))
+                    (_R2L:DeleteEntitySafe subR)
                   )
-                  (_R2L:ClearHatchBackgroundColor hObj)
-
-                  ;; Apply Pattern, Scale (baseScale * HATCH_SCALE_MULT), Rotation & Evaluate
-                  (cond
-                    ((or (= rawPat "") (= rawPat "NONE"))
-                     (setq outcome 'NONE_TO_SOLID)
-                     (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "SOLID"))
-                     (vl-catch-all-apply 'vla-Evaluate   (list hObj))
-                    )
-                    ((= rawPat "SOLID")
-                     (setq outcome 'CONVERTED)
-                     (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "SOLID"))
-                     (vl-catch-all-apply 'vla-Evaluate   (list hObj))
-                    )
-                    ((null patType)
-                     (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "SOLID"))
-                     (vl-catch-all-apply 'vla-Evaluate   (list hObj))
-                     (setq outcome 'FALLBACK_SOLID
-                           warnMsg (strcat "pattern '" rawPat "' not found -> SOLID"))
-                    )
-                    (T
-                     (setq effScale (max 1e-4 (* baseScale (float scaleMult)))
-                           angRad   (* rotDeg (/ pi 180.0)))
-                     (setq setRes (vl-catch-all-apply 'vla-SetPattern (list hObj patType rawPat)))
-                     (if (not (vl-catch-all-error-p setRes))
-                       (progn
-                         (vl-catch-all-apply 'vla-put-PatternScale (list hObj effScale))
-                         (vl-catch-all-apply 'vla-put-PatternAngle (list hObj angRad))
-                         (setq evalRes (vl-catch-all-apply 'vla-Evaluate (list hObj)))
-                         (if (vl-catch-all-error-p evalRes)
-                           (progn
-                             (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "SOLID"))
-                             (vl-catch-all-apply 'vla-Evaluate   (list hObj))
-                             (setq outcome 'FALLBACK_SOLID
-                                   warnMsg (strcat "pattern '" rawPat "' failed evaluate -> SOLID"))
-                           )
-                         )
-                       )
-                       (progn
-                         (vl-catch-all-apply 'vla-SetPattern (list hObj 1 "SOLID"))
-                         (vl-catch-all-apply 'vla-Evaluate   (list hObj))
-                         (setq outcome 'FALLBACK_SOLID
-                               warnMsg (strcat "pattern '" rawPat "' rejected -> SOLID"))
-                       )
-                     )
-                    )
+                  (if anyOk
+                    (setq ok      T
+                          outcome (cond
+                                    ((= regionRole "ELEVATION") 'ELEV_SOLID)
+                                    (anyFallback                'FALLBACK_SOLID)
+                                    (T                          'CREATED))
+                          warnMsg firstWarn)
                   )
-
-                  ;; Apply Hatch Styling (Color, Ltype/Lwt props, and Hatch Transparency — NO draw order change)
-                  (_R2L:SetEntityInheritProps hObj propsMode)
-                  (_R2L:ApplyHatchColorSpec hObj colorSpec)
-                  (_R2L:SetEntityTransparencyValue hObj transpStr)
-                  (vl-catch-all-apply 'vla-Update (list hObj))
-
-                  (setq ok T)
                 )
               )
             )
           )
         )
-        (setq outcome 'FAILED)
+        (setq outcome 'FAILED warnMsg "invalid or erased AcDbRegion")
       )
     )
-    (setq outcome 'FAILED)
+    (setq outcome 'FAILED warnMsg "invalid owner, layer, or region role")
   )
   (list ok outcome warnMsg)
 )
@@ -2830,10 +3357,10 @@
 
 ;; a2d:r2l-read-mtext - Reads and parses an R2L MText entity ([ R2L SETTINGS ] + layer rows).
 ;; Returns (list uniqueRows lookup r2lSettings plainText invalidCount dupRgb dupName entries)
-(defun a2d:r2l-read-mtext (mtObj / meta legacyConv plain parsedEx entries invalidCount
+(defun a2d:r2l-read-mtext (mtObj / meta legacyCreate plain parsedEx entries invalidCount
                                    parsedSettings baseSettings effSettings built)
   (setq meta           (if (fboundp 'stage:read-meta) (stage:read-meta mtObj) nil)
-        legacyConv     (if (and meta (= (strcase (vl-princ-to-string (cdr (assoc 'view-key meta)))) "0"))
+        legacyCreate   (if (and meta (= (strcase (vl-princ-to-string (cdr (assoc 'view-key meta)))) "0"))
                          nil
                          T)
         plain          (a2d:r2l-read-mtext-plain mtObj)
@@ -2841,7 +3368,7 @@
         entries        (nth 1 parsedEx)
         invalidCount   (nth 2 parsedEx)
         parsedSettings (nth 3 parsedEx)
-        baseSettings   (_R2L:SettingSet (_R2L:DefaultSettings) "CONVERT_HATCHES" legacyConv)
+        baseSettings   (_R2L:SettingSet (_R2L:DefaultSettings) "CREATE_HATCHES" legacyCreate)
         effSettings    (_R2L:MergeSettings baseSettings parsedSettings)
         built          (_R2L:BuildTables entries))
   (list (nth 0 built)  ;; uniqueRows
@@ -2856,26 +3383,45 @@
 
 ;; a2d:r2l-spawn-mtext - Creates (or replaces at insPtOverrideOrNil) an editable multi-color
 ;; R2L MText card ([ R2L SETTINGS ] + 12-column layer table) on layer A2D-STAGE.
+;; Shares the stage Y-span cleanly below CFG (~50% remaining share) and clamps via bbox calibration
+;; so the combined CFG + R2L stack always stays alongside the stage's side!
 (defun a2d:r2l-spawn-mtext (doc mspace ownerHandle rawName membersCsv minP maxP center3d
                             entries r2lSettings insPtOverrideOrNil txtHOverrideOrNil /
-                            spanX spanY spanZ maxSpan arrowLen gapOff insPt txtH
-                            effSettings convFlag bodyStr mtObj meta stageLay)
-  (setq spanX       (max 10.0 (- (car maxP)   (car minP)))
-        spanY       (max 10.0 (- (cadr maxP)  (cadr minP)))
-        spanZ       (max 10.0 (- (caddr maxP) (caddr minP)))
-        maxSpan     (max spanX spanY spanZ)
-        arrowLen    (max 35.0 (* 0.22 maxSpan))
-        gapOff      (max 20.0 (* 0.14 maxSpan))
-        txtH        (if (and (numberp txtHOverrideOrNil) (> txtHOverrideOrNil 0.0))
-                      (float txtHOverrideOrNil)
-                      (max 10.0 (* 0.030 maxSpan)))
-        insPt       (if insPtOverrideOrNil
-                      insPtOverrideOrNil
-                      (list (+ (car maxP) gapOff arrowLen (* 0.25 maxSpan))
-                            (cadr maxP)
-                            (caddr minP)))
+                            stageBB stageMinP stageMaxP stageW stageH gapX cfgRec cfgH
+                            insPt remH txtH effSettings createFlag bodyStr mtObj bb curMtH
+                            meta stageLay)
+  (setq stageBB     (if (fboundp 'stage:get-stage-bbox)
+                      (stage:get-stage-bbox ownerHandle minP maxP)
+                      (list minP maxP))
+        stageMinP   (car stageBB)
+        stageMaxP   (cadr stageBB)
+        stageW      (max 10.0 (- (car stageMaxP)  (car stageMinP)))
+        stageH      (max 10.0 (- (cadr stageMaxP) (cadr stageMinP)))
+        gapX        (max 2.0 (* 0.08 (min stageW stageH)))
+        cfgRec      (if (fboundp 'a2d:cfg-find-owner-mtext)
+                      (a2d:cfg-find-owner-mtext ownerHandle)
+                      nil)
+        cfgH        (if cfgRec
+                      (vl-catch-all-apply 'vla-get-Height (list (cdr (assoc 'obj cfgRec))))
+                      nil))
+  (if (or (vl-catch-all-error-p cfgH) (not (numberp cfgH)) (<= cfgH 0.0))
+    (setq cfgH nil)
+  )
+  (setq insPt       (cond
+                      (insPtOverrideOrNil insPtOverrideOrNil)
+                      ((fboundp 'a2d:cfg-next-stack-point)
+                       (a2d:cfg-next-stack-point ownerHandle minP maxP))
+                      (T (list (+ (car stageMaxP) gapX)
+                               (cadr stageMaxP)
+                               (caddr stageMinP))))
+        remH        (max (* 0.25 stageH) (- (float (cadr insPt)) (float (cadr stageMinP))))
+        txtH        (cond
+                      ((and (numberp txtHOverrideOrNil) (> txtHOverrideOrNil 0.0))
+                       (float txtHOverrideOrNil))
+                      (cfgH (float cfgH))
+                      (T (max 0.25 (/ (* 0.50 stageH) 36.0))))
         effSettings (_R2L:MergeSettings (_R2L:DefaultSettings) r2lSettings)
-        convFlag    (_R2L:SettingGet effSettings "CONVERT_HATCHES" T)
+        createFlag  (_R2L:SettingGet effSettings "CREATE_HATCHES" T)
         stageLay    (a2d:r2l-stage-layer-name)
         bodyStr     (_R2L:FormatMTextTable entries txtH rawName effSettings))
 
@@ -2895,13 +3441,37 @@
   (_R2L:SetEntityColorRgb mtObj (+ (* 220 65536) (* 232 256) 248))
   (_R2L:ApplyMTextBackgroundMask mtObj)
 
+  ;; 1-pass Y-height fit so R2L never overflows past stageMinY (always stays alongside stage's side!)
+  (if (not (and (numberp txtHOverrideOrNil) (> txtHOverrideOrNil 0.0)))
+    (progn
+      (setq bb (if (fboundp 'geom:get-bbox) (geom:get-bbox mtObj) nil))
+      (if (and bb (listp (car bb)) (listp (cadr bb)))
+        (progn
+          (setq curMtH (- (float (cadr (cadr bb))) (float (cadr (car bb)))))
+          (if (and (> curMtH 1e-4)
+                   (or (> curMtH (* 1.01 remH))
+                       (and (null cfgH) (> (abs (- curMtH (* 0.50 stageH))) (* 0.02 stageH)))))
+            (progn
+              (setq txtH    (max 0.25 (* txtH (/ (if cfgH remH (* 0.50 stageH)) curMtH)))
+                    bodyStr (_R2L:FormatMTextTable entries txtH rawName effSettings))
+              (vl-catch-all-apply 'vla-put-Height     (list mtObj txtH))
+              (vl-catch-all-apply 'vla-put-TextString (list mtObj bodyStr))
+              (vl-catch-all-apply 'vla-put-Width      (list mtObj 0.0))
+              (_R2L:ApplyMTextBackgroundMask mtObj)
+            )
+          )
+        )
+      )
+    )
+  )
+
   (if (fboundp 'stage:set-meta)
     (progn
       (setq meta (list
                    (cons 'owner         ownerHandle)
                    (cons 'kind          "R2L")
                    (cons 'code          "R2L")
-                   (cons 'view-key      (if convFlag "1" "0"))
+                   (cons 'view-key      (if createFlag "1" "0"))
                    (cons 'parent-handle "")
                    (cons 'raw-name      rawName)
                    (cons 'members-csv   membersCsv)
@@ -2917,67 +3487,57 @@
   mtObj
 )
 
-;; a2d:r2l-detect-block-hatch-role - Determines ELEV_SOLID vs SECTION_HATCH
-(defun a2d:r2l-detect-block-hatch-role (ent blkLayU / stored hObj curPat isGrad res)
-  (if (setq stored (_R2L:GetHatchRoleXData ent))
-    stored
+;; _R2L:ResolveRegionOwner - Resolves the VLA AcadBlock container owning regEnt (64-bit safe)
+(defun _R2L:ResolveRegionOwner (doc blocks inBlkName regEnt / ownerObj ed tabName layObj)
+  (if (and inBlkName (= (type inBlkName) 'STR) (> (strlen inBlkName) 0))
     (progn
-      (setq stored
-        (cond
-          ((and blkLayU (wcmatch blkLayU "*ELEVATION*")) "ELEV_SOLID")
-          ((and blkLayU (wcmatch blkLayU "*SECTION*"))   "SECTION_HATCH")
-          (T
-           (setq hObj   (vl-catch-all-apply 'vlax-ename->vla-object (list ent))
-                 curPat ""
-                 isGrad nil)
-           (if (and hObj (not (vl-catch-all-error-p hObj)))
-             (progn
-               (setq res (vl-catch-all-apply 'vla-get-PatternName (list hObj)))
-               (if (and (not (vl-catch-all-error-p res)) (= (type res) 'STR))
-                 (setq curPat (strcase res))
-               )
-               (if (vlax-property-available-p hObj 'HatchObjectType)
-                 (progn
-                   (setq res (vl-catch-all-apply 'vla-get-HatchObjectType (list hObj)))
-                   (if (and (not (vl-catch-all-error-p res)) (= res 1))
-                     (setq isGrad T)
-                   )
-                 )
-               )
-             )
-           )
-           (if (and (not isGrad) (= curPat "SOLID"))
-             "ELEV_SOLID"
-             "SECTION_HATCH"
-           )
+      (setq ownerObj (vl-catch-all-apply 'vla-Item (list blocks inBlkName)))
+      (if (and ownerObj (not (vl-catch-all-error-p ownerObj))) ownerObj nil)
+    )
+    (progn
+      (setq ed      (if (and regEnt (= (type regEnt) 'ENAME)) (entget regEnt) nil)
+            tabName (if ed (cdr (assoc 410 ed)) "Model"))
+      (if (or (null tabName) (= (strcase tabName) "MODEL"))
+        (vl-catch-all-apply 'vla-get-ModelSpace (list doc))
+        (progn
+          (setq layObj (vl-catch-all-apply 'vla-Item (list (vla-get-Layouts doc) tabName)))
+          (if (and layObj (not (vl-catch-all-error-p layObj)))
+            (vl-catch-all-apply 'vla-get-Block (list layObj))
+            (vl-catch-all-apply 'vla-get-ModelSpace (list doc))
           )
         )
       )
-      (_R2L:SetHatchRoleXData ent stored)
-      stored
     )
   )
 )
 
-;; a2d:r2l-apply-to-assembly - Runs RGB-to-Layer on all 2D projected geometry blocks owned by
+;; a2d:r2l-apply-to-assembly-ex - Runs RGB-to-Layer on 2D projected geometry blocks owned by
 ;; one staged assembly, reading its editable R2L MText directly (zero prompts).
-;; Also auto-refreshes MText colors/tabs in-place when invalidCount = 0!
-(defun a2d:r2l-apply-to-assembly (doc ownerHandle viewCodes targetScale /
-                                  mtRec mtObj mtMeta mtRawName mtCurH parsed
-                                  uniqueRows lookup r2lSettings convertHatches propsMode
-                                  scaleMult transpStr colorStr
-                                  invalidCount dupRgb dupName entries blocks
-                                  previouslyLocked syncedLayerKeys
-                                  newLayerCount overwroteLayerCount failedLayerCount layerWarnings
-                                  rowSpec layName syncRes statusTag warnMsg
-                                  scannedCount totalRelayered totalReverted failedEntityCount
-                                  hatchQueue patCache hatchesConverted hatchesKeptSolid
-                                  hatchesFallbackSolid hatchesFailed hatchWarnings
-                                  unmatchedCounts processedBlocks modifiedBlockNames
-                                  vc viewEnts vObj vEnt vEd blkLayU blkName effName
-                                  hItem hEnt hRow hBlk hRole patLookup patType hRes hOk hOutcome hWarn warnKey
-                                  finalLockList lName newBody
-                                  _ProcessViewSubEntity _ProcessViewBlockDef)
+;; Uses *R2L-XD-SYNC-SIG* signature caching on the R2L MText and per-view INSERTs:
+;;   - When R2L MText is unchanged and no views were rebuilt (and forceFullP=nil): skips completely!
+;;   - When R2L MText is unchanged and only some views were rebuilt: syncs ONLY rebuilt views!
+;;   - When R2L MText changed or forceFullP=T (A2BR): syncs layers + all views & re-beautifies MText.
+(defun a2d:r2l-apply-to-assembly-ex (doc ownerHandle viewCodes targetScale forceFullP /
+                                     mtRec mtObj mtMeta mtRawName mtCurH parsed
+                                     uniqueRows lookup r2lSettings createHatches overwriteLayers propsMode
+                                     scaleMult transpStr colorStr
+                                     invalidCount dupRgb dupName entries blocks
+                                     r2lSig prevMtSig mtChangedP missingLayerP needLayerSync
+                                     vc viewEnts vObj vEnt vEd vSig vcDirty dirtyViewObjs
+                                     syncedViewCount cachedViewCount
+                                     previouslyLocked syncedLayerKeys
+                                     newLayerCount overwroteLayerCount keptLayerCount failedLayerCount layerWarnings
+                                     rowSpec layName syncRes statusTag warnMsg
+                                     scannedCount totalRelayered totalReverted failedEntityCount
+                                     staleGenHatches staleDeleted regionQueue patCache
+                                     secHatchesCreated elevHatchesCreated
+                                     hatchesFallbackSolid hatchesFailed hatchWarnings
+                                     unmatchedCounts processedBlocks modifiedBlockNames
+                                     blkLayU blkName effName
+                                     stItem rItem rEnt rRow rBlk rRole ownerObj patLookup patType
+                                     hRes hOk hOutcome hWarn warnKey
+                                     finalLockList lName newBody prevNomutt
+                                     _ProcessViewSubEntity _ProcessViewBlockDef)
   (setq mtRec (a2d:r2l-find-owner-mtext ownerHandle))
   (if (null mtRec)
     nil
@@ -2993,9 +3553,10 @@
             dupRgb         (nth 5 parsed)
             dupName        (nth 6 parsed)
             entries        (nth 7 parsed)
-            convertHatches (_R2L:SettingGet r2lSettings "CONVERT_HATCHES"  T)
-            propsMode      (_R2L:SettingGet r2lSettings "ENTITY_PROPS"     "BYBLOCK")
-            scaleMult      (_R2L:SettingGet r2lSettings "HATCH_SCALE_MULT" 1.0)
+            createHatches   (_R2L:SettingGet r2lSettings "CREATE_HATCHES"   T)
+            overwriteLayers (_R2L:SettingGet r2lSettings "OVERWRITE_LAYERS" nil)
+            propsMode       (_R2L:SettingGet r2lSettings "ENTITY_PROPS"     "BYBLOCK")
+            scaleMult      (_R2L:SettingGet r2lSettings "HATCH_SCALE_MULT" 0.2)
             transpStr      (_R2L:SettingGet r2lSettings "HATCH_TRANSP"     "50")
             colorStr       (_R2L:SettingGet r2lSettings "HATCH_COLOR"      "8"))
       (if (null uniqueRows)
@@ -3006,347 +3567,586 @@
           nil
         )
         (progn
-          (setq blocks (vla-get-Blocks doc))
-          (_R2L:EnsureXDataApps)
-
-          ;; Auto-rebeautify MText colors & tab stops in-place when parsed cleanly (0 invalid lines)
-          (if (= invalidCount 0)
-            (progn
-              (setq mtCurH (vl-catch-all-apply 'vla-get-Height (list mtObj)))
-              (if (or (vl-catch-all-error-p mtCurH) (not (numberp mtCurH)) (<= mtCurH 0.0))
-                (setq mtCurH 15.0)
-              )
-              (setq newBody (_R2L:FormatMTextTable entries mtCurH mtRawName r2lSettings))
-              (vl-catch-all-apply 'vla-put-TextString (list mtObj newBody))
-              (vl-catch-all-apply 'vla-put-Width      (list mtObj 0.0))
-              (_R2L:ApplyMTextBackgroundMask mtObj)
-              (if (and mtMeta (fboundp 'stage:set-meta) (fboundp 'stage:meta-set))
-                (stage:set-meta mtObj (stage:meta-set mtMeta 'view-key (if convertHatches "1" "0")))
-              )
-            )
-          )
-
-          (setq previouslyLocked (_R2L:UnlockAllLayers doc))
-
-          ;; --------------------------------------------------------------
-          ;; STEP 1: SYNC ALL LAYERS UPFRONT FROM MTEXT
-          ;; --------------------------------------------------------------
-          (setq syncedLayerKeys     nil
-                newLayerCount       0
-                overwroteLayerCount 0
-                failedLayerCount    0
-                layerWarnings       nil)
-          (foreach rowSpec uniqueRows
-            (setq layName   (nth 0 rowSpec)
-                  syncRes   (_R2L:EnsureAndSyncLayer doc rowSpec)
-                  statusTag (nth 0 syncRes)
-                  warnMsg   (nth 1 syncRes))
-            (cond
-              ((= statusTag "NEW")
-               (setq newLayerCount   (1+ newLayerCount)
-                     syncedLayerKeys (cons (strcase layName) syncedLayerKeys)))
-              ((= statusTag "OVERWROTE")
-               (setq overwroteLayerCount (1+ overwroteLayerCount)
-                     syncedLayerKeys     (cons (strcase layName) syncedLayerKeys)))
-              (T
-               (setq failedLayerCount (1+ failedLayerCount)))
-            )
-            (if warnMsg
-              (setq layerWarnings (append layerWarnings (list (cons layName warnMsg))))
-            )
-          )
-
-          ;; --------------------------------------------------------------
-          ;; STEP 2: SCAN & RELAYER / REVERT 2D VIEW BLOCK ENTITIES
-          ;; --------------------------------------------------------------
-          (setq scannedCount         0
-                totalRelayered       0
-                totalReverted        0
-                failedEntityCount    0
-                hatchQueue           nil
-                patCache             nil
-                hatchesConverted     0
-                hatchesKeptSolid     0
-                hatchesFallbackSolid 0
-                hatchesFailed        0
-                hatchWarnings        nil
-                unmatchedCounts      nil
-                processedBlocks      nil
-                modifiedBlockNames   nil)
-
-          (defun _ProcessViewSubEntity (e inBlkName blkLayU /
-                                        eEd eType curLay liveRgb xdRgb origRgb
-                                        hit row targetLay hRole ok)
-            (if (and e (= (type e) 'ENAME) (setq eEd (entget e)))
-              (progn
-                (setq scannedCount (1+ scannedCount)
-                      eType        (cdr (assoc 0 eEd))
-                      curLay       (strcase (cdr (assoc 8 eEd)))
-                      xdRgb        (_R2L:GetOrigRgbXData e)
-                      liveRgb      (_R2L:GetEntityRgbInt e)
-                      origRgb      (if xdRgb xdRgb liveRgb))
-                (if origRgb
-                  (progn
-                    (if (null xdRgb)
-                      (_R2L:SetOrigRgbXData e origRgb)
-                    )
-                    (setq hRole (if (= eType "HATCH")
-                                  (a2d:r2l-detect-block-hatch-role e blkLayU)
-                                  nil))
-                    (if (setq hit (assoc origRgb lookup))
-                      (progn
-                        (setq row       (cdr hit)
-                              targetLay (nth 0 row)
-                              ok        (vl-catch-all-apply
-                                          '_R2L:AssignLayerAndColorByLayer
-                                          (list doc e targetLay propsMode)))
-                        (if (and ok (not (vl-catch-all-error-p ok)))
-                          (progn
-                            (setq totalRelayered (1+ totalRelayered))
-                            (if (and inBlkName (not (member (strcase inBlkName) modifiedBlockNames)))
-                              (setq modifiedBlockNames (cons (strcase inBlkName) modifiedBlockNames))
-                            )
-                            (if (and convertHatches (= eType "HATCH"))
-                              (setq hatchQueue (cons (list e row inBlkName hRole) hatchQueue))
-                            )
-                          )
-                          (setq failedEntityCount (1+ failedEntityCount))
-                        )
-                      )
-                      (progn
-                        (if (and xdRgb (or (/= curLay "0") (/= liveRgb origRgb)))
-                          (progn
-                            (setq ok (vl-catch-all-apply
-                                       '_R2L:RevertEntityToOrigRgb
-                                       (list doc e origRgb hRole targetScale)))
-                            (if (and ok (not (vl-catch-all-error-p ok)))
-                              (progn
-                                (setq totalReverted (1+ totalReverted))
-                                (if (and inBlkName (not (member (strcase inBlkName) modifiedBlockNames)))
-                                  (setq modifiedBlockNames (cons (strcase inBlkName) modifiedBlockNames))
-                                )
-                              )
-                              (setq failedEntityCount (1+ failedEntityCount))
-                            )
-                          )
-                        )
-                        (setq unmatchedCounts (_R2L:IncrementAssocCount origRgb unmatchedCounts))
-                      )
-                    )
-                  )
-                )
-              )
-            )
-          )
-
-          (defun _ProcessViewBlockDef (bName blkLayU / key blkDef blkEnt subEnt subEd subType
-                                                       subObj subName effName)
-            (if (and bName (= (type bName) 'STR) (> (strlen bName) 0)
-                     blocks (not (vl-catch-all-error-p blocks)))
-              (progn
-                (setq key (strcase bName))
-                (if (not (member key processedBlocks))
-                  (progn
-                    (setq processedBlocks (cons key processedBlocks))
-                    (setq blkDef (vl-catch-all-apply 'vla-Item (list blocks bName)))
-                    (if (_R2L:IsEditableBlockDefP blkDef)
-                      (progn
-                        (setq blkEnt (tblobjname "BLOCK" bName))
-                        (if blkEnt
-                          (progn
-                            (setq subEnt (entnext blkEnt))
-                            (while subEnt
-                              (setq subEd   (entget subEnt)
-                                    subType (if subEd (cdr (assoc 0 subEd)) ""))
-                              (if (and subEd (not (member subType '("VERTEX" "SEQEND" "ENDBLK"))))
-                                (progn
-                                  (if (= subType "INSERT")
-                                    (progn
-                                      (setq subObj (vl-catch-all-apply 'vlax-ename->vla-object (list subEnt)))
-                                      (if (and subObj (not (vl-catch-all-error-p subObj)))
-                                        (progn
-                                          (if (vlax-property-available-p subObj 'EffectiveName)
-                                            (progn
-                                              (setq effName (vl-catch-all-apply 'vla-get-EffectiveName (list subObj)))
-                                              (if (and effName (not (vl-catch-all-error-p effName)))
-                                                (_ProcessViewBlockDef effName blkLayU)
-                                              )
-                                            )
-                                          )
-                                          (setq subName (vl-catch-all-apply 'vla-get-Name (list subObj)))
-                                          (if (and subName (not (vl-catch-all-error-p subName)))
-                                            (_ProcessViewBlockDef subName blkLayU)
-                                          )
-                                        )
-                                      )
-                                    )
-                                    (_ProcessViewSubEntity subEnt bName blkLayU)
-                                  )
-                                )
-                              )
-                              (setq subEnt (entnext subEnt))
-                            )
-                          )
-                        )
-                      )
-                    )
-                  )
-                )
-              )
-            )
-          )
+          ;; Compute R2L signature & partition view entities into dirty vs cached (pure read-only check!)
+          (setq r2lSig          (_R2L:ComputeR2LSig r2lSettings uniqueRows)
+                prevMtSig       (_R2L:GetSyncSigXData mtObj)
+                mtChangedP      (or forceFullP (null prevMtSig) (/= prevMtSig r2lSig))
+                missingLayerP   (not (vl-every '(lambda (r) (tblsearch "LAYER" (nth 0 r))) uniqueRows))
+                needLayerSync   (or mtChangedP missingLayerP)
+                dirtyViewObjs   nil
+                syncedViewCount 0
+                cachedViewCount 0)
 
           (foreach vc viewCodes
-            (setq viewEnts (ms2d:collect-entities-by-view-tag ownerHandle vc T))
+            (setq viewEnts (ms2d:collect-entities-by-view-tag ownerHandle vc T)
+                  vcDirty  nil)
             (foreach vObj viewEnts
               (if (util:live-vla-p vObj)
                 (progn
-                  (setq vEnt    (vlax-vla-object->ename vObj)
-                        vEd     (if vEnt (entget vEnt) nil)
-                        blkLayU (strcase (vla-get-Layer vObj)))
-                  (if vEd
-                    (if (= (cdr (assoc 0 vEd)) "INSERT")
-                      (progn
-                        (setq blkName (cdr (assoc 2 vEd)))
-                        (_ProcessViewBlockDef blkName blkLayU)
-                        (if (vlax-property-available-p vObj 'EffectiveName)
-                          (progn
-                            (setq effName (vl-catch-all-apply 'vla-get-EffectiveName (list vObj)))
-                            (if (and effName (not (vl-catch-all-error-p effName)))
-                              (_ProcessViewBlockDef effName blkLayU)
-                            )
-                          )
-                        )
-                      )
-                      (_ProcessViewSubEntity vEnt nil blkLayU)
-                    )
+                  (setq vSig (if mtChangedP nil (_R2L:GetSyncSigXData vObj)))
+                  (if (or mtChangedP (null vSig) (/= vSig r2lSig))
+                    (setq dirtyViewObjs (cons vObj dirtyViewObjs)
+                          vcDirty       T)
                   )
                 )
               )
             )
+            (if viewEnts
+              (if vcDirty
+                (setq syncedViewCount (1+ syncedViewCount))
+                (setq cachedViewCount (1+ cachedViewCount))
+              )
+            )
           )
+          (setq dirtyViewObjs (reverse dirtyViewObjs))
 
-          ;; --------------------------------------------------------------
-          ;; STEP 3: CONVERT QUEUED SECTION HATCHES (HATCH_SCALE_MULT, ZERO ENTMOD)
-          ;; --------------------------------------------------------------
-          (if (and convertHatches hatchQueue)
+          ;; FAST PATH: 100% Cache Hit — zero layer unlock, zero scan, zero hatch recreate, zero Regen!
+          (if (and (not needLayerSync) (null dirtyViewObjs))
             (progn
-              (setq hatchQueue (reverse hatchQueue))
-              (foreach hItem hatchQueue
-                (setq hEnt      (nth 0 hItem)
-                      hRow      (nth 1 hItem)
-                      hBlk      (nth 2 hItem)
-                      hRole     (nth 3 hItem)
-                      patLookup (_R2L:ResolvePatternType (nth 7 hRow) patCache)
-                      patType   (nth 0 patLookup)
-                      patCache  (nth 1 patLookup)
-                      hRes      (vl-catch-all-apply
-                                  '_R2L:ConvertHatchFromRow
-                                  (list doc hEnt hRow r2lSettings patType hRole)))
-                (if (or (vl-catch-all-error-p hRes) (not (listp hRes)))
-                  (progn
-                    (setq hatchesFailed (1+ hatchesFailed))
-                    (setq warnKey (strcat (nth 0 hRow) " : hatch conversion error ("
-                                          (if (vl-catch-all-error-p hRes)
-                                            (vl-catch-all-error-message hRes)
-                                            "unknown")
-                                          ")"))
-                    (if (not (member warnKey hatchWarnings))
-                      (setq hatchWarnings (append hatchWarnings (list warnKey)))
-                    )
+              (setq prevNomutt (getvar "NOMUTT"))
+              (if (= prevNomutt 1) (vl-catch-all-apply 'setvar (list "NOMUTT" 0)))
+              (princ (strcat "\n  [A2D-R2L] Cache hit — R2L table unchanged & all "
+                             (itoa cachedViewCount) " view(s) already synced (skipped)."))
+              (if (> invalidCount 0)
+                (princ (strcat "\n  [A2D-R2L WARN] " (itoa invalidCount) " malformed line(s) skipped in MText (left unformatted so edits stay intact)."))
+              )
+              (if (= prevNomutt 1) (vl-catch-all-apply 'setvar (list "NOMUTT" 1)))
+              T
+            )
+            (progn
+              (setq blocks (vla-get-Blocks doc)
+                    *R2L-XDataAppsReady* nil)
+              (_R2L:EnsureXDataApps)
+
+              ;; Auto-rebeautify MText colors & tab stops in-place ONLY when MText changed & parsed cleanly
+              (if (and mtChangedP (= invalidCount 0))
+                (progn
+                  (setq mtCurH (vl-catch-all-apply 'vla-get-Height (list mtObj)))
+                  (if (or (vl-catch-all-error-p mtCurH) (not (numberp mtCurH)) (<= mtCurH 0.0))
+                    (setq mtCurH 15.0)
                   )
+                  (setq newBody (_R2L:FormatMTextTable entries mtCurH mtRawName r2lSettings))
+                  (vl-catch-all-apply 'vla-put-TextString (list mtObj newBody))
+                  (vl-catch-all-apply 'vla-put-Width      (list mtObj 0.0))
+                  (_R2L:ApplyMTextBackgroundMask mtObj)
+                  (if (and mtMeta (fboundp 'stage:set-meta) (fboundp 'stage:meta-set))
+                    (stage:set-meta mtObj (stage:meta-set mtMeta 'view-key (if createHatches "1" "0")))
+                  )
+                )
+              )
+
+              (setq previouslyLocked (_R2L:UnlockAllLayers doc))
+
+              ;; --------------------------------------------------------------
+              ;; STEP 1: SYNC LAYERS UPFRONT (SKIPPED WHEN MTEXT UNCHANGED & ALL EXIST)
+              ;; --------------------------------------------------------------
+              (setq syncedLayerKeys     nil
+                    newLayerCount       0
+                    overwroteLayerCount 0
+                    keptLayerCount      0
+                    failedLayerCount    0
+                    layerWarnings       nil)
+              (if needLayerSync
+                (foreach rowSpec uniqueRows
+                  (setq layName   (nth 0 rowSpec)
+                        syncRes   (_R2L:EnsureAndSyncLayer doc rowSpec (and mtChangedP overwriteLayers))
+                        statusTag (nth 0 syncRes)
+                        warnMsg   (nth 1 syncRes))
+                  (cond
+                    ((= statusTag "NEW")
+                     (setq newLayerCount   (1+ newLayerCount)
+                           syncedLayerKeys (cons (strcase layName) syncedLayerKeys)))
+                    ((= statusTag "OVERWROTE")
+                     (setq overwroteLayerCount (1+ overwroteLayerCount)
+                           syncedLayerKeys     (cons (strcase layName) syncedLayerKeys)))
+                    ((= statusTag "KEPT")
+                     (setq keptLayerCount (1+ keptLayerCount)))
+                    (T
+                     (setq failedLayerCount (1+ failedLayerCount)))
+                  )
+                  (if warnMsg
+                    (setq layerWarnings (append layerWarnings (list (cons layName warnMsg))))
+                  )
+                )
+              )
+
+              ;; --------------------------------------------------------------
+              ;; STEP 2: SCAN & RELAYER / REVERT DIRTY 2D VIEW BLOCK ENTITIES ONLY
+              ;; --------------------------------------------------------------
+              (setq scannedCount         0
+                    totalRelayered       0
+                    totalReverted        0
+                    failedEntityCount    0
+                    staleGenHatches      nil
+                    staleDeleted         0
+                    regionQueue          nil
+                    patCache             nil
+                    secHatchesCreated    0
+                    elevHatchesCreated   0
+                    hatchesFallbackSolid 0
+                    hatchesFailed        0
+                    hatchWarnings        nil
+                    unmatchedCounts      nil
+                    processedBlocks      nil
+                    modifiedBlockNames   nil)
+
+              (defun _ProcessViewSubEntity (e inBlkName blkLayU /
+                                            eEd eType curLay liveRgb xdRgb origRgb
+                                            hit row targetLay regRole ok)
+                (if (and e (= (type e) 'ENAME) (setq eEd (entget e)))
                   (progn
-                    (setq hOk      (nth 0 hRes)
-                          hOutcome (nth 1 hRes)
-                          hWarn    (nth 2 hRes))
-                    (if hOk
+                    (setq eType (cdr (assoc 0 eEd)))
+                    (if (and (= eType "HATCH") (_R2L:GetGenHatchXData e))
+                      ;; Previously R2L-generated hatch -> queue for cleanup before fresh Step 3 generation
+                      (setq staleGenHatches (cons (cons e inBlkName) staleGenHatches))
                       (progn
-                        (if (eq hOutcome 'KEPT_SOLID)
-                          (setq hatchesKeptSolid (1+ hatchesKeptSolid))
-                          (setq hatchesConverted (1+ hatchesConverted))
-                        )
-                        (if (eq hOutcome 'FALLBACK_SOLID)
-                          (setq hatchesFallbackSolid (1+ hatchesFallbackSolid))
-                        )
-                        (if (and hBlk (not (member (strcase hBlk) modifiedBlockNames)))
-                          (setq modifiedBlockNames (cons (strcase hBlk) modifiedBlockNames))
+                        (setq scannedCount (1+ scannedCount)
+                              curLay       (strcase (cdr (assoc 8 eEd)))
+                              xdRgb        (_R2L:GetOrigRgbXData e)
+                              liveRgb      (_R2L:GetEntityRgbInt e)
+                              origRgb      (if xdRgb xdRgb liveRgb))
+                        (if origRgb
+                          (progn
+                            (if (null xdRgb)
+                              (_R2L:SetOrigRgbXData e origRgb)
+                            )
+                            (if (setq hit (assoc origRgb lookup))
+                              (progn
+                                (setq regRole   (if (= eType "REGION")
+                                                  (_R2L:DetectRegionRole e inBlkName blkLayU)
+                                                  nil)
+                                      row       (cdr hit)
+                                      targetLay (nth 0 row)
+                                      ok        (vl-catch-all-apply
+                                                  '_R2L:AssignLayerAndColorByLayer
+                                                  (list doc e targetLay propsMode)))
+                                (if (and ok (not (vl-catch-all-error-p ok)))
+                                  (progn
+                                    (setq totalRelayered (1+ totalRelayered))
+                                    (if (and inBlkName (not (member (strcase inBlkName) modifiedBlockNames)))
+                                      (setq modifiedBlockNames (cons (strcase inBlkName) modifiedBlockNames))
+                                    )
+                                    (if (and createHatches (= eType "REGION") regRole)
+                                      (setq regionQueue (cons (list e row inBlkName regRole) regionQueue))
+                                    )
+                                  )
+                                  (setq failedEntityCount (1+ failedEntityCount))
+                                )
+                              )
+                              (progn
+                                (if (and xdRgb (or (/= curLay "0") (/= liveRgb origRgb)))
+                                  (progn
+                                    (setq ok (vl-catch-all-apply
+                                               '_R2L:RevertEntityToOrigRgb
+                                               (list doc e origRgb)))
+                                    (if (and ok (not (vl-catch-all-error-p ok)))
+                                      (progn
+                                        (setq totalReverted (1+ totalReverted))
+                                        (if (and inBlkName (not (member (strcase inBlkName) modifiedBlockNames)))
+                                          (setq modifiedBlockNames (cons (strcase inBlkName) modifiedBlockNames))
+                                        )
+                                      )
+                                      (setq failedEntityCount (1+ failedEntityCount))
+                                    )
+                                  )
+                                )
+                                (setq unmatchedCounts (_R2L:IncrementAssocCount origRgb unmatchedCounts))
+                              )
+                            )
+                          )
                         )
                       )
-                      (setq hatchesFailed (1+ hatchesFailed))
                     )
-                    (if hWarn
+                  )
+                )
+              )
+
+              (defun _ProcessViewBlockDef (bName blkLayU / key blkDef blkEnt subEnt subEd subType
+                                                           subObj subName effName)
+                (if (and bName (= (type bName) 'STR) (> (strlen bName) 0)
+                         blocks (not (vl-catch-all-error-p blocks)))
+                  (progn
+                    (setq key (strcase bName))
+                    (if (not (member key processedBlocks))
                       (progn
-                        (setq warnKey (strcat (nth 0 hRow) " : " hWarn))
+                        (setq processedBlocks (cons key processedBlocks))
+                        (setq blkDef (vl-catch-all-apply 'vla-Item (list blocks bName)))
+                        (if (_R2L:IsEditableBlockDefP blkDef)
+                          (progn
+                            (setq blkEnt (tblobjname "BLOCK" bName))
+                            (if blkEnt
+                              (progn
+                                (setq subEnt (entnext blkEnt))
+                                (while subEnt
+                                  (setq subEd   (entget subEnt)
+                                        subType (if subEd (cdr (assoc 0 subEd)) ""))
+                                  (if (and subEd (not (member subType '("VERTEX" "SEQEND" "ENDBLK"))))
+                                    (progn
+                                      (if (= subType "INSERT")
+                                        (progn
+                                          (setq subObj (vl-catch-all-apply 'vlax-ename->vla-object (list subEnt)))
+                                          (if (and subObj (not (vl-catch-all-error-p subObj)))
+                                            (progn
+                                              (if (vlax-property-available-p subObj 'EffectiveName)
+                                                (progn
+                                                  (setq effName (vl-catch-all-apply 'vla-get-EffectiveName (list subObj)))
+                                                  (if (and effName (not (vl-catch-all-error-p effName)))
+                                                    (_ProcessViewBlockDef effName blkLayU)
+                                                  )
+                                                )
+                                              )
+                                              (setq subName (vl-catch-all-apply 'vla-get-Name (list subObj)))
+                                              (if (and subName (not (vl-catch-all-error-p subName)))
+                                                (_ProcessViewBlockDef subName blkLayU)
+                                              )
+                                            )
+                                          )
+                                        )
+                                        (_ProcessViewSubEntity subEnt bName blkLayU)
+                                      )
+                                    )
+                                  )
+                                  (setq subEnt (entnext subEnt))
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+
+              (foreach vObj dirtyViewObjs
+                (if (util:live-vla-p vObj)
+                  (progn
+                    (setq vEnt    (vlax-vla-object->ename vObj)
+                          vEd     (if vEnt (entget vEnt) nil)
+                          blkLayU (strcase (vla-get-Layer vObj)))
+                    (if vEd
+                      (if (= (cdr (assoc 0 vEd)) "INSERT")
+                        (progn
+                          (setq blkName (cdr (assoc 2 vEd)))
+                          (_ProcessViewBlockDef blkName blkLayU)
+                          (if (vlax-property-available-p vObj 'EffectiveName)
+                            (progn
+                              (setq effName (vl-catch-all-apply 'vla-get-EffectiveName (list vObj)))
+                              (if (and effName (not (vl-catch-all-error-p effName)))
+                                (_ProcessViewBlockDef effName blkLayU)
+                              )
+                            )
+                          )
+                        )
+                        (_ProcessViewSubEntity vEnt nil blkLayU)
+                      )
+                    )
+                  )
+                )
+              )
+
+              ;; Delete previously R2L-generated hatches cleanly before recreating (or when CREATE_HATCHES = nil)
+              (foreach stItem staleGenHatches
+                (if (_R2L:DeleteEntitySafe (car stItem))
+                  (progn
+                    (setq staleDeleted (1+ staleDeleted))
+                    (if (and (cdr stItem) (not (member (strcase (cdr stItem)) modifiedBlockNames)))
+                      (setq modifiedBlockNames (cons (strcase (cdr stItem)) modifiedBlockNames))
+                    )
+                  )
+                )
+              )
+
+              ;; --------------------------------------------------------------
+              ;; STEP 3: CREATE NON-ASSOC HATCHES FROM MATCHED SECTION & ELEVATION REGIONS
+              ;; --------------------------------------------------------------
+              (if (and createHatches regionQueue)
+                (progn
+                  (setq regionQueue (reverse regionQueue))
+                  (foreach rItem regionQueue
+                    (setq rEnt     (nth 0 rItem)
+                          rRow     (nth 1 rItem)
+                          rBlk     (nth 2 rItem)
+                          rRole    (nth 3 rItem)
+                          ownerObj (_R2L:ResolveRegionOwner doc blocks rBlk rEnt))
+                    (if (= rRole "ELEVATION")
+                      (setq patType 1)
+                      (progn
+                        (setq patLookup (_R2L:ResolvePatternType (nth 7 rRow) patCache)
+                              patType   (nth 0 patLookup)
+                              patCache  (nth 1 patLookup))
+                      )
+                    )
+                    (setq hRes (vl-catch-all-apply
+                                 '_R2L:CreateHatchFromRegion
+                                 (list doc ownerObj rEnt rRow r2lSettings patType rRole)))
+                    (if (or (vl-catch-all-error-p hRes) (not (listp hRes)))
+                      (progn
+                        (setq hatchesFailed (1+ hatchesFailed))
+                        (setq warnKey (strcat (nth 0 rRow) " : hatch creation error ("
+                                              (if (vl-catch-all-error-p hRes)
+                                                (vl-catch-all-error-message hRes)
+                                                "unknown")
+                                              ")"))
                         (if (not (member warnKey hatchWarnings))
                           (setq hatchWarnings (append hatchWarnings (list warnKey)))
                         )
                       )
+                      (progn
+                        (setq hOk      (nth 0 hRes)
+                              hOutcome (nth 1 hRes)
+                              hWarn    (nth 2 hRes))
+                        (if hOk
+                          (progn
+                            (if (eq hOutcome 'ELEV_SOLID)
+                              (setq elevHatchesCreated (1+ elevHatchesCreated))
+                              (setq secHatchesCreated  (1+ secHatchesCreated))
+                            )
+                            (if (eq hOutcome 'FALLBACK_SOLID)
+                              (setq hatchesFallbackSolid (1+ hatchesFallbackSolid))
+                            )
+                            (if (and rBlk (not (member (strcase rBlk) modifiedBlockNames)))
+                              (setq modifiedBlockNames (cons (strcase rBlk) modifiedBlockNames))
+                            )
+                          )
+                          (setq hatchesFailed (1+ hatchesFailed))
+                        )
+                        (if hWarn
+                          (progn
+                            (setq warnKey (strcat (nth 0 rRow) " : " hWarn))
+                            (if (not (member warnKey hatchWarnings))
+                              (setq hatchWarnings (append hatchWarnings (list warnKey)))
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+
+              ;; Stamp sync signature on R2L MText and synced view INSERTs when run completed cleanly
+              (if (and (= failedLayerCount 0) (= failedEntityCount 0) (= hatchesFailed 0))
+                (progn
+                  (_R2L:SetSyncSigXData mtObj r2lSig)
+                  (foreach vObj dirtyViewObjs
+                    (if (util:live-vla-p vObj)
+                      (_R2L:SetSyncSigXData vObj r2lSig)
+                    )
+                  )
+                )
+              )
+
+              ;; --------------------------------------------------------------
+              ;; STEP 4: RESTORE LAYER LOCKS, REGEN & REPORT SUMMARY
+              ;; --------------------------------------------------------------
+              (setq finalLockList nil)
+              (foreach lName previouslyLocked
+                (if (not (member (strcase lName) syncedLayerKeys))
+                  (setq finalLockList (cons lName finalLockList))
+                )
+              )
+              (foreach rowSpec uniqueRows
+                (if (and (nth 11 rowSpec)
+                         (member (strcase (nth 0 rowSpec)) syncedLayerKeys))
+                  (setq finalLockList (cons (nth 0 rowSpec) finalLockList))
+                )
+              )
+              (_R2L:SetLayersLocked doc finalLockList)
+
+              (if (or (> (length modifiedBlockNames) 0)
+                      (> secHatchesCreated 0)
+                      (> elevHatchesCreated 0)
+                      (> staleDeleted 0)
+                      (> totalReverted 0))
+                (vl-catch-all-apply 'vla-Regen (list doc (if (boundp 'acAllViewports) acAllViewports 1)))
+              )
+
+              (setq prevNomutt (getvar "NOMUTT"))
+              (if (= prevNomutt 1) (vl-catch-all-apply 'setvar (list "NOMUTT" 0)))
+              (princ (strcat "\n  [A2D-R2L] "
+                             (if needLayerSync
+                               (strcat "Layers: " (itoa newLayerCount) " new, "
+                                       (itoa overwroteLayerCount) " overwritten"
+                                       (if (> keptLayerCount 0) (strcat ", " (itoa keptLayerCount) " kept") "")
+                                       (if (> failedLayerCount 0) (strcat ", " (itoa failedLayerCount) " failed") ""))
+                               "Layers: cached")
+                             " | Views: " (itoa syncedViewCount) " synced"
+                             (if (> cachedViewCount 0) (strcat ", " (itoa cachedViewCount) " cached") "")
+                             " | Entities: " (itoa totalRelayered) " relayered"
+                             (if (> totalReverted 0) (strcat ", " (itoa totalReverted) " reverted") "")
+                             " (" propsMode ", " (itoa (length modifiedBlockNames)) " blk(s))"
+                             (if createHatches
+                               (strcat " | Hatches: " (itoa secHatchesCreated) " sec, "
+                                       (itoa elevHatchesCreated) " elev SOLID"
+                                       (if (> staleDeleted 0) (strcat " (replaced " (itoa staleDeleted) ")") "")
+                                       " (x" (_R2L:FormatNumCompact scaleMult 2)
+                                       ", Col=" colorStr ", Tr=" transpStr ")")
+                               (strcat " | Hatches: OFF"
+                                       (if (> staleDeleted 0) (strcat " (removed " (itoa staleDeleted) ")") "")))))
+              (if (> invalidCount 0)
+                (princ (strcat "\n  [A2D-R2L WARN] " (itoa invalidCount) " malformed line(s) skipped in MText (left unformatted so edits stay intact)."))
+              )
+              (if (> dupName 0)
+                (princ (strcat "\n  [A2D-R2L WARN] " (itoa dupName) " duplicate layer name(s) skipped in MText."))
+              )
+              (if (> dupRgb 0)
+                (princ (strcat "\n  [A2D-R2L WARN] " (itoa dupRgb) " duplicate RGB(s) in MText (first row wins)."))
+              )
+              (foreach w layerWarnings
+                (princ (strcat "\n  [A2D-R2L Layer WARN] " (car w) " : " (cdr w)))
+              )
+              (foreach w hatchWarnings
+                (princ (strcat "\n  [A2D-R2L Hatch WARN] " w))
+              )
+              (if unmatchedCounts
+                (progn
+                  (princ (strcat "\n  [A2D-R2L] Unmatched RGB(s) (" (itoa (length unmatchedCounts)) " unique):"))
+                  (foreach pair unmatchedCounts
+                    (princ (strcat "\n    ! RGB " (_R2L:PadRight (_R2L:RgbIntToString (car pair)) 13)
+                                   " : " (itoa (cdr pair)) " object(s)"))
+                  )
+                )
+              )
+              (if (= prevNomutt 1) (vl-catch-all-apply 'setvar (list "NOMUTT" 1)))
+              T
+            )
+          )
+        )
+      )
+    )
+  )
+)
+
+;; Backward-compatible 4-arg wrapper
+(defun a2d:r2l-apply-to-assembly (doc ownerHandle viewCodes targetScale)
+  (a2d:r2l-apply-to-assembly-ex doc ownerHandle viewCodes targetScale nil)
+)
+
+;; a2d:r2l-update-owner-name - Updates an assembly's R2L MText header & XRECORD raw-name
+;; in-place when its linked STEP file is renamed, preserving all user rows/settings/height.
+(defun a2d:r2l-update-owner-name (ownerHandle newRawName /
+                                  mtRec mtObj meta parsed entries r2lSettings invalidCount
+                                  curH bodyStr)
+  (setq mtRec (a2d:r2l-find-owner-mtext ownerHandle))
+  (if (and mtRec newRawName (= (type newRawName) 'STR) (> (strlen newRawName) 0))
+    (progn
+      (setq mtObj (cdr (assoc 'obj mtRec))
+            meta  (cdr (assoc 'meta mtRec)))
+      (if (and meta (fboundp 'stage:set-meta) (fboundp 'stage:meta-set))
+        (stage:set-meta mtObj (stage:meta-set meta 'raw-name newRawName))
+      )
+      (setq parsed       (a2d:r2l-read-mtext mtObj)
+            r2lSettings  (nth 2 parsed)
+            invalidCount (nth 4 parsed)
+            entries      (nth 7 parsed))
+      (if (and (= invalidCount 0) entries)
+        (progn
+          (setq curH (vl-catch-all-apply 'vla-get-Height (list mtObj)))
+          (if (or (vl-catch-all-error-p curH) (not (numberp curH)) (<= curH 0.0))
+            (setq curH 15.0)
+          )
+          (setq bodyStr (_R2L:FormatMTextTable entries curH newRawName r2lSettings))
+          (vl-catch-all-apply 'vla-put-TextString (list mtObj bodyStr))
+          (vl-catch-all-apply 'vla-put-Width      (list mtObj 0.0))
+          (_R2L:ApplyMTextBackgroundMask mtObj)
+          T
+        )
+        nil
+      )
+    )
+    nil
+  )
+)
+
+;; a2d:r2l-scan-unmapped-rgbs - Scans a 3D assembly (traversing nested block definitions)
+;; and returns a list of unique "R,G,B" strings for any true-color RGBs not yet mapped
+;; in the assembly's existing R2L MText card. Returns nil if no R2L card exists or all match.
+(defun a2d:r2l-scan-unmapped-rgbs (doc ownerHandle entVlaList /
+                                   mtRec mtObj parsed lookup visited unmapped
+                                   obj en ed _WalkEnt _WalkBlk)
+  (setq mtRec (a2d:r2l-find-owner-mtext ownerHandle))
+  (if (null mtRec)
+    nil
+    (progn
+      (setq mtObj    (cdr (assoc 'obj mtRec))
+            parsed   (a2d:r2l-read-mtext mtObj)
+            lookup   (nth 1 parsed)
+            visited  nil
+            unmapped nil)
+
+      (defun _WalkEnt (e / d tp rgb rgbStr bNm vObj effNm)
+        (if (and e (setq d (entget e)))
+          (progn
+            (setq tp (cdr (assoc 0 d)))
+            (if (= tp "INSERT")
+              (progn
+                (setq bNm (cdr (assoc 2 d)))
+                (if bNm (_WalkBlk bNm))
+                (setq vObj (vl-catch-all-apply 'vlax-ename->vla-object (list e)))
+                (if (and vObj (not (vl-catch-all-error-p vObj))
+                         (vlax-property-available-p vObj 'EffectiveName))
+                  (progn
+                    (setq effNm (vl-catch-all-apply 'vla-get-EffectiveName (list vObj)))
+                    (if (and effNm (not (vl-catch-all-error-p effNm))
+                             (/= (strcase effNm) (strcase (if bNm bNm ""))))
+                      (_WalkBlk effNm)
+                    )
+                  )
+                )
+              )
+              (if (not (member tp '("VERTEX" "SEQEND" "ENDBLK" "ATTDEF" "ATTRIB")))
+                (progn
+                  (setq rgb (_R2L:GetEntityRgbInt e))
+                  (if (and rgb (not (assoc rgb lookup)))
+                    (progn
+                      (setq rgbStr (_R2L:RgbIntToString rgb))
+                      (if (not (member rgbStr unmapped))
+                        (setq unmapped (cons rgbStr unmapped))
+                      )
                     )
                   )
                 )
               )
             )
           )
+        )
+      )
 
-          ;; --------------------------------------------------------------
-          ;; STEP 4: RESTORE LAYER LOCKS, REGEN & REPORT SUMMARY
-          ;; --------------------------------------------------------------
-          (setq finalLockList nil)
-          (foreach lName previouslyLocked
-            (if (not (member (strcase lName) syncedLayerKeys))
-              (setq finalLockList (cons lName finalLockList))
-            )
-          )
-          (foreach rowSpec uniqueRows
-            (if (nth 11 rowSpec)
-              (setq finalLockList (cons (nth 0 rowSpec) finalLockList))
-            )
-          )
-          (_R2L:SetLayersLocked doc finalLockList)
-
-          (if (> (length modifiedBlockNames) 0)
-            (vl-catch-all-apply 'vla-Regen (list doc (if (boundp 'acAllViewports) acAllViewports 1)))
-          )
-
-          (princ (strcat "\n  [A2D-R2L] Layers: " (itoa newLayerCount) " new, "
-                         (itoa overwroteLayerCount) " synced"
-                         (if (> failedLayerCount 0) (strcat ", " (itoa failedLayerCount) " failed") "")
-                         " | Entities: " (itoa totalRelayered) " relayered"
-                         (if (> totalReverted 0) (strcat ", " (itoa totalReverted) " reverted") "")
-                         " (" propsMode ", " (itoa (length modifiedBlockNames)) " blk(s))"
-                         (if convertHatches
-                           (strcat " | Hatches: " (itoa hatchesConverted) " conv"
-                                   (if (> hatchesKeptSolid 0) (strcat ", " (itoa hatchesKeptSolid) " kept SOLID") "")
-                                   " (x" (_R2L:FormatNumCompact scaleMult 2)
-                                   ", Col=" colorStr ", Tr=" transpStr ")")
-                           " | Hatches: OFF")))
-          (if (> invalidCount 0)
-            (princ (strcat "\n  [A2D-R2L WARN] " (itoa invalidCount) " malformed line(s) skipped in MText (left unformatted so edits stay intact)."))
-          )
-          (if (> dupName 0)
-            (princ (strcat "\n  [A2D-R2L WARN] " (itoa dupName) " duplicate layer name(s) skipped in MText."))
-          )
-          (if (> dupRgb 0)
-            (princ (strcat "\n  [A2D-R2L WARN] " (itoa dupRgb) " duplicate RGB(s) in MText (first row wins)."))
-          )
-          (foreach w layerWarnings
-            (princ (strcat "\n  [A2D-R2L Layer WARN] " (car w) " : " (cdr w)))
-          )
-          (foreach w hatchWarnings
-            (princ (strcat "\n  [A2D-R2L Hatch WARN] " w))
-          )
-          (if unmatchedCounts
-            (progn
-              (princ (strcat "\n  [A2D-R2L] Unmatched RGB(s) (" (itoa (length unmatchedCounts)) " unique):"))
-              (foreach pair unmatchedCounts
-                (princ (strcat "\n    ! RGB " (_R2L:PadRight (_R2L:RgbIntToString (car pair)) 13)
-                               " : " (itoa (cdr pair)) " object(s)"))
+      (defun _WalkBlk (bName / key bEnt subEnt)
+        (if (and bName (= (type bName) 'STR) (> (strlen bName) 0))
+          (progn
+            (setq key (strcase bName))
+            (if (not (member key visited))
+              (progn
+                (setq visited (cons key visited)
+                      bEnt    (tblobjname "BLOCK" bName))
+                (if bEnt
+                  (progn
+                    (setq subEnt (entnext bEnt))
+                    (while subEnt
+                      (_WalkEnt subEnt)
+                      (setq subEnt (entnext subEnt))
+                    )
+                  )
+                )
               )
             )
           )
-          T
         )
       )
+
+      (foreach obj entVlaList
+        (if (util:live-vla-p obj)
+          (progn
+            (setq en (vl-catch-all-apply 'vlax-vla-object->ename (list obj)))
+            (if (and en (not (vl-catch-all-error-p en)))
+              (_WalkEnt en)
+            )
+          )
+        )
+      )
+      (reverse unmapped)
     )
   )
 )
@@ -3439,17 +4239,17 @@
                     (setq minP     (car asmBB)
                           maxP     (cadr asmBB)
                           center3d (v* (v+ minP maxP) 0.5))
-                    ;; If placing fresh and an Assembly Settings card exists, stack cleanly below it
-                    (if (and (null existPos) (fboundp 'a2d:cfg-next-stack-point))
-                      (setq existPos (a2d:cfg-next-stack-point selOwner minP maxP))
-                    )
+                    ;; Always stack cleanly below CFG and fit within the stage's side
+                    (setq existPos (if (fboundp 'a2d:cfg-next-stack-point)
+                                     (a2d:cfg-next-stack-point selOwner minP maxP)
+                                     nil))
                     (if (fboundp 'a2d:undo-start) (a2d:undo-start doc))
                     (setvar "CMDECHO" 0)
                     (setvar "OSMODE"  0)
                     (setvar "CTAB"    "Model")
                     (if (fboundp 'draft:ensure-layers) (draft:ensure-layers doc))
                     (a2d:r2l-spawn-mtext doc mspace selOwner rawName membersCsv
-                      minP maxP center3d (nth 5 dlgRes) (nth 6 dlgRes) existPos existH)
+                      minP maxP center3d (nth 5 dlgRes) (nth 6 dlgRes) existPos nil)
                     (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd))
                     (vl-catch-all-apply 'setvar (list "OSMODE"  oldOs))
                     (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
@@ -3475,16 +4275,19 @@
 ;;; --------------------------------------------------------------------------
 
 (defun c:RGB2LAYER ( / *error* acadApp doc blocks preSS dlgRes uniqueRows lookup
-                       includeBlocks convertHatches r2lSettings scaleMult transpStr colorStr propsMode
-                       ss targetTab oldCmd undoStarted previouslyLocked
-                       layerStatusMap syncedLayerKeys newLayerCount overwroteLayerCount
+                       includeBlocks createHatches autoAlignAnsi31 overwriteLayers r2lSettings scaleMult transpStr colorStr propsMode
+                       ss oldCmd oldRegenMode oldHighlight undoStarted previouslyLocked
+                       layerStatusMap syncedLayerKeys newLayerCount overwroteLayerCount keptLayerCount
                        failedLayerCount layerWarnings
                        scannedCount totalRelayered failedEntityCount
-                       hatchQueue patCache hatchesConverted hatchesKeptSolid hatchesFallbackSolid
+                       staleGenHatches staleDeleted looseRegionHandles
+                       regionQueue existingAnsi31Queue existingAnsi31Aligned
+                       patCache secHatchesCreated elevHatchesCreated hatchesFallbackSolid
                        hatchesFailed hatchWarnings
-                       hItem hEnt hRow hBlk patLookup patType hRes hOk hOutcome hWarn warnKey
+                       stItem rItem rEnt rRow rBlk rRole ownerObj patLookup patType hRes hOk hOutcome hWarn warnKey
+                       exItem alignTag
                        unmatchedCounts processedBlocks modifiedBlockNames
-                       i ent ed blkName vlaIns effName
+                       i ent ed blkLayU blkName vlaIns effName
                        syncRes statusTag warnMsg rowSpec layName finalLockList
                        _ProcessSingleEntity _ProcessInsertAttribs _ProcessBlockDef)
 
@@ -3494,6 +4297,8 @@
         blocks           (if (and doc (not (vl-catch-all-error-p doc)))
                            (vl-catch-all-apply 'vla-get-Blocks (list doc)))
         oldCmd           (getvar "CMDECHO")
+        oldRegenMode     (getvar "REGENMODE")
+        oldHighlight     (getvar "HIGHLIGHT")
         undoStarted      nil
         previouslyLocked nil)
 
@@ -3503,16 +4308,20 @@
       (setq guard (1+ guard))
       (if (fboundp 'command-s)
         (vl-catch-all-apply 'command-s (list ""))
-        (vl-catch-all-apply 'command   (list ""))
+        (vl-catch-all-apply 'vl-cmdf   (list))
       )
     )
     (_R2L:CleanupAllTempFiles)
+    (setq *R2L-LayersAllUnlocked* nil
+          *R2L-XDataAppsReady*    nil)
     (if (and doc (not (vl-catch-all-error-p doc)) previouslyLocked)
       (vl-catch-all-apply '_R2L:SetLayersLocked (list doc previouslyLocked))
     )
     (if (and doc (not (vl-catch-all-error-p doc)) undoStarted)
       (vl-catch-all-apply 'vla-EndUndoMark (list doc))
     )
+    (if (numberp oldHighlight) (vl-catch-all-apply 'setvar (list "HIGHLIGHT" oldHighlight)))
+    (if (numberp oldRegenMode) (vl-catch-all-apply 'setvar (list "REGENMODE" oldRegenMode)))
     (if oldCmd (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd)))
     (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*,*break*")))
       (princ (strcat "\n[R2L] Error: " msg))
@@ -3532,56 +4341,55 @@
       (if (null dlgRes)
         (princ "\n[R2L] Cancelled.")
         (progn
-          (setq uniqueRows     (nth 0 dlgRes)
-                lookup         (nth 1 dlgRes)
-                includeBlocks  (nth 2 dlgRes)
-                convertHatches (nth 3 dlgRes)
-                r2lSettings    (nth 6 dlgRes)
-                scaleMult      (_R2L:SettingGet r2lSettings "HATCH_SCALE_MULT" 1.0)
-                transpStr      (_R2L:SettingGet r2lSettings "HATCH_TRANSP"     "50")
-                colorStr       (_R2L:SettingGet r2lSettings "HATCH_COLOR"      "8")
-                propsMode      (_R2L:SettingGet r2lSettings "ENTITY_PROPS"     "BYBLOCK"))
+          (setq uniqueRows      (nth 0 dlgRes)
+                lookup          (nth 1 dlgRes)
+                includeBlocks   (nth 2 dlgRes)
+                createHatches   (nth 3 dlgRes)
+                r2lSettings     (nth 6 dlgRes)
+                autoAlignAnsi31 (_R2L:SettingGet r2lSettings "AUTO_ALIGN_ANSI31" T)
+                overwriteLayers (_R2L:SettingGet r2lSettings "OVERWRITE_LAYERS"  nil)
+                scaleMult       (_R2L:SettingGet r2lSettings "HATCH_SCALE_MULT" 0.2)
+                transpStr       (_R2L:SettingGet r2lSettings "HATCH_TRANSP"     "50")
+                colorStr        (_R2L:SettingGet r2lSettings "HATCH_COLOR"      "8")
+                propsMode       (_R2L:SettingGet r2lSettings "ENTITY_PROPS"     "BYBLOCK"))
 
           (if (and preSS (> (sslength preSS) 0))
             (setq ss preSS)
             (progn
-              (princ "\n[R2L] Select objects to check & relayer [Enter for All in active space]: ")
+              (princ "\n[R2L] Select objects to check & relayer [Enter to sync layers only]: ")
               (setq ss (ssget))
               (if (null ss)
-                (progn
-                  (setq targetTab
-                    (if (or (= (getvar "TILEMODE") 1) (> (getvar "CVPORT") 1))
-                      "Model"
-                      (getvar "CTAB")))
-                  (setq ss (ssget "_X" (list (cons 410 targetTab))))
-                  (princ (strcat "\n[R2L] Target: All "
-                                 (if ss (itoa (sslength ss)) "0")
-                                 " object(s) in active space (" targetTab ")."))
-                )
+                (princ "\n[R2L] No objects selected — syncing layers only (Step 1).")
               )
             )
           )
 
           (setvar "CMDECHO" 0)
+          (vl-catch-all-apply 'setvar (list "REGENMODE" 0))
+          (vl-catch-all-apply 'setvar (list "HIGHLIGHT" 0))
           (vl-catch-all-apply 'vla-StartUndoMark (list doc))
-          (setq undoStarted T)
+          (setq undoStarted T
+                *R2L-XDataAppsReady* nil)
+          (_R2L:EnsureXDataApps)
 
           (setq previouslyLocked (_R2L:UnlockAllLayers doc))
 
-          ;; STEP 1: CREATE ALL LAYERS UPFRONT & OVERWRITE EXISTING ONES
+          ;; STEP 1: CREATE MISSING LAYERS UPFRONT (AND OVERWRITE EXISTING IF ENABLED)
           (setq layerStatusMap      nil
                 syncedLayerKeys     nil
                 newLayerCount       0
                 overwroteLayerCount 0
+                keptLayerCount      0
                 failedLayerCount    0
                 layerWarnings       nil)
 
-          (princ (strcat "\n[R2L] Step 1/3: Creating & overwriting "
+          (princ (strcat "\n[R2L] Step 1/3: "
+                         (if overwriteLayers "Creating & overwriting " "Creating missing ")
                          (itoa (length uniqueRows)) " layer(s) upfront..."))
 
           (foreach rowSpec uniqueRows
             (setq layName   (nth 0 rowSpec)
-                  syncRes   (_R2L:EnsureAndSyncLayer doc rowSpec)
+                  syncRes   (_R2L:EnsureAndSyncLayer doc rowSpec overwriteLayers)
                   statusTag (nth 0 syncRes)
                   warnMsg   (nth 1 syncRes))
             (cond
@@ -3591,6 +4399,8 @@
               ((= statusTag "OVERWROTE")
                (setq overwroteLayerCount (1+ overwroteLayerCount)
                      syncedLayerKeys     (cons (strcase layName) syncedLayerKeys)))
+              ((= statusTag "KEPT")
+               (setq keptLayerCount (1+ keptLayerCount)))
               (T
                (setq failedLayerCount (1+ failedLayerCount)))
             )
@@ -3605,10 +4415,15 @@
           (setq scannedCount         0
                 totalRelayered       0
                 failedEntityCount    0
-                hatchQueue           nil
-                patCache             nil
-                hatchesConverted     0
-                hatchesKeptSolid     0
+                staleGenHatches      nil
+                staleDeleted         0
+                looseRegionHandles    nil
+                regionQueue           nil
+                existingAnsi31Queue   nil
+                existingAnsi31Aligned 0
+                patCache              nil
+                secHatchesCreated    0
+                elevHatchesCreated   0
                 hatchesFallbackSolid 0
                 hatchesFailed        0
                 hatchWarnings        nil
@@ -3616,40 +4431,71 @@
                 processedBlocks      nil
                 modifiedBlockNames   nil)
 
-          (defun _ProcessSingleEntity (e inBlkName / eEd eType rgbInt hit row targetLay ok)
+          (defun _ProcessSingleEntity (e inBlkName blkLayU /
+                                       eEd eType xdRgb liveRgb origRgb hit row targetLay regRole regH ok)
             (if (and e (= (type e) 'ENAME) (setq eEd (entget e)))
               (progn
-                (setq scannedCount (1+ scannedCount))
-                (if (setq rgbInt (_R2L:GetEntityRgbInt e))
-                  (if (setq hit (assoc rgbInt lookup))
-                    (progn
-                      (setq row       (cdr hit)
-                            targetLay (nth 0 row)
-                            eType     (cdr (assoc 0 eEd))
-                            ok        (vl-catch-all-apply
-                                        '_R2L:AssignLayerAndColorByLayer
-                                        (list doc e targetLay propsMode)))
-                      (if (and ok (not (vl-catch-all-error-p ok)))
+                (setq eType (cdr (assoc 0 eEd)))
+                (if (and (= eType "HATCH") (_R2L:GetGenHatchXData e))
+                  ;; Previously R2L-generated hatch -> queue for cleanup before fresh Step 3 generation
+                  (setq staleGenHatches (cons (cons e inBlkName) staleGenHatches))
+                  (progn
+                    (setq scannedCount (1+ scannedCount)
+                          xdRgb        (_R2L:GetOrigRgbXData e)
+                          liveRgb      (_R2L:GetEntityRgbInt e)
+                          origRgb      (if xdRgb xdRgb liveRgb))
+                    (if origRgb
+                      (if (setq hit (assoc origRgb lookup))
                         (progn
-                          (setq totalRelayered (1+ totalRelayered))
-                          (setq layerStatusMap
-                            (mapcar
-                              '(lambda (entry)
-                                 (if (= (strcase (car entry)) (strcase targetLay))
-                                   (list (nth 0 entry) (nth 1 entry) (1+ (nth 2 entry)))
-                                   entry))
-                              layerStatusMap))
-                          (if (and inBlkName (not (member (strcase inBlkName) modifiedBlockNames)))
-                            (setq modifiedBlockNames (cons (strcase inBlkName) modifiedBlockNames))
+                          (if (and (null xdRgb) (or inBlkName (= eType "REGION")))
+                            (_R2L:SetOrigRgbXData e origRgb)
                           )
-                          (if (and convertHatches (= eType "HATCH"))
-                            (setq hatchQueue (cons (list e row inBlkName) hatchQueue))
+                          (setq regRole   (if (= eType "REGION")
+                                            (_R2L:DetectRegionRole e inBlkName blkLayU)
+                                            nil)
+                                row       (cdr hit)
+                                targetLay (nth 0 row)
+                                ok        (vl-catch-all-apply
+                                            '_R2L:AssignLayerAndColorByLayer
+                                            (list doc e targetLay propsMode)))
+                          (if (and ok (not (vl-catch-all-error-p ok)))
+                            (progn
+                              (setq totalRelayered (1+ totalRelayered))
+                              (setq layerStatusMap
+                                (mapcar
+                                  '(lambda (entry)
+                                     (if (= (strcase (car entry)) (strcase targetLay))
+                                       (list (nth 0 entry) (nth 1 entry) (1+ (nth 2 entry)))
+                                       entry))
+                                  layerStatusMap))
+                              (if (and inBlkName (not (member (strcase inBlkName) modifiedBlockNames)))
+                                (setq modifiedBlockNames (cons (strcase inBlkName) modifiedBlockNames))
+                              )
+                              (if (and (= eType "REGION") regRole)
+                                (progn
+                                  (if (null inBlkName)
+                                    (progn
+                                      (setq regH (cdr (assoc 5 eEd)))
+                                      (if (and regH (not (member regH looseRegionHandles)))
+                                        (setq looseRegionHandles (cons regH looseRegionHandles))
+                                      )
+                                    )
+                                  )
+                                  (if createHatches
+                                    (setq regionQueue (cons (list e row inBlkName regRole) regionQueue))
+                                  )
+                                )
+                              )
+                              (if (and (= eType "HATCH") autoAlignAnsi31)
+                                (setq existingAnsi31Queue (cons (cons e inBlkName) existingAnsi31Queue))
+                              )
+                            )
+                            (setq failedEntityCount (1+ failedEntityCount))
                           )
                         )
-                        (setq failedEntityCount (1+ failedEntityCount))
+                        (setq unmatchedCounts (_R2L:IncrementAssocCount origRgb unmatchedCounts))
                       )
                     )
-                    (setq unmatchedCounts (_R2L:IncrementAssocCount rgbInt unmatchedCounts))
                   )
                 )
               )
@@ -3666,7 +4512,7 @@
                             (setq subType (cdr (assoc 0 subEd)))
                             (/= subType "SEQEND"))
                   (if (= subType "ATTRIB")
-                    (_ProcessSingleEntity subEnt nil)
+                    (_ProcessSingleEntity subEnt nil nil)
                   )
                   (setq subEnt (entnext subEnt))
                 )
@@ -3674,8 +4520,7 @@
             )
           )
 
-          (defun _ProcessBlockDef (bName / key blkDef blkEnt subEnt subEd subType
-                                           subObj subName effName)
+          (defun _ProcessBlockDef (bName blkLayU / key blkDef blkEnt subEnt subEd subType)
             (if (and bName (= (type bName) 'STR) (> (strlen bName) 0)
                      blocks (not (vl-catch-all-error-p blocks)))
               (progn
@@ -3694,30 +4539,7 @@
                               (setq subEd   (entget subEnt)
                                     subType (if subEd (cdr (assoc 0 subEd)) ""))
                               (if (and subEd (not (member subType '("VERTEX" "SEQEND" "ENDBLK"))))
-                                (progn
-                                  (_ProcessSingleEntity subEnt bName)
-                                  (if (= subType "INSERT")
-                                    (progn
-                                      (setq subObj (vl-catch-all-apply 'vlax-ename->vla-object (list subEnt)))
-                                      (if (and subObj (not (vl-catch-all-error-p subObj)))
-                                        (progn
-                                          (if (vlax-property-available-p subObj 'EffectiveName)
-                                            (progn
-                                              (setq effName (vl-catch-all-apply 'vla-get-EffectiveName (list subObj)))
-                                              (if (and effName (not (vl-catch-all-error-p effName)))
-                                                (_ProcessBlockDef effName)
-                                              )
-                                            )
-                                          )
-                                          (setq subName (vl-catch-all-apply 'vla-get-Name (list subObj)))
-                                          (if (and subName (not (vl-catch-all-error-p subName)))
-                                            (_ProcessBlockDef subName)
-                                          )
-                                        )
-                                      )
-                                    )
-                                  )
-                                )
+                                (_ProcessSingleEntity subEnt bName blkLayU)
                               )
                               (setq subEnt (entnext subEnt))
                             )
@@ -3741,19 +4563,24 @@
                       ed  (if ent (entget ent) nil))
                 (if ed
                   (progn
-                    (_ProcessSingleEntity ent nil)
+                    (setq blkLayU (strcase (if (cdr (assoc 8 ed)) (cdr (assoc 8 ed)) "")))
+                    (_ProcessSingleEntity ent nil blkLayU)
                     (if (and includeBlocks (= (cdr (assoc 0 ed)) "INSERT"))
                       (progn
+                        ;; If this INSERT carries an A2B R2L cache signature, invalidate it so next A2B re-syncs cleanly
+                        (if (_R2L:GetSyncSigXData ent)
+                          (_R2L:SetSyncSigXData ent "MANUAL_R2L")
+                        )
                         (_ProcessInsertAttribs ent)
                         (setq blkName (cdr (assoc 2 ed)))
-                        (_ProcessBlockDef blkName)
+                        (_ProcessBlockDef blkName blkLayU)
                         (setq vlaIns (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
                         (if (and vlaIns (not (vl-catch-all-error-p vlaIns))
                                  (vlax-property-available-p vlaIns 'EffectiveName))
                           (progn
                             (setq effName (vl-catch-all-apply 'vla-get-EffectiveName (list vlaIns)))
                             (if (and effName (not (vl-catch-all-error-p effName)))
-                              (_ProcessBlockDef effName)
+                              (_ProcessBlockDef effName blkLayU)
                             )
                           )
                         )
@@ -3772,30 +4599,51 @@
           (vl-catch-all-apply 'vla-EndUndoMark (list doc))
           (setq undoStarted nil)
 
-          ;; STEP 3: CONVERT QUEUED HATCHES ONE BY ONE (HATCH_SCALE_MULT, ZERO ENTMOD)
+          ;; STEP 3: CLEAN UP STALE R2L HATCHES & CREATE NEW NON-ASSOC HATCHES FROM MATCHED REGIONS
           (vl-catch-all-apply 'vla-StartUndoMark (list doc))
           (setq undoStarted T)
 
-          (if (and convertHatches hatchQueue)
+          (foreach stItem staleGenHatches
+            (if (_R2L:DeleteEntitySafe (car stItem))
+              (progn
+                (setq staleDeleted (1+ staleDeleted))
+                (if (and (cdr stItem) (not (member (strcase (cdr stItem)) modifiedBlockNames)))
+                  (setq modifiedBlockNames (cons (strcase (cdr stItem)) modifiedBlockNames))
+                )
+              )
+            )
+          )
+          (if looseRegionHandles
+            (setq staleDeleted (+ staleDeleted (_R2L:DeleteLooseGenHatchesForRegs looseRegionHandles)))
+          )
+
+          (if (and createHatches regionQueue)
             (progn
-              (setq hatchQueue (reverse hatchQueue))
-              (princ (strcat "\n[R2L] Step 3/3: Converting " (itoa (length hatchQueue))
-                             " matched hatch(es) (Mult=" (_R2L:FormatNumCompact scaleMult 2)
+              (setq regionQueue (reverse regionQueue))
+              (princ (strcat "\n[R2L] Step 3/3: Creating hatches from " (itoa (length regionQueue))
+                             " matched Section/Elevation region(s) (Mult=" (_R2L:FormatNumCompact scaleMult 2)
                              "x, Color=" colorStr ", Transp=" transpStr ")..."))
-              (foreach hItem hatchQueue
-                (setq hEnt      (nth 0 hItem)
-                      hRow      (nth 1 hItem)
-                      hBlk      (nth 2 hItem)
-                      patLookup (_R2L:ResolvePatternType (nth 7 hRow) patCache)
-                      patType   (nth 0 patLookup)
-                      patCache  (nth 1 patLookup)
-                      hRes      (vl-catch-all-apply
-                                  '_R2L:ConvertHatchFromRow
-                                  (list doc hEnt hRow r2lSettings patType nil)))
+              (foreach rItem regionQueue
+                (setq rEnt     (nth 0 rItem)
+                      rRow     (nth 1 rItem)
+                      rBlk     (nth 2 rItem)
+                      rRole    (nth 3 rItem)
+                      ownerObj (_R2L:ResolveRegionOwner doc blocks rBlk rEnt))
+                (if (= rRole "ELEVATION")
+                  (setq patType 1)
+                  (progn
+                    (setq patLookup (_R2L:ResolvePatternType (nth 7 rRow) patCache)
+                          patType   (nth 0 patLookup)
+                          patCache  (nth 1 patLookup))
+                  )
+                )
+                (setq hRes (vl-catch-all-apply
+                             '_R2L:CreateHatchFromRegion
+                             (list doc ownerObj rEnt rRow r2lSettings patType rRole)))
                 (if (or (vl-catch-all-error-p hRes) (not (listp hRes)))
                   (progn
                     (setq hatchesFailed (1+ hatchesFailed))
-                    (setq warnKey (strcat (nth 0 hRow) " : hatch conversion error ("
+                    (setq warnKey (strcat (nth 0 rRow) " : hatch creation error ("
                                           (if (vl-catch-all-error-p hRes)
                                             (vl-catch-all-error-message hRes)
                                             "unknown")
@@ -3810,22 +4658,22 @@
                           hWarn    (nth 2 hRes))
                     (if hOk
                       (progn
-                        (if (eq hOutcome 'KEPT_SOLID)
-                          (setq hatchesKeptSolid (1+ hatchesKeptSolid))
-                          (setq hatchesConverted (1+ hatchesConverted))
+                        (if (eq hOutcome 'ELEV_SOLID)
+                          (setq elevHatchesCreated (1+ elevHatchesCreated))
+                          (setq secHatchesCreated  (1+ secHatchesCreated))
                         )
                         (if (eq hOutcome 'FALLBACK_SOLID)
                           (setq hatchesFallbackSolid (1+ hatchesFallbackSolid))
                         )
-                        (if (and hBlk (not (member (strcase hBlk) modifiedBlockNames)))
-                          (setq modifiedBlockNames (cons (strcase hBlk) modifiedBlockNames))
+                        (if (and rBlk (not (member (strcase rBlk) modifiedBlockNames)))
+                          (setq modifiedBlockNames (cons (strcase rBlk) modifiedBlockNames))
                         )
                       )
                       (setq hatchesFailed (1+ hatchesFailed))
                     )
                     (if hWarn
                       (progn
-                        (setq warnKey (strcat (nth 0 hRow) " : " hWarn))
+                        (setq warnKey (strcat (nth 0 rRow) " : " hWarn))
                         (if (not (member warnKey hatchWarnings))
                           (setq hatchWarnings (append hatchWarnings (list warnKey)))
                         )
@@ -3835,8 +4683,27 @@
                 )
               )
             )
-            (if convertHatches
-              (princ "\n[R2L] Step 3/3: No matched HATCH entities to convert.")
+            (if createHatches
+              (princ "\n[R2L] Step 3/3: No matched Section/Elevation REGION entities to hatch.")
+              (if (> staleDeleted 0)
+                (princ (strcat "\n[R2L] Step 3/3: Hatch creation OFF — removed " (itoa staleDeleted) " previous R2L hatch(es)."))
+              )
+            )
+          )
+
+          (if (and autoAlignAnsi31 existingAnsi31Queue)
+            (progn
+              (foreach exItem (reverse existingAnsi31Queue)
+                (setq alignTag (_R2L:AutoAlignExistingAnsi31Hatch (car exItem)))
+                (if alignTag
+                  (progn
+                    (setq existingAnsi31Aligned (1+ existingAnsi31Aligned))
+                    (if (and (cdr exItem) (not (member (strcase (cdr exItem)) modifiedBlockNames)))
+                      (setq modifiedBlockNames (cons (strcase (cdr exItem)) modifiedBlockNames))
+                    )
+                  )
+                )
+              )
             )
           )
 
@@ -3848,19 +4715,26 @@
             )
           )
           (foreach rowSpec uniqueRows
-            (if (nth 11 rowSpec)
+            (if (and (nth 11 rowSpec)
+                     (member (strcase (nth 0 rowSpec)) syncedLayerKeys))
               (setq finalLockList (cons (nth 0 rowSpec) finalLockList))
             )
           )
           (_R2L:SetLayersLocked doc finalLockList)
           (setq previouslyLocked nil)
 
-          (if (> (length modifiedBlockNames) 0)
+          (if (or (> (length modifiedBlockNames) 0)
+                  (> secHatchesCreated 0)
+                  (> elevHatchesCreated 0)
+                  (> staleDeleted 0)
+                  (> existingAnsi31Aligned 0))
             (vl-catch-all-apply 'vla-Regen (list doc (if (boundp 'acAllViewports) acAllViewports 1)))
           )
 
           (vl-catch-all-apply 'vla-EndUndoMark (list doc))
           (setq undoStarted nil)
+          (if (numberp oldHighlight) (vl-catch-all-apply 'setvar (list "HIGHLIGHT" oldHighlight)))
+          (if (numberp oldRegenMode) (vl-catch-all-apply 'setvar (list "REGENMODE" oldRegenMode)))
           (setvar "CMDECHO" oldCmd)
           (_R2L:CleanupAllTempFiles)
 
@@ -3869,6 +4743,9 @@
           (princ (strcat "\n[R2L] Step 1 — Layers synced upfront: "
                          (itoa newLayerCount) " created, "
                          (itoa overwroteLayerCount) " overwritten"
+                         (if (> keptLayerCount 0)
+                           (strcat ", " (itoa keptLayerCount) " kept existing")
+                           "")
                          (if (> failedLayerCount 0)
                            (strcat ", " (itoa failedLayerCount) " FAILED")
                            "")
@@ -3882,13 +4759,14 @@
                            (strcat " [" (itoa failedEntityCount) " entity(ies) could not be modified]")
                            "")
                          "."))
-          (if convertHatches
-            (princ (strcat "\n[R2L] Step 3 — Hatches processed    : "
-                           (itoa hatchesConverted) " converted"
-                           (if (> hatchesKeptSolid 0)
-                             (strcat ", " (itoa hatchesKeptSolid) " kept SOLID")
+          (if createHatches
+            (princ (strcat "\n[R2L] Step 3 — Hatches created      : "
+                           (itoa secHatchesCreated) " section, "
+                           (itoa elevHatchesCreated) " elevation SOLID"
+                           " of " (itoa (length regionQueue)) " region(s)"
+                           (if (> staleDeleted 0)
+                             (strcat " (replaced " (itoa staleDeleted) ")")
                              "")
-                           " of " (itoa (length hatchQueue))
                            " (Mult=" (_R2L:FormatNumCompact scaleMult 2) "x, Color=" colorStr ", Transp=" transpStr
                            (if (> hatchesFallbackSolid 0)
                              (strcat ", " (itoa hatchesFallbackSolid) " fell back to SOLID")
@@ -3897,6 +4775,13 @@
                              (strcat ", " (itoa hatchesFailed) " failed/skipped")
                              "")
                            ")."))
+            (if (> staleDeleted 0)
+              (princ (strcat "\n[R2L] Step 3 — Hatches OFF          : removed " (itoa staleDeleted) " previous R2L hatch(es)."))
+            )
+          )
+          (if (> existingAnsi31Aligned 0)
+            (princ (strcat "\n[R2L] Step 3 — Existing ANSI31      : " (itoa existingAnsi31Aligned)
+                           " matched hatch(es) auto-aligned (V/H/ANSI37)."))
           )
           (foreach entry layerStatusMap
             (princ (strcat "\n  - " (_R2L:PadRight (nth 0 entry) 24)

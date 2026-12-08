@@ -316,52 +316,18 @@
   (princ)
 ) ; SS  -> Select Similar (if objects selected) or Select Previous (if nothing selected)
 (defun c:QSL () (initcommandversion) (command "_.QSELECT")          (princ)) ; QSL -> Quick Select filter dialog (renamed from QS to prevent overwrite)
+(defun c:SV  () (c:SELVP))                                                   ; SV  -> Select visible Model Space objects in Viewport (SELVP)
 ;; O(1) session flags for Object Isolate/Hide (IS/HO) and Layer Isolate (LI/LU)
 ;; (avoids full-drawing ssget "_X" and LAYER table scans during UN / UNA)
 (if (not (boundp '*CadSetup-ObjIso-Active*)) (setq *CadSetup-ObjIso-Active* nil))
 (if (not (boundp '*CadSetup-LayIso-Active*)) (setq *CadSetup-LayIso-Active* nil))
 
-;; IS -> Smart Isolate:
-;;       If a single static block/group is selected, executes GIS (explode in place & isolate session).
-;;       Otherwise, runs native ISOLATEOBJECTS on the selected objects.
-(defun c:IS ( / ss ent )
+(defun c:IS ()
   (initcommandversion)
-  (setq ss (ssget "_I"))
-  (if (not ss)
-    (progn
-      (princ "\nSelect objects to isolate [IS]: ")
-      (setq ss (ssget))
-    )
-  )
-  (cond
-    ;; No objects selected / Esc
-    ((null ss)
-     (princ)
-    )
-
-    ;; Exactly 1 object selected: check if it qualifies for Group Isolate (GIS)
-    ((and (= (sslength ss) 1)
-          (not (and (boundp '*CadSetup-GIS-Session*) *CadSetup-GIS-Session*))
-          (setq ent (ssname ss 0))
-          (= (cdr (assoc 0 (entget ent))) "INSERT")
-          (boundp 'CadSetup:GisValidateInsert)
-          (null (CadSetup:GisValidateInsert ent))
-          (boundp 'CadSetup:ExecuteGis))
-     (sssetfirst nil nil)
-     (CadSetup:ExecuteGis ent)
-    )
-
-    ;; Multiple objects, non-block, dynamic block, or GIS session already running
-    (T
-     (setq *CadSetup-ObjIso-Active* T)
-     (if (ssget "_I")
-       (command "_.ISOLATEOBJECTS")
-       (command "_.ISOLATEOBJECTS" ss "")
-     )
-    )
-  )
+  (setq *CadSetup-ObjIso-Active* T)
+  (command "_.ISOLATEOBJECTS")
   (princ)
-)
+) ; IS  -> Isolate selected entities
 
 (defun c:HO ()
   (initcommandversion)
@@ -521,7 +487,7 @@
 
 ;; CadSetup:RunUnisolate - Core runner for UN (step-out) and UNA (cascade to root).
 (defun CadSetup:RunUnisolate (cascade / *error* tag oldCmd oldExp edRes ibActive innerIso aborted
-                                        isoRes isoHandled isoActions vpActions summary)
+                                        kbRes kbHandled isoRes isoHandled isoActions vpActions summary)
   (setq tag (if cascade "UNA" "UN"))
 
   (defun *error* (msg)
@@ -542,7 +508,7 @@
                      (and (boundp '*CadSetup-GIS-Session*) *CadSetup-GIS-Session*)))
 
   (cond
-    ;; Cascade Mode (UNA): close active editor (RefEdit/BEDIT) straight to Root -> clear isolations -> exit viewport
+    ;; Cascade Mode (UNA): close active editor (RefEdit/BEDIT) -> cascade-save KB stack -> clear isolations -> exit viewport
     (cascade
      ;; Signal -REFEDIT stack (and any suspended BEDIT) to exit straight to Root without intermediate reopens
      (if (fboundp 'CadSetup:NetRefIbPrepareExitAll)
@@ -560,6 +526,43 @@
            (if (car edRes)
              (setq summary (append summary (list (cadr edRes))))
              (progn (setq aborted T) (princ (strcat "\n[" tag "] " (cadr edRes) ".")))
+           )
+         )
+       )
+     )
+
+     ;; 1b. Cascade-save all active KB In-Place Block Editor levels (innermost -> outermost)
+     (if (and (not aborted)
+              (fboundp 'CadSetup:KbHasStack)
+              (CadSetup:KbHasStack)
+              (fboundp 'CadSetup:KbSaveOne))
+       (progn
+         ;; Resolve any inner GIS or IS/HO isolation first so saved geometry is visible & regrouped
+         (cond
+           ((and (boundp '*CadSetup-GIS-Session*) *CadSetup-GIS-Session* (boundp 'c:GUN))
+            (setq *CadSetup-ObjIso-Active* nil)
+            (c:GUN)
+            (if (not *CadSetup-GIS-Session*)
+              (setq summary (append summary (list "GIS regrouped")))
+            )
+           )
+           (*CadSetup-ObjIso-Active*
+            (setq *CadSetup-ObjIso-Active* nil)
+            (command "_.UNISOLATEOBJECTS")
+            (setq summary (append summary (list "Objects unisolated")))
+           )
+         )
+         (while (and (not aborted) (CadSetup:KbHasStack))
+           (setq kbRes (CadSetup:KbSaveOne))
+           (if kbRes
+             (if (car kbRes)
+               (setq summary (append summary (list (cadr kbRes))))
+               (progn
+                 (setq aborted T)
+                 (princ (strcat "\n[" tag "] " (cadr kbRes) "."))
+               )
+             )
+             (setq aborted T)
            )
          )
        )
@@ -607,8 +610,40 @@
            )
          )
 
+         ;; Step 1b: Active KB In-Place Block Editor (clear inner IS/HO first, otherwise save & pop 1 level)
+         (if (and (not aborted)
+                  (null edRes)
+                  (fboundp 'CadSetup:KbHasStack)
+                  (CadSetup:KbHasStack)
+                  (fboundp 'CadSetup:KbSaveOne))
+           (if innerIso
+             (progn
+               (setq isoRes     (CadSetup:ClearIsolations nil)
+                     isoHandled (car isoRes)
+                     isoActions (cadr isoRes))
+               (if isoActions (setq summary (append summary isoActions)))
+               (setq kbHandled T)
+             )
+             (progn
+               (setq kbRes (CadSetup:KbSaveOne))
+               (if kbRes
+                 (if (car kbRes)
+                   (progn
+                     (setq summary (append summary (list (cadr kbRes))))
+                     (setq kbHandled T)
+                   )
+                   (progn
+                     (setq aborted T)
+                     (princ (strcat "\n[" tag "] " (cadr kbRes) "."))
+                   )
+                 )
+               )
+             )
+           )
+         )
+
          ;; Step 2: Active Isolations (GIS / UNISOLATEOBJECTS / LAYUNISO)
-         (if (and (not aborted) (null edRes))
+         (if (and (not aborted) (null edRes) (not kbHandled))
            (progn
              (setq isoRes     (CadSetup:ClearIsolations nil)
                    isoHandled (car isoRes)
@@ -620,7 +655,7 @@
          )
 
          ;; Step 3: Active Viewport (VPMAX -> VPMIN, floating CVPORT > 1 -> PSPACE)
-         (if (and (not aborted) (null edRes) (not isoHandled))
+         (if (and (not aborted) (null edRes) (not kbHandled) (not isoHandled))
            (progn
              (setq vpActions (CadSetup:ExitViewport))
              (if vpActions
@@ -650,16 +685,18 @@
 )
 
 ;; UN  -> Smart Step-Out Unisolate:
-;;        1. Inside RefEdit or Block Editor: silently saves & closes the editor.
-;;        2. Otherwise, if GIS / object / layer isolation is active: clears all isolations.
-;;        3. Otherwise, if in VPMAX or floating viewport: returns to Paper Space.
+;;        1. Inside RefEdit / Block Editor / IB: silently saves & closes 1 level.
+;;        2. Inside KB In-Place Block Editor: clears inner IS/HO first, else saves & pops 1 KB level.
+;;        3. Otherwise, if GIS / object / layer isolation is active: clears all isolations.
+;;        4. Otherwise, if in VPMAX or floating viewport: returns to Paper Space.
 (defun c:UN ()
   (CadSetup:RunUnisolate nil)
 )
 
 ;; UNA -> Smart Cascade Unisolate All:
-;;        Saves & closes any active editor, clears all isolations (GIS/Object/Layer),
-;;        and exits VPMAX / floating viewports back to the root canvas in one press.
+;;        Saves & closes any active editor (RefEdit/BEDIT/IB) and all nested KB levels,
+;;        clears all isolations (GIS/Object/Layer), and exits VPMAX / floating viewports
+;;        back to the root canvas in one press.
 (defun c:UNA ()
   (CadSetup:RunUnisolate T)
 )
@@ -704,15 +741,63 @@
 
 ;;; --- DIMENSIONING & ANNOTATION --------------------------------------------
 (defun c:DA  () (initcommandversion) (command "_.DIMALIGNED")  (princ)) ; DA  -> Aligned dimension (follows curve angle)
-(defun c:DD ()
-  (initcommandversion)
-  (if (ssget "_I")
-    (command "_.QDIM")
-    (command "_.DIMLINEAR")
+(defun c:DD ( / ss ent ed dimStyle doc dsObj annoScales pt dimPick )
+  (setq ss (ssget "_I"))
+  (cond
+    ;; Single DIMENSION selected -> set its dimstyle & annoscale current, then DIMCONTINUE from it
+    ((and ss
+          (= (sslength ss) 1)
+          (setq ent (ssname ss 0))
+          (setq ed (entget ent))
+          (= (cdr (assoc 0 ed)) "DIMENSION"))
+     (setq dimStyle (cdr (assoc 3 ed)))
+     (if dimStyle
+       (progn
+         (setq doc (vla-get-ActiveDocument (vlax-get-acad-object)))
+         (if (not (vl-catch-all-error-p
+                    (setq dsObj (vl-catch-all-apply 'vla-Item (list (vla-get-DimStyles doc) dimStyle)))))
+           (vl-catch-all-apply 'vla-put-ActiveDimStyle (list doc dsObj))
+         )
+       )
+     )
+     (if (and (fboundp 'CadSetup:GetEntityAnnoScales) (fboundp 'CadSetup:SetAnnoScale))
+       (if (setq annoScales (CadSetup:GetEntityAnnoScales ent))
+         (if (not (vl-some '(lambda (s) (= (strcase s) (strcase (getvar "CANNOSCALE")))) annoScales))
+           (CadSetup:SetAnnoScale (car annoScales))
+         )
+       )
+     )
+     (sssetfirst nil nil)
+     (setq pt (cdr (assoc 10 ed)))
+     (setq dimPick (if pt (list ent (trans pt 0 1)) ent))
+     (initcommandversion)
+     (command "_.DIMCONTINUE" "")
+     (if (> (getvar "CMDACTIVE") 0)
+       ;; Previous dim existed: "" triggered <Select>, now at "Select continued dimension:"
+       (command dimPick)
+       ;; No previous dim: "" exited DIMCONTINUE; restart and pass dimPick directly
+       (progn
+         (initcommandversion)
+         (command "_.DIMCONTINUE" dimPick)
+       )
+     )
+    )
+    ;; Any other pre-selected objects -> Quick Dimension
+    (ss
+     (initcommandversion)
+     (command "_.QDIM")
+    )
+    ;; Nothing pre-selected -> Modern Smart DIM
+    (T
+     (initcommandversion)
+     (command "_.DIM")
+    )
   )
   (princ)
-) ; DD  -> Smart Dim: QDIM (if objects selected) or DIMLINEAR (if nothing selected)
+) ; DD  -> Smart Dim: DIMCONTINUE (1 dim selected, sets style), QDIM (other selection), or modern DIM (none)
+(defun c:DDD () (c:DD))                                                 ; DDD -> Alias for DD (Smart Dim)
 (defun c:DQ  () (initcommandversion) (command "_.QDIM")        (princ)) ; DQ  -> Quick Dimension (QDIM)
+(defun c:QD  () (initcommandversion) (command "_.QDIM")        (princ)) ; QD  -> Quick Dimension (QDIM)
 (defun c:DR  () (initcommandversion) (command "_.DIMRADIUS")   (princ)) ; DR  -> Radial dimension for arcs and circles
 (defun c:DDI () (initcommandversion) (command "_.DIMDIAMETER") (princ)) ; DDI -> Diameter dimension for circles
 (defun c:DAN () (initcommandversion) (command "_.DIMANGULAR")  (princ)) ; DAN -> Angular dimension between two vectors
@@ -722,8 +807,9 @@
 (defun c:CA  () (c:CANNO))                                              ; CA  -> Advanced Annotative Scale Manager (CANNO)
 
 ;;; --- PRODUCTIVITY & FILE UTILITIES ----------------------------------------
-;; Helper: Seamlessly run QSAVE / SAVEASCOPY while inside an IB -REFEDIT stack
-(defun CadSetup:RunSaveInRefEdit ( cmdName pureSave / *error* oldCmd oldExp prepRes refRes rehide ok resumeNow )
+;; Helper: Seamlessly run QSAVE / SAVEASCOPY while inside an IB -REFEDIT or KB in-place stack
+(defun CadSetup:RunSaveInRefEdit ( cmdName pureSave / *error* oldCmd oldExp prepRes refRes rehide ok resumeNow
+                                                      kbSaveRes kbAborted kbMsgs item )
   (defun resumeNow ( / r okRes )
     (if (and (= (getvar "REFEDITNAME") "")
              (fboundp 'CadSetup:NetRefIbAfterSaveCmd)
@@ -752,41 +838,65 @@
     (princ)
   )
 
-  (if (and (/= (getvar "REFEDITNAME") "")
-           (fboundp 'CadSetup:NetRefIbPrepareSave)
-           (setq prepRes (CadSetup:NetRefIbPrepareSave (if pureSave 1 0))))
+  ;; Auto-commit any active KB in-place block editing stack so the saved DWG has no loose geometry
+  (setq kbAborted nil
+        kbMsgs    nil)
+  (if (and (fboundp 'CadSetup:KbHasStack)
+           (CadSetup:KbHasStack)
+           (fboundp 'CadSetup:KbSaveAll))
     (progn
-      (setq oldCmd (getvar "CMDECHO")
-            oldExp (getvar "EXPERT")
-            rehide (cadr prepRes))
-      (setvar "CMDECHO" 0)
-      (setvar "EXPERT" 5)
-      (if rehide (command "_.UNISOLATEOBJECTS"))
-      (sssetfirst nil nil)
-      (command "_.refclose" "_S")
-      (while (> (getvar "CMDACTIVE") 0)
-        (command "_Y")
-      )
-      (if (= (getvar "REFEDITNAME") "")
-        (progn
-          (initcommandversion)
-          (command cmdName)
-          (resumeNow)
+      (setq kbSaveRes (CadSetup:KbSaveAll))
+      (foreach item kbSaveRes
+        (if (car item)
+          (setq kbMsgs (append kbMsgs (list (cadr item))))
+          (progn
+            (setq kbAborted T)
+            (princ (strcat "\n[KB] Save aborted: " (cadr item) "."))
+          )
         )
-        (princ "\n[IB] Save aborted: failed to temporarily close active -REFEDIT.")
       )
-      (setvar "EXPERT" oldExp)
-      (setvar "CMDECHO" oldCmd)
+      (if (and (not kbAborted) kbMsgs)
+        (princ (strcat "\n[KB] Auto-committed before save: " (CadSetup:JoinStrings " -> " kbMsgs) "."))
+      )
     )
-    (progn
-      (initcommandversion)
-      (command cmdName)
+  )
+
+  (if (not kbAborted)
+    (if (and (/= (getvar "REFEDITNAME") "")
+             (fboundp 'CadSetup:NetRefIbPrepareSave)
+             (setq prepRes (CadSetup:NetRefIbPrepareSave (if pureSave 1 0))))
+      (progn
+        (setq oldCmd (getvar "CMDECHO")
+              oldExp (getvar "EXPERT")
+              rehide (cadr prepRes))
+        (setvar "CMDECHO" 0)
+        (setvar "EXPERT" 5)
+        (if rehide (command "_.UNISOLATEOBJECTS"))
+        (sssetfirst nil nil)
+        (command "_.refclose" "_S")
+        (while (> (getvar "CMDACTIVE") 0)
+          (command "_Y")
+        )
+        (if (= (getvar "REFEDITNAME") "")
+          (progn
+            (initcommandversion)
+            (command cmdName)
+            (resumeNow)
+          )
+          (princ "\n[IB] Save aborted: failed to temporarily close active -REFEDIT.")
+        )
+        (setvar "EXPERT" oldExp)
+        (setvar "CMDECHO" oldCmd)
+      )
+      (progn
+        (initcommandversion)
+        (command cmdName)
+      )
     )
   )
 )
 
 (defun c:QS  () (CadSetup:RunSaveInRefEdit "_.QSAVE" T)      (princ)) ; QS  -> Quick Save (suspended -REFEDIT safe)
-(defun c:SV  () (CadSetup:RunSaveInRefEdit "_.QSAVE" T)      (princ)) ; SV  -> Quick Save (Ctrl+S equivalent)
 (defun c:SVC () (CadSetup:RunSaveInRefEdit "_.SAVEASCOPY" nil) (princ)) ; SVC -> Save incremental copy without changing active drawing
 (defun c:CL  () (initcommandversion) (command "_.CLOSE")       (princ)) ; CL  -> Close current active drawing window
 
@@ -819,6 +929,8 @@
 (defun c:WR             () (c:WIPEOUTRECTANGLE))               ; WR             -> Draw rectangle and convert to wipeout
 (defun c:QA             () (c:PUA))                            ; QA             -> Deep purge and audit
 (defun c:LST            () (c:LOAD-STYLES))                    ; LST            -> Load standard text & dim styles
+(defun c:TESS           () (c:TESSELLATE))                     ; TESS           -> Tessellate curves/polylines to faceted polylines
+(defun c:2PL            () (c:ANY2PL))                         ; 2PL            -> Universal entity-to-LWPOLYLINE converter (ANY2PL)
 (defun c:CADSETTINGS    () (c:CAD-SETTINGS))                   ; CADSETTINGS    -> Open CAD-SETTINGS dialog
 
 ;;; ==========================================================================

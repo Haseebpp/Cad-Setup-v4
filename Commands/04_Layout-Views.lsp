@@ -124,7 +124,7 @@
 
   (setq scaleList '(1 5 10 15 20 25 30 35 40 45 50))
 
-  ;; 5. Generate frames and outside labels along ascending diagonal (+X, +Y)
+  ;; 5. Generate frames and inside labels along ascending diagonal (+X, +Y)
   (foreach currentScale scaleList
     (setq curW (* baseW currentScale)
           curH (* baseH currentScale))
@@ -149,13 +149,13 @@
       (command "._RECTANG" "_non" pt1 "_non" pt2)
     )
 
-    ;; Outside label: positioned 0.5x textHt below bottom-left corner, left-aligned
+    ;; Inside label: positioned 0.5x textHt inset from bottom-left corner, bottom-left aligned
     (setq textHt     (* 10.0 currentScale)
           textMargin (* 5.0 currentScale)
-          textPt     (list (car pt1) (- (cadr pt1) textMargin) (caddr pt1))
+          textPt     (list (+ (car pt1) textMargin) (+ (cadr pt1) textMargin) (caddr pt1))
           textStr    (strcat "A3 @ 1:" (itoa currentScale)))
 
-    ;; Create MTEXT with Top-Left justification (Attachment 71 = 1)
+    ;; Create MTEXT with Bottom-Left justification (Attachment 71 = 7)
     (if (not (entmake
                (list
                  '(0 . "MTEXT")
@@ -165,11 +165,11 @@
                  (cons 10 textPt)
                  (cons 40 textHt)
                  '(41 . 0.0)
-                 '(71 . 1)  ;; Top Left
+                 '(71 . 7)  ;; Bottom Left
                  '(72 . 1)  ;; Left to Right
                  (cons 1 textStr)
                )))
-      (command "._TEXT" "_J" "_TL" "_non" textPt textHt "0" textStr)
+      (command "._TEXT" "_J" "_BL" "_non" textPt textHt "0" textStr)
     )
 
     ;; Calculate dynamic gap (10% of frame dimensions) and step diagonally (+X, +Y)

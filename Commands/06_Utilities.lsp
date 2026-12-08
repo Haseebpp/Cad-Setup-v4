@@ -2,7 +2,7 @@
 ;;; 06_Utilities.lsp - Drawing Cleanup, Measurement, System Fixes & Utilities
 ;;; Layer: Commands (Priority 06)
 ;;; Author   : Haseeb
-;;; Commands : TC, BBOX, FH, FV, CTRANS, CANNO (CA), FL0, HSCALE (HSC), HROT (HR), PUA (QA), FIXSELECT, FIXBOX, WF, WR, LOAD-STYLES (LST)
+;;; Commands : TC, BBOX, FH, FV, CTRANS, CANNO (CA), FL0, HSCALE (HSC), HROT (HR), PUA (QA), FIXSELECT, FIXBOX, WF, WR, LOAD-STYLES (LST), TESSELLATE (TESS)
 ;;; ==========================================================================
 
 (vl-load-com)
@@ -1822,6 +1822,311 @@
   (CadSetup:LoadStandardStyles)
   (CadSetup:UndoEnd)
   (princ "\n[OK] Standard Text Styles (ARCH-TEXT, ARCH-TITLE) & Dimstyles (ARCH-TICK, ARCH-ARROW) loaded.")
+  (princ)
+)
+
+;;; --------------------------------------------------------------------------
+;;; 12. CURVE & POLYLINE TESSELLATION (TESSELLATE / TESS)
+;;; --------------------------------------------------------------------------
+
+;; _CadSetup-TessCopyProps - Extracts common visual/space DXF properties from source entity
+(defun _CadSetup-TessCopyProps (srcEd / codes props item)
+  (setq codes '(67 410 8 6 48 62 420 430 370 440 390)
+        props nil)
+  (foreach code codes
+    (if (setq item (assoc code srcEd))
+      (setq props (cons item props))
+    )
+  )
+  (reverse props)
+)
+
+;; _CadSetup-TessMakeEntity - Creates a faceted LWPOLYLINE (2D/planar) or 3D POLYLINE (non-planar)
+;; data  : Result alist from CadSetup:CurveToPoints
+;; srcEd : DXF entity list of original entity (for property preservation)
+;; Returns new ENAME on success, or nil on failure.
+(defun _CadSetup-TessMakeEntity (data srcEd / pts isClosed is3d norm elev props
+                                              plineGen globW dxfList newEnt lay
+                                              hdrRes vOk pt)
+  (setq pts      (cdr (assoc 'pts data))
+        isClosed (cdr (assoc 'closed data))
+        is3d     (cdr (assoc 'is3d data))
+        norm     (cdr (assoc 'normal data))
+        elev     (cdr (assoc 'elev data))
+        props    (_CadSetup-TessCopyProps srcEd))
+
+  ;; Remove redundant closing point when closed flag is set (prevents zero-length closing segment)
+  (if (and isClosed (> (length pts) 2) (equal (car pts) (last pts) 1e-4))
+    (setq pts (reverse (cdr (reverse pts))))
+  )
+
+  (if (or (null pts) (< (length pts) 2))
+    nil
+    (if (not is3d)
+      ;; 2D / Planar -> LWPOLYLINE in original OCS & elevation
+      (progn
+        (setq plineGen (if (and (assoc 70 srcEd) (= (logand (cdr (assoc 70 srcEd)) 128) 128)) 128 0)
+              globW    (if (and (= (cdr (assoc 0 srcEd)) "LWPOLYLINE")
+                                (assoc 43 srcEd)
+                                (numberp (cdr (assoc 43 srcEd)))
+                                (> (cdr (assoc 43 srcEd)) 0.0))
+                         (cdr (assoc 43 srcEd))
+                         nil))
+        (setq dxfList
+          (append
+            (list '(0 . "LWPOLYLINE")
+                  '(100 . "AcDbEntity"))
+            props
+            (list '(100 . "AcDbPolyline")
+                  (cons 90 (length pts))
+                  (cons 70 (+ (if isClosed 1 0) plineGen)))
+            (if globW (list (cons 43 globW)) nil)
+            (list (cons 38 (if (numberp elev) elev 0.0)))
+            (mapcar '(lambda (p) (list 10 (float (car p)) (float (cadr p)))) pts)
+            (list (cons 210 (if norm norm '(0.0 0.0 1.0))))
+          )
+        )
+        (entmakex dxfList)
+      )
+
+      ;; Non-planar 3D -> 3D POLYLINE in WCS
+      (progn
+        (setq lay (if (assoc 8 srcEd) (cdr (assoc 8 srcEd)) (getvar "CLAYER")))
+        (setq hdrRes
+          (entmakex
+            (append
+              (list '(0 . "POLYLINE")
+                    '(100 . "AcDbEntity"))
+              props
+              (list '(100 . "AcDb3dPolyline")
+                    '(66 . 1)
+                    '(10 0.0 0.0 0.0)
+                    (cons 70 (if isClosed 9 8)))
+            )
+          )
+        )
+        (if hdrRes
+          (progn
+            (setq vOk T)
+            (foreach pt pts
+              (if vOk
+                (if (not (entmake
+                           (list '(0 . "VERTEX")
+                                 '(100 . "AcDbEntity")
+                                 (cons 8 lay)
+                                 '(100 . "AcDbVertex")
+                                 '(100 . "AcDb3dPolylineVertex")
+                                 (list 10
+                                       (float (car pt))
+                                       (float (cadr pt))
+                                       (float (if (caddr pt) (caddr pt) 0.0)))
+                                 '(70 . 32))))
+                  (setq vOk nil)
+                )
+              )
+            )
+            (if (and vOk
+                     (entmake (list '(0 . "SEQEND")
+                                    '(100 . "AcDbEntity")
+                                    (cons 8 lay))))
+              hdrRes
+              (progn
+                (vl-catch-all-apply 'entdel (list hdrRes))
+                nil
+              )
+            )
+          )
+          nil
+        )
+      )
+    )
+  )
+)
+
+;; TESSELLATE (Alias: TESS) : Convert Curves & Curved Polylines to Faceted Polylines
+;; Powered by CadSetup:CurveToPoints from Helpers/Help_Geometry.lsp
+;; Supports: LWPOLYLINE, 2D/3D POLYLINE, ARC, CIRCLE, ELLIPSE, SPLINE.
+;; Non-mutating extraction, atomic undo, locked-layer guard, property & 2D/3D preservation.
+(defun c:TESSELLATE ( / *error* oldCmd ss i ent ed layRec unlockedEnts skippedLocked
+                        mode val deleteOrig done inp newVal converted skippedInvalid
+                        totalVerts data newEnt msgParts )
+  ;; 1. Localized Error Handler & Safe Stack Reset
+  (defun *error* (msg)
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
+      (princ (strcat "\n[TESSELLATE] Error: " msg))
+    )
+    (princ)
+  )
+
+  ;; 2. Save drafting environment
+  (setq oldCmd (getvar "CMDECHO"))
+  (setvar "CMDECHO" 0)
+
+  ;; 3. Initialize session-remembered defaults
+  (if (not (and (boundp '*CadSetup-Tess-Mode*)
+                (member *CadSetup-Tess-Mode* '(DEVIATION ANGLE))))
+    (setq *CadSetup-Tess-Mode* 'DEVIATION)
+  )
+  (if (not (and (boundp '*CadSetup-Tess-Dev*)
+                (numberp *CadSetup-Tess-Dev*)
+                (> *CadSetup-Tess-Dev* 0.0)))
+    (setq *CadSetup-Tess-Dev* 1.0)
+  )
+  (if (not (and (boundp '*CadSetup-Tess-Angle*)
+                (numberp *CadSetup-Tess-Angle*)
+                (> *CadSetup-Tess-Angle* 0.0)))
+    (setq *CadSetup-Tess-Angle* 15.0)
+  )
+  (if (not (boundp '*CadSetup-Tess-Delete*))
+    (setq *CadSetup-Tess-Delete* T)
+  )
+
+  ;; 4. Support Pickfirst pre-selection or prompt for curves
+  (setq ss (ssget "_I" '((0 . "LWPOLYLINE,POLYLINE,ARC,CIRCLE,ELLIPSE,SPLINE"))))
+  (if (not ss)
+    (progn
+      (princ "\nSelect polylines, arcs, circles, ellipses, or splines to tessellate: ")
+      (setq ss (ssget '((0 . "LWPOLYLINE,POLYLINE,ARC,CIRCLE,ELLIPSE,SPLINE"))))
+    )
+  )
+
+  (if (and ss (> (sslength ss) 0))
+    (progn
+      (sssetfirst nil nil)
+
+      ;; Filter out objects on locked layers
+      (setq i 0 skippedLocked 0 unlockedEnts nil)
+      (while (< i (sslength ss))
+        (setq ent    (ssname ss i)
+              ed     (entget ent)
+              layRec (tblsearch "LAYER" (cdr (assoc 8 ed))))
+        (if (and layRec (= (logand (cdr (assoc 70 layRec)) 4) 4))
+          (setq skippedLocked (1+ skippedLocked))
+          (setq unlockedEnts (cons ent unlockedEnts))
+        )
+        (setq i (1+ i))
+      )
+      (setq unlockedEnts (reverse unlockedEnts))
+
+      (if (null unlockedEnts)
+        (princ "\n[TESSELLATE] All selected curves are on locked layers.")
+        (progn
+          ;; 5. Interactive Options Loop (Enter runs immediately; number sets active mode value)
+          (setq done nil)
+          (while (not done)
+            (setq mode       *CadSetup-Tess-Mode*
+                  val        (if (eq mode 'DEVIATION) *CadSetup-Tess-Dev* *CadSetup-Tess-Angle*)
+                  deleteOrig *CadSetup-Tess-Delete*)
+            (initget 6 "Angle Deviation Delete Keep")
+            (setq inp
+              (getreal
+                (strcat
+                  "\n[TESSELLATE] Mode="
+                  (if (eq mode 'DEVIATION)
+                    (strcat "Deviation (" (rtos val 2 4) ")")
+                    (strcat "Angle (" (rtos val 2 2) " deg)"))
+                  " | Original=" (if deleteOrig "Delete" "Keep")
+                  " — Enter value or [Angle/Deviation/Delete/Keep] <Run>: "
+                )
+              )
+            )
+            (cond
+              ((null inp)
+               (setq done T)
+              )
+              ((numberp inp)
+               (if (eq mode 'DEVIATION)
+                 (setq *CadSetup-Tess-Dev* inp)
+                 (setq *CadSetup-Tess-Angle* inp)
+               )
+               (setq done T)
+              )
+              ((= inp "Angle")
+               (setq *CadSetup-Tess-Mode* 'ANGLE)
+               (initget 6)
+               (setq newVal (getreal (strcat "\nMax angle per arc segment in degrees <"
+                                             (rtos *CadSetup-Tess-Angle* 2 2) ">: ")))
+               (if (and (numberp newVal) (> newVal 0.0))
+                 (setq *CadSetup-Tess-Angle* newVal)
+               )
+              )
+              ((= inp "Deviation")
+               (setq *CadSetup-Tess-Mode* 'DEVIATION)
+               (initget 6)
+               (setq newVal (getreal (strcat "\nMax chord-height deviation in drawing units <"
+                                             (rtos *CadSetup-Tess-Dev* 2 4) ">: ")))
+               (if (and (numberp newVal) (> newVal 0.0))
+                 (setq *CadSetup-Tess-Dev* newVal)
+               )
+              )
+              ((= inp "Delete")
+               (setq *CadSetup-Tess-Delete* T)
+              )
+              ((= inp "Keep")
+               (setq *CadSetup-Tess-Delete* nil)
+              )
+            )
+          )
+
+          ;; 6. Batch Process inside Atomic Undo Transaction
+          (setq mode           *CadSetup-Tess-Mode*
+                val            (if (eq mode 'DEVIATION) *CadSetup-Tess-Dev* *CadSetup-Tess-Angle*)
+                deleteOrig     *CadSetup-Tess-Delete*
+                converted      0
+                skippedInvalid 0
+                totalVerts     0)
+
+          (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+
+          (foreach ent unlockedEnts
+            (setq ed   (entget ent)
+                  data (CadSetup:CurveToPoints ent mode val))
+            (if data
+              (progn
+                (setq newEnt (_CadSetup-TessMakeEntity data ed))
+                (if newEnt
+                  (progn
+                    (setq converted  (1+ converted)
+                          totalVerts (+ totalVerts (length (cdr (assoc 'pts data)))))
+                    (if deleteOrig
+                      (vl-catch-all-apply 'entdel (list ent))
+                    )
+                  )
+                  (setq skippedInvalid (1+ skippedInvalid))
+                )
+              )
+              (setq skippedInvalid (1+ skippedInvalid))
+            )
+          )
+
+          (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+
+          ;; 7. Summary Report
+          (setq msgParts
+            (strcat "\n[TESSELLATE] Converted " (itoa converted) " curve(s) ("
+                    (itoa totalVerts) " total vertices) using "
+                    (if (eq mode 'DEVIATION)
+                      (strcat "Deviation=" (rtos val 2 4))
+                      (strcat "Angle=" (rtos val 2 2) " deg"))
+                    (if deleteOrig " [Originals deleted]" " [Originals kept]")
+                    "."))
+          (if (> skippedLocked 0)
+            (setq msgParts (strcat msgParts " (" (itoa skippedLocked) " on locked layer skipped.)"))
+          )
+          (if (> skippedInvalid 0)
+            (setq msgParts (strcat msgParts " (" (itoa skippedInvalid) " mesh/invalid curve(s) skipped.)"))
+          )
+          (princ msgParts)
+        )
+      )
+    )
+    (princ "\n[TESSELLATE] No supported curves selected.")
+  )
+
+  ;; 8. Restore drafting environment
+  (setvar "CMDECHO" oldCmd)
   (princ)
 )
 

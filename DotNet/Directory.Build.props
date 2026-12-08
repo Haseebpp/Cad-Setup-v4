@@ -33,6 +33,10 @@
       <HintPath>$(AcadDir)\acmgd.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="acdbmgdbrep">
+      <HintPath>$(AcadDir)\acdbmgdbrep.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
   </ItemGroup>
 
 </Project>

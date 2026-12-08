@@ -1002,22 +1002,21 @@
   )
 )
 
-;; Safe insertion sort using binary comparator (avoids AutoLISP vl-sort duplicate bug)
-(defun elev:sort-recs (recs cmpFn / sorted insert-rec r)
-  (defun insert-rec (item acc / head tail)
-    (if (null acc)
-      (list item)
-      (progn
-        (setq head (car acc) tail (cdr acc))
-        (if (apply cmpFn (list item head))
-          (cons item acc)
-          (cons head (insert-rec item tail))
-        )
+;; Iterative insertion sort using binary comparator (avoids AutoLISP vl-sort duplicate bug
+;; AND eliminates recursion stack overflow on 80-300+ solid assemblies!)
+(defun elev:sort-recs (recs cmpFn / sorted r left right inserted)
+  (setq sorted nil)
+  (foreach r recs
+    (setq left nil right sorted inserted nil)
+    (while (and right (not inserted))
+      (if (apply cmpFn (list r (car right)))
+        (setq inserted T)
+        (setq left  (cons (car right) left)
+              right (cdr right))
       )
     )
+    (setq sorted (append (reverse left) (cons r right)))
   )
-  (setq sorted nil)
-  (foreach r recs (setq sorted (insert-rec r sorted)))
   sorted
 )
 

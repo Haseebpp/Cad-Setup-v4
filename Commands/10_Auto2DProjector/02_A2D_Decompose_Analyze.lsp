@@ -50,9 +50,19 @@
                                      queue nextQueue depth item obj pCol pLayCol
                                      pLayer pPart myCol objLay myLayCol myEffLayer
                                      myPartName expRes sub clone
-                                     solids others allTemp oName h)
+                                     solids others allTemp tempHandles oName h tmpLayObj)
   (setq *A2D-SOLID-META* nil
-        queue nil depth 0 solids nil others nil allTemp nil)
+        queue nil depth 0 solids nil others nil allTemp nil tempHandles nil)
+  ;; Ensure isolated temp layer "_A2D_TEMP_WORK" exists (ON, Thawed, Unlocked)
+  (vl-catch-all-apply
+    (function (lambda ( / lays)
+      (setq lays (vla-get-Layers doc))
+      (setq tmpLayObj (if (tblsearch "LAYER" "_A2D_TEMP_WORK")
+                        (vla-Item lays "_A2D_TEMP_WORK")
+                        (vla-Add lays "_A2D_TEMP_WORK")))
+      (vla-put-LayerOn tmpLayObj :vlax-true)
+      (vla-put-Freeze  tmpLayObj :vlax-false)
+      (vla-put-Lock    tmpLayObj :vlax-false))))
   (foreach obj entVlaList
     (setq clone (vl-catch-all-apply 'vla-Copy (list obj)))
     (if (and clone (not (vl-catch-all-error-p clone)))
@@ -102,15 +112,19 @@
               )
             )
             (progn
-              ;; Bake resolved color directly onto the temporary clone
+              ;; Bake resolved color directly onto the temporary clone & isolate onto _A2D_TEMP_WORK
               (color:apply-vla obj myCol)
+              (vl-catch-all-apply 'vla-put-Layer (list obj "_A2D_TEMP_WORK"))
               (setq h (vl-catch-all-apply 'vla-get-Handle (list obj)))
               (if (and h (not (vl-catch-all-error-p h)))
-                (setq *A2D-SOLID-META*
-                  (cons (cons h (list (cons 'layer myEffLayer)
-                                      (cons 'part-name (if pPart pPart myEffLayer))
-                                      (cons 'color myCol)))
-                        *A2D-SOLID-META*))
+                (progn
+                  (setq tempHandles (cons h tempHandles))
+                  (setq *A2D-SOLID-META*
+                    (cons (cons h (list (cons 'layer myEffLayer)
+                                        (cons 'part-name (if pPart pPart myEffLayer))
+                                        (cons 'color myCol)))
+                          *A2D-SOLID-META*))
+                )
               )
               (setq allTemp (cons obj allTemp))
               (if (= oName "AcDb3dSolid")
@@ -136,13 +150,17 @@
                            (if (nth 3 item) (nth 3 item) "0"))
               myPartName (if (nth 4 item) (nth 4 item) myEffLayer))
         (color:apply-vla obj myCol)
+        (vl-catch-all-apply 'vla-put-Layer (list obj "_A2D_TEMP_WORK"))
         (setq h (vl-catch-all-apply 'vla-get-Handle (list obj)))
         (if (and h (not (vl-catch-all-error-p h)))
-          (setq *A2D-SOLID-META*
-            (cons (cons h (list (cons 'layer myEffLayer)
-                                (cons 'part-name myPartName)
-                                (cons 'color myCol)))
-                  *A2D-SOLID-META*))
+          (progn
+            (setq tempHandles (cons h tempHandles))
+            (setq *A2D-SOLID-META*
+              (cons (cons h (list (cons 'layer myEffLayer)
+                                  (cons 'part-name myPartName)
+                                  (cons 'color myCol)))
+                    *A2D-SOLID-META*))
+          )
         )
         (setq allTemp (cons obj allTemp))
         (if (= (vla-get-ObjectName obj) "AcDb3dSolid")
@@ -151,6 +169,10 @@
         )
       )
     )
+  )
+  ;; Tag all temp clones with A2D_TEMP_DEBRIS XRecord so crash recovery can sweep 100% cleanly!
+  (if (and tempHandles (fboundp 'CadSetup:A2dTagTempDebris))
+    (vl-catch-all-apply 'CadSetup:A2dTagTempDebris (list tempHandles))
   )
   (list (reverse allTemp) (reverse solids) (reverse others))
 )

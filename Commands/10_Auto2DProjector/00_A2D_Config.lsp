@@ -31,13 +31,14 @@
 
     ;; Views & Color Controls
     (cons 'views-enabled      "FRONT|TOP|RIGHT|ISO")
-    (cons 'show-hidden        1)
+    (cons 'show-hidden        0)
+    (cons 'hidden-transparency 90)
     (cons 'enable-elev-fill   0)
     (cons 'elev-fill-mode     "OCCLUDED")
     (cons 'elev-fill-transparency 50)
     (cons 'color-mode         "SOLID_COLOR")
-    (cons 'enable-2d-sheets   1)
-    (cons 'enable-3d-sheet    1)
+    (cons 'enable-2d-sheets   0)
+    (cons 'enable-3d-sheet    0)
     (cons 'vs-3d-primary      "Shaded with edges")
     (cons 'max-explode-depth  16)
     (cons 'max-color-solprof  48)
@@ -111,7 +112,8 @@
     ("BORDER"  "A2D-BORDER"  7   "0;0;0"       "Continuous" 35 1 0 "Sheet Margin Border")
     ("TITLE"   "A2D-TITLE"   3   "0;120;50"    "Continuous" 35 1 0 "Titleblock Geometry")
     ("VPFRAME" "A2D-VPFRAME" 250 "30;30;30"    "Continuous"  5 0 1 "Non-Plotting Viewport and View Meta Frames")
-    ("STAGE"   "A2D-STAGE"   6   "200;80;200"  "Continuous" 25 0 1 "Interactive 3D Staging Gizmos (Non-Plotting)"))
+    ("STAGE"   "A2D-STAGE"   6   "200;80;200"  "Continuous" 25 0 1 "Interactive 3D Staging Gizmos (Non-Plotting)")
+    ("ZONE"    "A2D-ZONE"    40  "245;185;60"  "DASHED"     18 0 1 "3-Level Assembly & 2D Canonical Grid Zone Boxes (Hidden by Default)"))
 )
 
 (setq *A2D-SETTINGS-SCHEMA* nil)

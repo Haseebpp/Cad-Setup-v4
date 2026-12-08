@@ -70,6 +70,55 @@
   )
 )
 
+;; Track 3D model geometry/STEP signature on <Base>_3D layout so A2B refreshes 3D viewports
+;; automatically when the 3D STEP model changes, while skipping unchanged runs.
+(defun sheet:set-layout-3d-sig (layObj sigStr / extDict extEnt xEnt)
+  (if (and (util:live-vla-p layObj) sigStr)
+    (vl-catch-all-apply
+      (function
+        (lambda ()
+          (setq extDict (vla-GetExtensionDictionary layObj)
+                extEnt  (vlax-vla-object->ename extDict))
+          (if (dictsearch extEnt "A2D_3D_SIG")
+            (dictremove extEnt "A2D_3D_SIG")
+          )
+          (setq xEnt (entmakex (list '(0 . "XRECORD")
+                                     '(100 . "AcDbXrecord")
+                                     (cons 1 sigStr))))
+          (if xEnt (dictadd extEnt "A2D_3D_SIG" xEnt))
+        )
+      )
+    )
+  )
+)
+
+(defun sheet:get-layout-3d-sig (layObj / hasDict extDict extEnt rec)
+  (if (util:live-vla-p layObj)
+    (progn
+      (setq hasDict (vl-catch-all-apply 'vla-get-HasExtensionDictionary (list layObj)))
+      (if (= hasDict :vlax-true)
+        (progn
+          (setq extDict (vl-catch-all-apply 'vla-GetExtensionDictionary (list layObj)))
+          (if (and extDict (not (vl-catch-all-error-p extDict)))
+            (progn
+              (setq extEnt (vl-catch-all-apply 'vlax-vla-object->ename (list extDict)))
+              (if (and extEnt
+                       (not (vl-catch-all-error-p extEnt))
+                       (setq rec (dictsearch extEnt "A2D_3D_SIG")))
+                (cdr (assoc 1 rec))
+                nil
+              )
+            )
+            nil
+          )
+        )
+        nil
+      )
+    )
+    nil
+  )
+)
+
 ;; Tag an annotation entity (dimension / leader / callout) with owner + viewId
 (defun a2d:tag-anno-view (obj blkHandle viewId / extDict extEnt xEnt)
   (if (and (util:live-vla-p obj) blkHandle)
@@ -210,14 +259,77 @@
   )
 )
 
-;; Collect ALL Model Space entities owned by blkHandle with exact A2D_VIEW_TAG = viewTag.
-;; When geometryOnlyP is T, excludes frames/dims/leaders/callouts/stage so only pure
-;; projected/sectioned geometry (SOLPROF blocks, lines, ACIS Regions, Hatches) is returned!
-(defun ms2d:collect-entities-by-view-tag (blkHandle viewTag geometryOnlyP /
-                                          ss i ent vlaObj lay own tag
-                                          stageLay vpLay dimLay ledLay detLay cutLay annLay res)
+;; Active 2D Canonical Grid Zone Box filter: (list minX minY maxX maxY) or nil (unrestricted).
+;; When bound during A2B/A2BR/A2ORG, all entity collections, deletions, relocations, and
+;; retags operate strictly INSIDE this 2D zone box — leaving outside copied blocks untouched
+;; with their exact blocks and A2D tags intact!
+(if (not (boundp '*A2D-ACTIVE-2D-ZONE*))
+  (setq *A2D-ACTIVE-2D-ZONE* nil)
+)
+
+;; Compute visual 2D center of a Model Space entity (bbox center, fallback InsertionPoint).
+(defun ms2d:ent-center-2d (obj / bb insPt)
+  (if (util:live-vla-p obj)
+    (progn
+      (setq bb (if (fboundp 'geom:get-bbox) (geom:get-bbox obj) nil))
+      (cond
+        ((and bb (listp (car bb)) (listp (cadr bb)))
+          (list (* 0.5 (+ (float (car (car bb)))  (float (car (cadr bb)))))
+                (* 0.5 (+ (float (cadr (car bb))) (float (cadr (cadr bb)))))
+                0.0)
+        )
+        ((and (setq insPt (vl-catch-all-apply 'vla-get-InsertionPoint (list obj)))
+              (not (vl-catch-all-error-p insPt))
+              (setq insPt (util:variant-safearray->list insPt)))
+          (list (float (car insPt)) (float (cadr insPt)) 0.0)
+        )
+        (T nil)
+      )
+    )
+    nil
+  )
+)
+
+;; Test whether 2D point pt = (x y ...) lies inside box2d = (minX minY maxX maxY) with tolerance tol.
+(defun ms2d:pt-in-box-2d (pt box2d tol / px py tVal)
+  (if (and pt (listp pt) box2d (= (length box2d) 4))
+    (progn
+      (setq px   (float (car pt))
+            py   (float (cadr pt))
+            tVal (if (numberp tol) (float tol) 0.0))
+      (and (>= px (- (float (nth 0 box2d)) tVal))
+           (<= px (+ (float (nth 2 box2d)) tVal))
+           (>= py (- (float (nth 1 box2d)) tVal))
+           (<= py (+ (float (nth 3 box2d)) tVal)))
+    )
+    nil
+  )
+)
+
+;; Return T if obj lies inside zoneBoxOrNil (or if zoneBoxOrNil is nil = unrestricted).
+(defun ms2d:ent-in-zone-p (obj zoneBoxOrNil / ctr)
+  (cond
+    ((null zoneBoxOrNil) T)
+    ((null (util:live-vla-p obj)) nil)
+    (T
+      (setq ctr (ms2d:ent-center-2d obj))
+      (if ctr
+        (ms2d:pt-in-box-2d ctr zoneBoxOrNil 1.0)
+        nil
+      )
+    )
+  )
+)
+
+;; Core Model Space entity collector owned by blkHandle with exact A2D_VIEW_TAG = viewTag,
+;; optionally restricted to zoneBoxOrNil = (minX minY maxX maxY).
+;; Always excludes A2D-STAGE and A2D-ZONE.
+(defun ms2d:collect-entities-by-view-tag-ex (blkHandle viewTag geometryOnlyP zoneBoxOrNil /
+                                             ss i ent vlaObj lay own tag
+                                             stageLay zoneLay vpLay dimLay ledLay detLay cutLay annLay res)
   (setq res      nil
         stageLay (strcase (a2d:layer-name "STAGE"))
+        zoneLay  (strcase (a2d:layer-name "ZONE"))
         vpLay    (strcase (a2d:layer-name "VPFRAME"))
         dimLay   (strcase (a2d:layer-name "DIM"))
         ledLay   (strcase (a2d:layer-name "LEDR"))
@@ -237,13 +349,15 @@
               (progn
                 (setq lay (strcase (vla-get-Layer vlaObj)))
                 (if (and (/= lay stageLay)
+                         (/= lay zoneLay)
                          (or (not geometryOnlyP)
                              (not (member lay (list vpLay dimLay ledLay detLay cutLay annLay)))))
                   (progn
                     (setq own (sheet:get-layout-owner vlaObj)
                           tag (a2d:get-ent-view-tag vlaObj))
                     (if (and own (= own blkHandle)
-                             tag (= (strcase tag) (strcase viewTag)))
+                             tag (= (strcase tag) (strcase viewTag))
+                             (ms2d:ent-in-zone-p vlaObj zoneBoxOrNil))
                       (setq res (cons vlaObj res))
                     )
                   )
@@ -257,6 +371,18 @@
     )
   )
   (reverse res)
+)
+
+;; Collect Model Space entities owned by blkHandle with exact A2D_VIEW_TAG = viewTag,
+;; respecting *A2D-ACTIVE-2D-ZONE* when bound!
+(defun ms2d:collect-entities-by-view-tag (blkHandle viewTag geometryOnlyP)
+  (ms2d:collect-entities-by-view-tag-ex blkHandle viewTag geometryOnlyP *A2D-ACTIVE-2D-ZONE*)
+)
+
+;; Unrestricted collector across ALL of Model Space (ignores *A2D-ACTIVE-2D-ZONE*)
+;; for inspecting both inside-zone and outside-zone copies.
+(defun ms2d:collect-entities-by-view-tag-all (blkHandle viewTag geometryOnlyP)
+  (ms2d:collect-entities-by-view-tag-ex blkHandle viewTag geometryOnlyP nil)
 )
 
 ;; Surgically delete ONLY Model Space entities belonging to (blkHandle, viewTag).
@@ -278,6 +404,164 @@
     )
     0
   )
+)
+
+;; Atomic two-phase A2D_VIEW_TAG + A2D_ANNO_VIEW rename across a batch of (oldTag . newTag) pairs.
+;; Pass 1 moves every source tag to a collision-free temporary tag "_A2D_RTMP_<idx>";
+;; Pass 2 moves each temporary tag to its final target tag.
+;; Eliminates 100% of tag/title-stealing collisions during shifts (S02->S03) or swaps (S01<->S02).
+(defun ms2d:retag-view-entities-batch (blkHandle tagPairs /
+                                       dedup pair oTag nTag staged idx tmpTag
+                                       ss i ent vlaObj lay stageLay own av annoPairs)
+  (if (and blkHandle tagPairs)
+    (progn
+      (setq dedup nil)
+      (foreach pair tagPairs
+        (setq oTag (car pair)
+              nTag (cdr pair))
+        (if (and oTag nTag (/= oTag "") (/= nTag "")
+                 (/= (strcase oTag) (strcase nTag))
+                 (not (assoc (strcase oTag) dedup)))
+          (setq dedup (cons (list (strcase oTag) oTag nTag) dedup))
+        )
+      )
+      (setq dedup  (reverse dedup)
+            staged nil
+            idx    1)
+      ;; Pass 1: Move all source tags -> temporary tags
+      (foreach pair dedup
+        (setq oTag   (cadr pair)
+              nTag   (caddr pair)
+              tmpTag (strcat "_A2D_RTMP_" (itoa idx)))
+        (ms2d:retag-view-entities blkHandle oTag tmpTag)
+        (setq staged (cons (list tmpTag nTag oTag) staged)
+              idx    (1+ idx))
+      )
+      ;; Pass 2: Move all temporary tags -> final target tags
+      (foreach pair (reverse staged)
+        (ms2d:retag-view-entities blkHandle (nth 0 pair) (nth 1 pair))
+      )
+      ;; Also atomically retag any A2D_ANNO_VIEW-tagged dims/leaders on A2D-DIM / A2D-LEDR
+      (setq annoPairs (mapcar (function (lambda (p) (cons (strcase (nth 2 p)) (nth 1 p)))) staged)
+            stageLay  (strcase (a2d:layer-name "STAGE"))
+            ss        (ssget "_X" (list '(410 . "Model")
+                                        (cons 8 (strcat (a2d:layer-name "DIM") "," (a2d:layer-name "LEDR"))))))
+      (if (and ss annoPairs)
+        (progn
+          (setq i 0)
+          (while (< i (sslength ss))
+            (setq ent    (ssname ss i)
+                  vlaObj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+            (if (util:live-vla-p vlaObj)
+              (progn
+                (setq lay (strcase (vla-get-Layer vlaObj))
+                      own (sheet:get-layout-owner vlaObj)
+                      av  (a2d:get-anno-view vlaObj))
+                (if (and (/= lay stageLay) own (= own blkHandle) av
+                         (ms2d:ent-in-zone-p vlaObj *A2D-ACTIVE-2D-ZONE*)
+                         (setq pair (assoc (strcase av) annoPairs)))
+                  (a2d:tag-anno-view vlaObj blkHandle (cdr pair))
+                )
+              )
+            )
+            (setq i (1+ i))
+          )
+        )
+      )
+      (length staged)
+    )
+    0
+  )
+)
+
+;; Delete ALL Model Space cutline symbols (*_CUTLINE) owned by blkHandle inside *A2D-ACTIVE-2D-ZONE*
+;; (prevents ghost cutlines after deleting, renumbering, or rotating sections while preserving outside copies!).
+(defun ms2d:delete-all-owner-cutlines (blkHandle /
+                                       ss i ent vlaObj stageLay zoneLay cutLay lay own tag cnt)
+  (setq cnt 0)
+  (if blkHandle
+    (progn
+      (setq stageLay (strcase (a2d:layer-name "STAGE"))
+            zoneLay  (strcase (a2d:layer-name "ZONE"))
+            cutLay   (strcase (a2d:layer-name "CUTLINE"))
+            ss       (ssget "_X" '((410 . "Model") (8 . "A2D-*"))))
+      (if ss
+        (progn
+          (setq i 0)
+          (while (< i (sslength ss))
+            (setq ent    (ssname ss i)
+                  vlaObj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+            (if (util:live-vla-p vlaObj)
+              (progn
+                (setq lay (strcase (vla-get-Layer vlaObj)))
+                (if (and (/= lay stageLay) (/= lay zoneLay))
+                  (progn
+                    (setq own (sheet:get-layout-owner vlaObj)
+                          tag (a2d:get-ent-view-tag vlaObj))
+                    (if (and own (= own blkHandle)
+                             (or (= lay cutLay)
+                                 (and tag (wcmatch (strcase tag) "*_CUTLINE")))
+                             (ms2d:ent-in-zone-p vlaObj *A2D-ACTIVE-2D-ZONE*))
+                      (progn
+                        (util:safe-delete vlaObj)
+                        (setq cnt (1+ cnt))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+            (setq i (1+ i))
+          )
+        )
+      )
+    )
+  )
+  cnt
+)
+
+;; Clean sweep for A2D-REBUILD (A2BR): deletes Model Space A2D-* entities owned by blkHandle
+;; strictly INSIDE *A2D-ACTIVE-2D-ZONE* (views, frames, titles, cutlines, callouts, detail borders,
+;; and A2D-* dims/leaders), preserving A2D-STAGE, A2D-ZONE, all non-A2D user entities, and any
+;; copied 2D views parked OUTSIDE the 2D Canonical Grid Zone Box!
+(defun ms2d:delete-all-owner-2d-outputs (blkHandle /
+                                         ss i ent vlaObj stageLay zoneLay lay own cnt)
+  (setq cnt 0)
+  (if blkHandle
+    (progn
+      (setq stageLay (strcase (a2d:layer-name "STAGE"))
+            zoneLay  (strcase (a2d:layer-name "ZONE"))
+            ss       (ssget "_X" '((410 . "Model") (8 . "A2D-*"))))
+      (if ss
+        (progn
+          (setq i 0)
+          (while (< i (sslength ss))
+            (setq ent    (ssname ss i)
+                  vlaObj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+            (if (util:live-vla-p vlaObj)
+              (progn
+                (setq lay (strcase (vla-get-Layer vlaObj)))
+                (if (and (/= lay stageLay) (/= lay zoneLay))
+                  (progn
+                    (setq own (sheet:get-layout-owner vlaObj))
+                    (if (and own (= own blkHandle)
+                             (ms2d:ent-in-zone-p vlaObj *A2D-ACTIVE-2D-ZONE*))
+                      (progn
+                        (util:safe-delete vlaObj)
+                        (setq cnt (1+ cnt))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+            (setq i (1+ i))
+          )
+        )
+      )
+    )
+  )
+  cnt
 )
 
 ;; Collect (oldBlkName . newBlkName) pairs for a cached view's named geometry blocks
@@ -444,7 +728,7 @@
                              origin3d msCenter w1to1 h1to1 basisX basisY nil)
 )
 
-;; Collect all 1:1 view frames in Model Space (optionally filtered by ownerHandle)
+;; Collect all 1:1 view frames in Model Space (optionally filtered by ownerHandle and *A2D-ACTIVE-2D-ZONE*)
 ;; Returns list of (list frameVla meta minX minY maxX maxY)
 (defun a2d:collect-view-frames (ownerHandleOrNil / ss i ent vlaObj meta bb p1 p2 res)
   (setq ss (ssget "_X" (list '(0 . "LWPOLYLINE") '(410 . "Model") (cons 8 (a2d:layer-name "VPFRAME"))))
@@ -460,7 +744,8 @@
             (setq meta (a2d:read-view-meta vlaObj))
             (if (and meta
                      (or (null ownerHandleOrNil)
-                         (= (cdr (assoc 'owner meta)) ownerHandleOrNil)))
+                         (= (cdr (assoc 'owner meta)) ownerHandleOrNil))
+                     (ms2d:ent-in-zone-p vlaObj *A2D-ACTIVE-2D-ZONE*))
               (progn
                 (setq bb (geom:get-bbox vlaObj))
                 (if bb
@@ -962,9 +1247,12 @@
       (command "_.UCS" "_World")
       (command "_.-VPOINT" '(0.0 0.0 1.0))
       (command "_.ZOOM" "_C" (list (float msCx) (float msCy) 0.0) viewH)
-      ;; Freeze non-plotting interactive 3D staging gizmos inside every 2D viewport
+      ;; Freeze non-plotting interactive 3D staging gizmos & zone boxes inside every 2D viewport
       (if (tblsearch "LAYER" (a2d:layer-name "STAGE"))
         (command "_.VPLAYER" "_Freeze" (a2d:layer-name "STAGE") "_Current" "")
+      )
+      (if (tblsearch "LAYER" (a2d:layer-name "ZONE"))
+        (command "_.VPLAYER" "_Freeze" (a2d:layer-name "ZONE") "_Current" "")
       )
       (command "_.PSPACE")
       (command "_.MVIEW" "_Lock" "_ON" vpEnt "")
@@ -979,21 +1267,20 @@
 
 ;; Package a 1:1 (0,0)-centered Model Space view entity list into cleanly named,
 ;; view-centered blocks (<Input>_<Code>_<Title>_A2D-ELEVATION / A2D-HIDDEN / A2D-VISIBLE / A2D-SECTION),
-;; grouping elevation fill Regions + associative SOLID Hatches on Layer "0" inside A2D-ELEVATION
-;; (sent to back in DrawOrder with ByLayer transparency) and section cut Regions + associative Hatches
-;; inside A2D-SECTION (brought to top in DrawOrder), tagging every placed block.
+;; grouping elevation fill AcDbRegions on Layer "0" inside A2D-ELEVATION (sent to back in DrawOrder
+;; with ByLayer transparency) and section cut AcDbRegions inside A2D-SECTION (brought to top in DrawOrder),
+;; leaving hatching deferred to R2L for faster projection and tagging every placed block.
 (defun ms2d:place-1to1-view-named (doc mspace entList targetPt viewScale blkHandle viewTag
                                    blkPrefix codeStr titleStr /
-                                   tx ty patScale visLay hidLay elevLay secLay
+                                   tx ty visLay hidLay elevLay secLay
                                    visLayU hidLayU elevLayU secLayU
                                    byLayerMode visBlks visWires hidBlks elevRegions secRegions miscEnts
                                    obj oName layU explode-solprof-blks
                                    visPair visSubs visFallback hidPair hidSubs hidFallback
-                                   wObj insObj insElev insSec regObj regCol hObj loopArr
+                                   wObj insObj insElev insSec regObj regCol
                                    elevFillEnts secFillEnts placed tag-placed)
   (setq tx          (float (car targetPt))
         ty          (float (cadr targetPt))
-        patScale    (/ (a2d:cfg 'hatch-scale-mm) (max 1e-6 (float viewScale)))
         visLay      (a2d:layer-name "VISIBLE")
         hidLay      (a2d:layer-name "HIDDEN")
         elevLay     (a2d:layer-name "ELEVATION")
@@ -1041,6 +1328,7 @@
                     (vl-catch-all-apply 'vla-put-Layer (list subObj "0"))
                     (vl-catch-all-apply 'vla-put-Linetype (list subObj "ByLayer"))
                     (vl-catch-all-apply 'vla-put-Lineweight (list subObj -1))
+                    (vl-catch-all-apply 'vla-put-EntityTransparency (list subObj "ByLayer"))
                     (if byLayerMode
                       (vl-catch-all-apply 'vla-put-Color (list subObj acByLayer))
                     )
@@ -1093,7 +1381,7 @@
         secRegions  (reverse secRegions)
         miscEnts    (reverse miscEnts))
 
-  ;; 1. Elevation Solid-Color Regions + Associative SOLID Hatches -> Named Block on A2D-ELEVATION
+  ;; 1. Elevation Solid-Color Regions -> Named Block on A2D-ELEVATION (regions only; R2L creates hatches)
   ;;    Inserted FIRST & sent to bottom in DrawOrder (below A2D-HIDDEN, A2D-VISIBLE, A2D-SECTION).
   ;;    Internal entities sit on Layer "0" with ByLayer lineweight & ByLayer transparency.
   (if elevRegions
@@ -1111,40 +1399,7 @@
               (color:apply-vla regObj regCol)
               (vl-catch-all-apply 'vla-put-Color (list regObj acByLayer))
             )
-            (setq elevFillEnts (cons regObj elevFillEnts)
-                  hObj nil)
-            (setq loopArr
-              (vl-catch-all-apply
-                (function
-                  (lambda ()
-                    (setq hObj (vla-AddHatch mspace acHatchPatternTypePreDefined "SOLID" :vlax-true))
-                    (setq loopArr (vlax-make-safearray vlax-vbObject '(0 . 0)))
-                    (vlax-safearray-put-element loopArr 0 regObj)
-                    (vla-AppendOuterLoop hObj loopArr)
-                    (vla-Evaluate hObj)
-                    (vla-put-Layer hObj "0")
-                    (vla-put-Linetype hObj "ByLayer")
-                    (vla-put-Lineweight hObj -1)
-                    (vl-catch-all-apply 'vla-put-EntityTransparency (list hObj "ByLayer"))
-                    (if regCol
-                      (color:apply-vla hObj regCol)
-                      (vl-catch-all-apply 'vla-put-Color (list hObj acByLayer))
-                    )
-                    T
-                  )
-                )
-              )
-            )
-            (if (vl-catch-all-error-p loopArr)
-              (progn
-                (princ (strcat "\n        [A2D-ELEV HATCH ERR] " (vl-catch-all-error-message loopArr)))
-                (util:safe-delete hObj)
-                (setq hObj nil)
-              )
-            )
-            (if (util:live-vla-p hObj)
-              (setq elevFillEnts (cons hObj elevFillEnts))
-            )
+            (setq elevFillEnts (cons regObj elevFillEnts))
           )
         )
       )
@@ -1175,7 +1430,12 @@
         (draft:package-ents-as-named-block doc mspace hidSubs
           (draft:format-view-block-name blkPrefix codeStr titleStr hidLay)
           targetPt hidLay 0.55))
-      (tag-placed insObj)
+      (if (util:live-vla-p insObj)
+        (progn
+          (vl-catch-all-apply 'vla-put-EntityTransparency (list insObj "ByLayer"))
+          (tag-placed insObj)
+        )
+      )
     )
   )
   (foreach obj hidFallback
@@ -1184,6 +1444,7 @@
         (vl-catch-all-apply 'vla-Move
           (list obj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point tx ty 0.0)))
         (vl-catch-all-apply 'vla-put-LinetypeScale (list obj 0.55))
+        (vl-catch-all-apply 'vla-put-EntityTransparency (list obj "ByLayer"))
         (tag-placed obj)
       )
     )
@@ -1225,8 +1486,8 @@
     )
   )
 
-  ;; 4. Section Cut Regions + Associative Hatches -> Single Named Block on A2D-SECTION
-  ;;    Internal regions & hatches live on Layer "0" with ByLayer lineweight, preserving color-mode.
+  ;; 4. Section Cut Regions -> Single Named Block on A2D-SECTION (regions only; R2L creates hatches)
+  ;;    Internal regions live on Layer "0" with ByLayer lineweight, preserving color-mode.
   (if secRegions
     (progn
       (setq secFillEnts nil)
@@ -1241,31 +1502,7 @@
               (color:apply-vla regObj regCol)
               (vl-catch-all-apply 'vla-put-Color (list regObj acByLayer))
             )
-            (setq secFillEnts (cons regObj secFillEnts)
-                  hObj nil)
-            (vl-catch-all-apply
-              (function
-                (lambda ()
-                  (setq hObj (vla-AddHatch mspace acHatchPatternTypePreDefined
-                                           (a2d:cfg 'hatch-pattern) :vlax-true))
-                  (setq loopArr (vlax-make-safearray vlax-vbObject '(0 . 0)))
-                  (vlax-safearray-put-element loopArr 0 regObj)
-                  (vla-AppendOuterLoop hObj loopArr)
-                  (vla-put-PatternScale hObj patScale)
-                  (vla-Evaluate hObj)
-                  (vla-put-Layer hObj "0")
-                  (vla-put-Linetype hObj "ByLayer")
-                  (vla-put-Lineweight hObj -1)
-                  (if regCol
-                    (color:apply-vla hObj regCol)
-                    (vl-catch-all-apply 'vla-put-Color (list hObj acByLayer))
-                  )
-                )
-              )
-            )
-            (if (util:live-vla-p hObj)
-              (setq secFillEnts (cons hObj secFillEnts))
-            )
+            (setq secFillEnts (cons regObj secFillEnts))
           )
         )
       )

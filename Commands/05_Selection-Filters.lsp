@@ -81,6 +81,14 @@
 (defun c:SHOR   () (CadSetup:FilterSelection "SHOR"   'CadSetup:IsHorizontal T   "Horizontal/Wider Object"))
 (defun c:SHORI  () (CadSetup:FilterSelection "SHORI"  'CadSetup:IsHorizontal nil "Horizontal/Wider Object"))
 
+;;; --------------------------------------------------------------------------
+;;; VIEWPORT MODEL-SPACE OBJECT SELECTION
+;;; Powered by CadSetup:SelectViewportObjects from Helpers/Help_Selection.lsp
+;;; --------------------------------------------------------------------------
+
+;; Select all visible Model Space objects inside a Layout viewport boundary (_CP)
+(defun c:SELVP () (CadSetup:SelectViewportObjects "SELVP"))
+
 (if *CadSetup-Debug*
   (princ "\n[05_Selection-Filters.lsp] Smart selection filter shortcuts loaded.")
 )

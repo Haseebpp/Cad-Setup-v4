@@ -12,3 +12,4 @@ BORDER,A2D-BORDER,7,0;0;0,Continuous,35,1,0,Sheet Margin Border
 TITLE,A2D-TITLE,3,0;120;50,Continuous,35,1,0,Titleblock Geometry
 VPFRAME,A2D-VPFRAME,250,30;30;30,Continuous,5,0,1,Non-Plotting Viewport and View Meta Frames
 STAGE,A2D-STAGE,6,200;80;200,Continuous,25,0,1,Interactive 3D Staging Gizmos (Non-Plotting)
+ZONE,A2D-ZONE,40,245;185;60,DASHED,18,0,1,3-Level Assembly & 2D Canonical Grid Zone Boxes (Hidden by Default)

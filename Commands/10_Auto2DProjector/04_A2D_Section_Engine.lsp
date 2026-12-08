@@ -75,7 +75,8 @@
                                          planeInfo vdir p0 basis xAx yAx zAx tMat
                                          pt1 pt2 pt3 regions bgSolids s sCol bb dr dMin dMax
                                          solidThick faceEps regRes regBB areaRes clone cBB cP1 cP2
-                                         bgEnts secLay byLayerMode)
+                                         bgEnts secLay byLayerMode
+                                         solidHandles netRes cutHList bgHList skipCnt h en obj)
   (setq planeInfo   (sec:resolve-plane secSpec origin)
         vdir        (car planeInfo)
         p0          (cadr planeInfo)
@@ -85,101 +86,159 @@
         zAx         (caddr basis)
         tMat        (math:world-to-basis-tmatrix origin basis)
         secLay      (a2d:layer-name "SECTION")
-        byLayerMode (= (strcase (vl-princ-to-string (a2d:cfg 'color-mode))) "BYLAYER"))
+        byLayerMode (= (strcase (vl-princ-to-string (a2d:cfg 'color-mode))) "BYLAYER")
+        regions     nil
+        bgSolids    nil)
 
-  ;; Right-hand rule: (p2 - p1) x (p3 - p1) = yAx x xAx = -zAx (points into kept background)
-  ;; Use 100-unit baseline vectors so ACIS plane normal remains numerically exact at large world coords
-  (setq pt1 (vlax-3d-point p0)
-        pt2 (vlax-3d-point (v+ p0 (v* yAx 100.0)))
-        pt3 (vlax-3d-point (v+ p0 (v* xAx 100.0))))
-
-  (setq regions nil bgSolids nil)
-  (foreach s solids
-    (setq bb (geom:get-bbox s))
-    (if bb
-      (progn
-        (setq sCol       (if byLayerMode nil (color:resolve-vla doc s nil nil))
-              dr         (sec:bbox-signed-range bb p0 zAx)
-              dMin       (car dr)
-              dMax       (cadr dr)
-              solidThick (max 1e-4 (- dMax dMin))
-              faceEps    (max 0.05 (* 1e-3 solidThick)))
-
-        ;; 1. Exact ACIS Cut Face Region ONLY when solid strictly straddles cutting plane
-        (if (and (< dMin (- faceEps)) (> dMax faceEps))
+  ;; Fast crash-proof .NET ACIS section & slice path (validates Solid3d.IsNull + Volume > 1e-6,
+  ;; isolates temp background clones on _A2D_TEMP_WORK + A2D_TEMP_DEBRIS XRecord!)
+  (if (and solids (fboundp 'CadSetup:A2dSectionSlice))
+    (progn
+      (setq solidHandles nil)
+      (foreach s solids
+        (if (util:live-vla-p s)
           (progn
-            (setq regRes (vl-catch-all-apply 'vla-SectionSolid (list s pt1 pt2 pt3)))
-            (if (and (util:live-vla-p regRes)
-                     (= (vla-get-ObjectName regRes) "AcDbRegion"))
+            (setq h (vl-catch-all-apply 'vla-get-Handle (list s)))
+            (if (and h (not (vl-catch-all-error-p h)))
+              (setq solidHandles (cons h solidHandles))
+            )
+          )
+        )
+      )
+      (setq solidHandles (reverse solidHandles))
+      (if solidHandles
+        (progn
+          (setq netRes (vl-catch-all-apply 'CadSetup:A2dSectionSlice
+                         (list solidHandles p0 xAx yAx zAx origin (if byLayerMode 1 0) secLay)))
+          (if (and (not (vl-catch-all-error-p netRes)) (listp netRes) (>= (length netRes) 3))
+            (progn
+              (setq cutHList (nth 0 netRes)
+                    bgHList  (nth 1 netRes)
+                    skipCnt  (nth 2 netRes))
+              (foreach h cutHList
+                (if (and (setq en (handent h))
+                         (util:live-vla-p (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list en)))))
+                  (setq regions (cons obj regions))
+                )
+              )
+              (foreach h bgHList
+                (if (and (setq en (handent h))
+                         (util:live-vla-p (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list en)))))
+                  (setq bgSolids        (cons obj bgSolids)
+                        *A2D-TEMP-ENTS* (cons obj *A2D-TEMP-ENTS*))
+                )
+              )
+              (setq regions  (reverse regions)
+                    bgSolids (reverse bgSolids))
+              (if (and (numberp skipCnt) (> skipCnt 0))
+                (princ (strcat "\n      [A2D-ACIS] Skipped " (itoa skipCnt) " degenerate/sliver solid(s) safely."))
+              )
+            )
+            (setq netRes nil)
+          )
+        )
+      )
+    )
+    (setq netRes nil)
+  )
+
+  ;; Legacy COM fallback (only when DotNet_A2dEngine is not loaded)
+  (if (and solids (null netRes))
+    (progn
+      ;; Right-hand rule: (p2 - p1) x (p3 - p1) = yAx x xAx = -zAx (points into kept background)
+      ;; Use 100-unit baseline vectors so ACIS plane normal remains numerically exact at large world coords
+      (setq pt1 (vlax-3d-point p0)
+            pt2 (vlax-3d-point (v+ p0 (v* yAx 100.0)))
+            pt3 (vlax-3d-point (v+ p0 (v* xAx 100.0))))
+
+      (foreach s solids
+        (setq bb (geom:get-bbox s))
+        (if bb
+          (progn
+            (setq sCol       (if byLayerMode nil (color:resolve-vla doc s nil nil))
+                  dr         (sec:bbox-signed-range bb p0 zAx)
+                  dMin       (car dr)
+                  dMax       (cadr dr)
+                  solidThick (max 1e-4 (- dMax dMin))
+                  faceEps    (max 0.05 (* 1e-3 solidThick)))
+
+            ;; 1. Exact ACIS Cut Face Region ONLY when solid strictly straddles cutting plane
+            (if (and (< dMin (- faceEps)) (> dMax faceEps))
               (progn
-                ;; Validate non-empty ACIS region via GetBoundingBox BEFORE querying Area
-                (setq regBB (geom:get-bbox regRes))
-                (if regBB
+                (setq regRes (vl-catch-all-apply 'vla-SectionSolid (list s pt1 pt2 pt3)))
+                (if (and (util:live-vla-p regRes)
+                         (= (vla-get-ObjectName regRes) "AcDbRegion"))
                   (progn
-                    (setq areaRes (vl-catch-all-apply 'vla-get-Area (list regRes)))
-                    (if (and (numberp areaRes) (> areaRes 1e-6))
+                    ;; Validate non-empty ACIS region via GetBoundingBox BEFORE querying Area
+                    (setq regBB (geom:get-bbox regRes))
+                    (if regBB
                       (progn
-                        (vl-catch-all-apply 'vla-TransformBy (list regRes tMat))
-                        (setq regBB (geom:get-bbox regRes))
-                        (if regBB
-                          (vl-catch-all-apply 'vla-Move
-                            (list regRes (vlax-3d-point 0.0 0.0 (caddr (car regBB)))
-                                         (vlax-3d-point 0.0 0.0 0.0)))
+                        (setq areaRes (vl-catch-all-apply 'vla-get-Area (list regRes)))
+                        (if (and (numberp areaRes) (> areaRes 1e-6))
+                          (progn
+                            (vl-catch-all-apply 'vla-TransformBy (list regRes tMat))
+                            (setq regBB (geom:get-bbox regRes))
+                            (if regBB
+                              (vl-catch-all-apply 'vla-Move
+                                (list regRes (vlax-3d-point 0.0 0.0 (caddr (car regBB)))
+                                             (vlax-3d-point 0.0 0.0 0.0)))
+                            )
+                            (vl-catch-all-apply 'vla-put-Layer (list regRes secLay))
+                            (if sCol
+                              (color:apply-vla regRes sCol)
+                              (vl-catch-all-apply 'vla-put-Color (list regRes acByLayer))
+                            )
+                            (setq regions (cons regRes regions))
+                          )
+                          (util:safe-delete regRes)
                         )
-                        (vl-catch-all-apply 'vla-put-Layer (list regRes secLay))
-                        (if sCol
-                          (color:apply-vla regRes sCol)
-                          (vl-catch-all-apply 'vla-put-Color (list regRes acByLayer))
-                        )
-                        (setq regions (cons regRes regions))
                       )
                       (util:safe-delete regRes)
                     )
                   )
-                  (util:safe-delete regRes)
                 )
               )
             )
-          )
-        )
 
-        ;; 2. Background solid behind cut plane (-zAx side) via ACIS vla-SliceSolid
-        (cond
-          ;; Entirely behind (or touching behind) cut plane -> keep full clone without slicing
-          ((<= dMax faceEps)
-            (setq clone (vl-catch-all-apply 'vla-Copy (list s)))
-            (if (util:live-vla-p clone)
-              (progn
-                (if sCol (color:apply-vla clone sCol))
-                (setq bgSolids (cons clone bgSolids)
-                      *A2D-TEMP-ENTS* (cons clone *A2D-TEMP-ENTS*))
-              )
-            )
-          )
-          ;; Strictly straddles cut plane -> slice clone, keeping -zAx background side
-          ;; Validate residual solid via GetBoundingBox (NEVER vla-get-Volume on null ACIS body!)
-          ((and (< dMin (- faceEps)) (> dMax faceEps))
-            (setq clone (vl-catch-all-apply 'vla-Copy (list s)))
-            (if (util:live-vla-p clone)
-              (progn
-                (if sCol (color:apply-vla clone sCol))
-                (if (not (vl-catch-all-error-p
-                           (vl-catch-all-apply 'vla-SliceSolid (list clone pt1 pt2 pt3 :vlax-false))))
-                  (if (and (util:live-vla-p clone)
-                           (setq cBB (geom:get-bbox clone))
-                           (setq cP1 (car cBB) cP2 (cadr cBB))
-                           (> (max (- (car cP2) (car cP1))
-                                   (- (cadr cP2) (cadr cP1))
-                                   (- (caddr cP2) (caddr cP1)))
-                              1e-3))
-                    (progn
-                      (if sCol (color:apply-vla clone sCol))
-                      (setq bgSolids (cons clone bgSolids)
-                            *A2D-TEMP-ENTS* (cons clone *A2D-TEMP-ENTS*))
-                    )
-                    (util:safe-delete clone)
+            ;; 2. Background solid behind cut plane (-zAx side) via ACIS vla-SliceSolid
+            (cond
+              ;; Entirely behind (or touching behind) cut plane -> keep full clone without slicing
+              ((<= dMax faceEps)
+                (setq clone (vl-catch-all-apply 'vla-Copy (list s)))
+                (if (util:live-vla-p clone)
+                  (progn
+                    (if sCol (color:apply-vla clone sCol))
+                    (setq bgSolids (cons clone bgSolids)
+                          *A2D-TEMP-ENTS* (cons clone *A2D-TEMP-ENTS*))
                   )
-                  (util:safe-delete clone)
+                )
+              )
+              ;; Strictly straddles cut plane -> slice clone, keeping -zAx background side
+              ;; Validate residual solid via GetBoundingBox (NEVER vla-get-Volume on null ACIS body!)
+              ((and (< dMin (- faceEps)) (> dMax faceEps))
+                (setq clone (vl-catch-all-apply 'vla-Copy (list s)))
+                (if (util:live-vla-p clone)
+                  (progn
+                    (if sCol (color:apply-vla clone sCol))
+                    (if (not (vl-catch-all-error-p
+                               (vl-catch-all-apply 'vla-SliceSolid (list clone pt1 pt2 pt3 :vlax-false))))
+                      (if (and (util:live-vla-p clone)
+                               (setq cBB (geom:get-bbox clone))
+                               (setq cP1 (car cBB) cP2 (cadr cBB))
+                               (> (max (- (car cP2) (car cP1))
+                                       (- (cadr cP2) (cadr cP1))
+                                       (- (caddr cP2) (caddr cP1)))
+                                  1e-3))
+                        (progn
+                          (if sCol (color:apply-vla clone sCol))
+                          (setq bgSolids (cons clone bgSolids)
+                                *A2D-TEMP-ENTS* (cons clone *A2D-TEMP-ENTS*))
+                        )
+                        (util:safe-delete clone)
+                      )
+                      (util:safe-delete clone)
+                    )
+                  )
                 )
               )
             )
@@ -202,40 +261,10 @@
   (append bgEnts regions)
 )
 
-;; Transfer pre-built 1:1 section entities into Paper Space (kept for compatibility)
-(defun native:place-section-in-pspace (doc pspace allMS sc targetCtr / psEnts obj regCol hObj loopArr
-                                                                     secLay byLayerMode)
+;; Transfer pre-built 1:1 section entities into Paper Space (kept for compatibility; regions only, no projection-time hatching)
+(defun native:place-section-in-pspace (doc pspace allMS sc targetCtr)
   (geom:center-ms-ents allMS)
-  (setq psEnts      (native:place-view-in-pspace doc pspace allMS sc targetCtr)
-        secLay      (a2d:layer-name "SECTION")
-        byLayerMode (= (strcase (vl-princ-to-string (a2d:cfg 'color-mode))) "BYLAYER"))
-
-  (foreach obj psEnts
-    (if (= (vla-get-ObjectName obj) "AcDbRegion")
-      (progn
-        (setq regCol (if byLayerMode nil (color:resolve-vla doc obj nil nil)))
-        (vl-catch-all-apply
-          (function
-            (lambda ()
-              (setq hObj (vla-AddHatch pspace acHatchPatternTypePreDefined
-                                       (a2d:cfg 'hatch-pattern) :vlax-true))
-              (setq loopArr (vlax-make-safearray vlax-vbObject '(0 . 0)))
-              (vlax-safearray-put-element loopArr 0 obj)
-              (vla-AppendOuterLoop hObj loopArr)
-              (vla-put-PatternScale hObj (a2d:cfg 'hatch-scale-mm))
-              (vla-Evaluate hObj)
-              (vla-put-Layer hObj secLay)
-              (if regCol
-                (color:apply-vla hObj regCol)
-                (vl-catch-all-apply 'vla-put-Color (list hObj acByLayer))
-              )
-            )
-          )
-        )
-      )
-    )
-  )
-  psEnts
+  (native:place-view-in-pspace doc pspace allMS sc targetCtr)
 )
 
 (defun native:generate-section-in-pspace (doc mspace pspace scratchLay solids secSpec

@@ -11,7 +11,7 @@
 
   ;; Utilities
   ("01-HELP-LINE"       6   "180,0,180"   "CONTINUOUS"  5   nil  "NONE"      1.0  0.0  0   nil  "Color 6 (Magenta): Construction Lines - Auxiliary guides, temporary offsets, alignment rays (Non-Plotting)")
-  ("02-VIEW-PORT"       250 "30,30,30"    "CENTERX2"    5   nil  "NONE"      1.0  0.0  0   nil  "Color 250 (Black): Viewports - Layout viewport frames and detail sheet cutouts (Non-Plotting)")
+  ("02-VIEW-PORT"       250 "30,30,30"    "PHANTOM"     5   nil  "NONE"      1.0  0.0  0   nil  "Color 250 (Black): Viewports - Layout viewport frames and detail sheet cutouts (Non-Plotting)")
   ("03-GRID-LINE"       8   "100,100,100" "CONTINUOUS"  18  T    "NONE"      1.0  0.0  0   nil  "Color 8 (Dark Gray): Structural Grid - Primary building grid lines and column datums")
 
   ;; Drafting & Annotations
@@ -57,7 +57,7 @@
   ("R-MAT-UPHL"         213 "150,45,100"  "CONTINUOUS"  18  T    "HOUND"     4.0  0.0  0   nil  "Color 213 (Plum): Upholstery & Leather - Padded banquette cushions, foam build-ups, leather seats, fluted upholstery")
   ("R-MAT-WALL"         104 "0,127,31"    "CONTINUOUS"  25  T    "ANSI32"    2.0  0.0  0   nil  "Color 104 (Green): Architectural Walls - Drywall partitions, masonry, structural enclosures")
   ("R-MAT-WIRING"       221 "120,30,155"  "PHANTOM2"    18  T    "NONE"      1.0  0.0  0   nil  "Color 221 (Violet): Wiring Path - Power feeds, conduit paths, driver connection routes")
-  ("R-MAT-WOOD-PANEL"   34  "135,70,25"   "CONTINUOUS"  25  T    "ANSI31"    5.0  0.0  0   nil  "Color 34 (Brown): Wood Panel - MDF, Plywood, Chipboard substrate cores")
+  ("R-MAT-WOOD-PANEL"   32  "135,70,25"   "CONTINUOUS"  25  T    "ANSI31"    5.0  0.0  0   nil  "Color 32 (Brown): Wood Panel - MDF, Plywood, Chipboard substrate cores")
   ("R-MAT-WOOD-SOLID"   30  "170,80,15"   "CONTINUOUS"  25  T    "ANSI38"    6.0  0.0  0   nil  "Color 30 (Orange): Solid Wood - Hardwood/softwood framing, solid timber lippings")
   ("R-MAT-WOOD-VENEER"  40  "150,95,30"   "CONTINUOUS"  15  T    "TRANS"     5.0  0.0  0   nil  "Color 40 (Light Brown): Wood Veneer - Natural wood veneer, stained architectural veneers")
 ))

@@ -502,7 +502,7 @@ Use this pattern when the command delegates to a native AutoCAD interactive comm
 
 
 
-   - `03_Blocks.lsp`: Unified `BlockInPlace` creation (`BIP`, `DB`, `GB`, `DSL`), unique block (`UB`), group isolate (`GIS`/`GUN`), in-place editing (`IB`), transforms (`RB`, `RBH`, `RBV`), recursive explode (`EXPLODE-BLOCKS`), and palette bridge (`BLOCK-PALETTE`)
+   - `03_Blocks.lsp`: Unified `BlockInPlace` creation (`BIP`, `DB`, `GB`, `DSL`), unique block (`UB`), group isolate (`GIS`/`GUN`), in-place editing (`IB`), `-REFEDIT`-style in-place block editor (`KB`/`UKB`/`DKB`/`KBH`/`KBF`/`KBL`/`KBADD`/`KBREM`/`KBB`/`KBSTATUS`, backed by `DotNet_KbBlockEdit.cs`), transforms (`RB`, `RBH`, `RBV`), recursive explode (`EXPLODE-BLOCKS`), and palette bridge (`BLOCK-PALETTE`)
 
 
 
@@ -510,7 +510,7 @@ Use this pattern when the command delegates to a native AutoCAD interactive comm
 
 
 
-   - `05_Selection-Filters.lsp`: Fast entity filters (`ssget` wrappers: `SD`, `SL`, `ST`, `SB`, `SX`, `SHT`/`SH`, `SP`, `SLN`, `SCIR`, `SVP`, `STB`, `SW`, `SR`, `SA`)
+   - `05_Selection-Filters.lsp`: Fast entity filters & viewport selector (`ssget` wrappers: `SD`, `SL`, `ST`, `SB`, `SX`, `SHT`/`SH`, `SP`, `SLN`, `SCIR`, `SVP`, `STB`, `SW`, `SR`, `SA`, `SELVP`/`SV`)
 
 
 

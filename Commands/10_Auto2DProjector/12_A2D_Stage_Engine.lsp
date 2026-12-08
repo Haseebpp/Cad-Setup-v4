@@ -3,14 +3,19 @@
 ;;; Suite  : Auto2DProjector Modular Drafting Software
 ;;; Role   : Level 6 - Interactive 3D Preview, Embedded Section Details & 1-Click Update
 ;;; Commands:
-;;;   A2D-STAGE       (alias A2S)    - Place live 3D elevation arrows & colored section planes
+;;;   A2D-STAGE       (alias A2S)      - Import/link STEP & place 3D gizmos, or replace linked STEP in-place
+;;;   A2D-STAGE-NEW   (alias A2S-NEW)  - Import & stage an additional live-linked STEP assembly
+;;;   A2D-STEP-SYNC   (alias A2S-SYNC) - Zero-dialog 1-click reload of all linked STEP files from disk
+;;;   A2D-RECOVER     (alias A2REC)    - Restore sysvars, locks & sweep any leaked temp build debris
 ;;;   A2D-BUILD       (alias A2B / A2D-UPDATE) - 1-click Smart Incremental Build / Update
+;;;   A2D-REBUILD     (alias A2BR)   - 1-click Full Clean Regeneration (bypasses cache)
 ;;;   A2D-ADD-SEC     (alias A2SEC)  - Fast 1-click loop to add X/Y/Z/2Point/KDE section planes
 ;;;   A2D-ADD-DET     (alias A2DET)  - Fast 1-click loop to embed detail frames on section planes
 ;;;   A2D-FLIP-SEC    (alias A2FLIP) - Flip section plane (and embedded detail frames) 180 deg
 ;;;   A2D-ADD-VIEW    (alias A2VIEW) - Restore deleted elevation arrow or add custom angled view
 ;;;   A2D-CFG         (alias A2CFG)  - Create or reset editable Assembly Drawing Settings MText
 ;;;   A2D-R2L         (alias A2R2L)  - Add or replace editable RGB-to-Layer MText on staged assembly
+;;;   A2D-SET-ORIGIN  (alias A2ORG)  - Re-anchor 3D assembly origin & shift 2D Canonical Grid in-place
 ;;;   A2D-CLEAR-STAGE (alias A2CLR)  - Remove 3D staging gizmos & MText cards cleanly
 ;;; ============================================================================
 
@@ -348,6 +353,35 @@
   (reverse res)
 )
 
+;; Compute full 3D stage bounding box (3D assembly minP..maxP union all live staging gizmos
+;; on A2D-STAGE for ownerHandle, excluding MText cards). Returns (list stageMinP stageMaxP).
+(defun stage:get-stage-bbox (ownerHandle asmMinP asmMaxP /
+                             gizmos g obj bb p1 p2 minX minY minZ maxX maxY maxZ)
+  (setq minX   (float (car asmMinP))
+        minY   (float (cadr asmMinP))
+        minZ   (float (caddr asmMinP))
+        maxX   (float (car asmMaxP))
+        maxY   (float (cadr asmMaxP))
+        maxZ   (float (caddr asmMaxP))
+        gizmos (stage:collect-gizmos ownerHandle nil))
+  (foreach g gizmos
+    (setq obj (cdr (assoc 'obj g))
+          bb  (if (and (util:live-vla-p obj) (fboundp 'geom:get-bbox)) (geom:get-bbox obj) nil))
+    (if (and bb (listp (car bb)) (listp (cadr bb)))
+      (progn
+        (setq p1 (car bb) p2 (cadr bb))
+        (if (< (car p1)   minX) (setq minX (float (car p1))))
+        (if (< (cadr p1)  minY) (setq minY (float (cadr p1))))
+        (if (< (caddr p1) minZ) (setq minZ (float (caddr p1))))
+        (if (> (car p2)   maxX) (setq maxX (float (car p2))))
+        (if (> (cadr p2)  maxY) (setq maxY (float (cadr p2))))
+        (if (> (caddr p2) maxZ) (setq maxZ (float (caddr p2))))
+      )
+    )
+  )
+  (list (list minX minY minZ) (list maxX maxY maxZ))
+)
+
 ;; Resolve live 3D source entity list from ownerHandle & stored membersCsv
 (defun stage:resolve-assembly-ents (ownerHandle membersCsv / parts h en obj res)
   (setq res nil)
@@ -398,6 +432,1255 @@
         )
         nil
       )
+    )
+    nil
+  )
+)
+
+;;; ----------------------------------------------------------------------------
+;;; SECTION 2B: LIVE-LINKED STEP / 3D CAD IMPORT & IN-PLACE REPLACEMENT ENGINE
+;;; ----------------------------------------------------------------------------
+
+;; Read A2D_STEP_LINK XRecord from a BlockReference ownerHandle (uses .NET if loaded,
+;; with pure-DXF fallback so metadata stays readable in every session).
+;; Returns alist: ((path . ...) (filename . ...) (top-blk . ...) (synced . ...) (rev-stamp . ...) (mtime . ...)) or nil
+(defun stage:read-step-link (ownerHandle / netRes en vlaObj hasDict extDict extEnt rec pth)
+  (if (and ownerHandle (= (type ownerHandle) 'STR) (> (strlen ownerHandle) 0)
+           (not (wcmatch ownerHandle "GRP_*")))
+    (cond
+      ((and (fboundp 'CadSetup:StepReadLink)
+            (setq netRes (vl-catch-all-apply 'CadSetup:StepReadLink (list ownerHandle)))
+            (not (vl-catch-all-error-p netRes))
+            (listp netRes)
+            (>= (length netRes) 6))
+        (list (cons 'path      (nth 0 netRes))
+              (cons 'filename  (nth 1 netRes))
+              (cons 'top-blk   (nth 2 netRes))
+              (cons 'synced    (nth 3 netRes))
+              (cons 'rev-stamp (nth 4 netRes))
+              (cons 'mtime     (nth 5 netRes)))
+      )
+      ((setq en (handent ownerHandle))
+        (setq vlaObj (vl-catch-all-apply 'vlax-ename->vla-object (list en)))
+        (if (util:live-vla-p vlaObj)
+          (progn
+            (setq hasDict (vl-catch-all-apply 'vla-get-HasExtensionDictionary (list vlaObj)))
+            (if (= hasDict :vlax-true)
+              (progn
+                (setq extDict (vl-catch-all-apply 'vla-GetExtensionDictionary (list vlaObj)))
+                (if (and extDict (not (vl-catch-all-error-p extDict)))
+                  (progn
+                    (setq extEnt (vl-catch-all-apply 'vlax-vla-object->ename (list extDict)))
+                    (if (and extEnt (not (vl-catch-all-error-p extEnt))
+                             (setq rec (dictsearch extEnt "A2D_STEP_LINK"))
+                             (setq pth (cdr (assoc 1 rec)))
+                             (> (strlen pth) 0))
+                      (list (cons 'path      pth)
+                            (cons 'filename  (if (cdr (assoc 2 rec)) (cdr (assoc 2 rec)) (vl-filename-base pth)))
+                            (cons 'top-blk   (if (cdr (assoc 3 rec)) (cdr (assoc 3 rec)) ""))
+                            (cons 'synced    (if (cdr (assoc 4 rec)) (cdr (assoc 4 rec)) ""))
+                            (cons 'rev-stamp (if (cdr (assoc 5 rec)) (cdr (assoc 5 rec)) ""))
+                            (cons 'mtime     (if (cdr (assoc 6 rec)) (cdr (assoc 6 rec)) "")))
+                      nil
+                    )
+                  )
+                  nil
+                )
+              )
+              nil
+            )
+          )
+          nil
+        )
+      )
+      (T nil)
+    )
+    nil
+  )
+)
+
+;; Format read-only STEP_LINK display line for CFG MText card & command line
+(defun stage:step-link-label (ownerHandle / info fn sy)
+  (setq info (stage:read-step-link ownerHandle))
+  (if info
+    (progn
+      (setq fn (cdr (assoc 'filename info))
+            sy (cdr (assoc 'synced info)))
+      (strcat (if (and fn (/= fn "")) fn (cdr (assoc 'path info)))
+              (if (and sy (/= sy "")) (strcat "  |  Synced: " sy) "")
+              "  (update via A2S / A2S-SYNC)")
+    )
+    nil
+  )
+)
+
+;; Collect unique staged assemblies from live gizmos on A2D-STAGE.
+;; Returns list of: (list ownerHandle rawName membersCsv meta)
+(defun stage:collect-staged-owners ( / gizmos owners g meta own)
+  (setq gizmos (stage:collect-gizmos nil nil)
+        owners nil)
+  (foreach g gizmos
+    (setq meta (cdr (assoc 'meta g))
+          own  (cdr (assoc 'owner meta)))
+    (if (and own (/= own "") (not (assoc own owners)))
+      (setq owners (cons (list own
+                               (if (cdr (assoc 'raw-name meta)) (cdr (assoc 'raw-name meta)) "")
+                               (if (cdr (assoc 'members-csv meta)) (cdr (assoc 'members-csv meta)) "")
+                               meta)
+                         owners))
+    )
+  )
+  (reverse owners)
+)
+
+;; Open native Windows/AutoCAD STEP & 3D CAD file picker (with format dropdown via .NET,
+;; falling back gracefully to getfiled if .NET is not yet loaded).
+(defun stage:pick-step-file (title defaultPathOrDir / res defArg)
+  (setq defArg (if (and defaultPathOrDir (= (type defaultPathOrDir) 'STR)) defaultPathOrDir ""))
+  (if (fboundp 'CadSetup:StepPickFile)
+    (progn
+      (setq res (vl-catch-all-apply 'CadSetup:StepPickFile (list title defArg)))
+      (cond
+        ((vl-catch-all-error-p res)
+          (princ (strcat "\n[A2S-STEP WARN] File dialog error (" (vl-catch-all-error-message res) "); falling back to getfiled."))
+          (getfiled title defArg "stp;step;iges;igs;sat;sldprt;sldasm;ipt;iam" 0)
+        )
+        ((and (listp res) (= (type (car res)) 'STR) (> (strlen (car res)) 0))
+          (car res)
+        )
+        ((and (= (type res) 'STR) (> (strlen res) 0))
+          res
+        )
+        (T nil)
+      )
+    )
+    (getfiled title defArg "stp;step;iges;igs;sat;sldprt;sldasm;ipt;iam" 0)
+  )
+)
+
+;; Rename all Paper Space layout tabs owned by ownerHandle from <oldBase>* to <newBase>*
+;; in-place, preserving every manual annotation, titleblock, and viewport on those tabs!
+(defun stage:rename-owner-layouts (doc ownerHandle oldRawName newRawName /
+                                   oldBase newBase oldBaseU sfx layouts layObj layName layNameU
+                                   own suffix targetName candidate idx renamedCount)
+  (setq oldBase      (util:sanitize-name oldRawName)
+        newBase      (util:sanitize-name newRawName)
+        oldBaseU     (strcase oldBase)
+        sfx          (a2d:cfg 'sheet-2d-suffix)
+        renamedCount 0)
+  (if (or (null sfx) (= sfx "")) (setq sfx "_2D"))
+  (if (and oldBase newBase (/= oldBaseU (strcase newBase)))
+    (progn
+      (setq layouts (vla-get-Layouts doc))
+      (vlax-for layObj layouts
+        (setq layName (vla-get-Name layObj))
+        (if (/= (strcase layName) "MODEL")
+          (progn
+            (setq own (sheet:get-layout-owner layObj))
+            (if (and own (= own ownerHandle))
+              (progn
+                (setq layNameU (strcase layName)
+                      suffix   nil)
+                (cond
+                  ;; Exact prefix match on sanitized oldBase (covers _2D, _2D_2.._20, _3D, _2D_VP)
+                  ((and (>= (strlen layName) (strlen oldBase))
+                        (= (substr layNameU 1 (strlen oldBase)) oldBaseU))
+                    (setq suffix (substr layName (1+ (strlen oldBase))))
+                  )
+                  ;; Fallback suffix match for continuation/standard tabs if oldBase had numeric suffix
+                  ((wcmatch layNameU "*_3D")    (setq suffix "_3D"))
+                  ((wcmatch layNameU "*_2D_VP") (setq suffix "_2D_VP"))
+                  ((wcmatch layNameU (strcat "*" (strcase sfx) "_#"))
+                    (setq suffix (substr layName (- (strlen layName) (+ (strlen sfx) 1))))
+                  )
+                  ((wcmatch layNameU (strcat "*" (strcase sfx) "_##"))
+                    (setq suffix (substr layName (- (strlen layName) (+ (strlen sfx) 2))))
+                  )
+                  ((wcmatch layNameU (strcat "*" (strcase sfx)))
+                    (setq suffix sfx)
+                  )
+                )
+                (if (and suffix (/= suffix ""))
+                  (progn
+                    (setq targetName (strcat newBase suffix)
+                          candidate  targetName
+                          idx        2)
+                    (if (/= (strcase candidate) layNameU)
+                      (progn
+                        (while (and (sheet:find-layout candidate)
+                                    (/= (strcase candidate) layNameU))
+                          (setq candidate (strcat newBase "_" (itoa idx) suffix)
+                                idx       (1+ idx))
+                        )
+                        (if (not (vl-catch-all-error-p
+                                   (vl-catch-all-apply 'vla-put-Name (list layObj candidate))))
+                          (setq renamedCount (1+ renamedCount))
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+  renamedCount
+)
+
+;; Update assembly raw-name across ALL gizmos, CFG MText, R2L MText, and owned layout tabs.
+(defun stage:rename-assembly-everywhere (doc ownerHandle oldRawName newRawName /
+                                         gizmos g obj meta tabCnt)
+  (setq gizmos (stage:collect-gizmos ownerHandle nil))
+  (foreach g gizmos
+    (setq obj  (cdr (assoc 'obj g))
+          meta (cdr (assoc 'meta g)))
+    (if (and (util:live-vla-p obj) meta)
+      (stage:set-meta obj (stage:meta-set meta 'raw-name newRawName))
+    )
+  )
+  (if (fboundp 'a2d:cfg-refresh-step-link)
+    (a2d:cfg-refresh-step-link ownerHandle newRawName)
+  )
+  (if (fboundp 'a2d:r2l-update-owner-name)
+    (a2d:r2l-update-owner-name ownerHandle newRawName)
+  )
+  (setq tabCnt (stage:rename-owner-layouts doc ownerHandle oldRawName newRawName))
+  tabCnt
+)
+
+;; Replace a staged BlockReference's geometry in-place from a STEP / 3D CAD file,
+;; redefining matching top-level & nested blocks drawing-wide while preserving exact
+;; handle, 3D transform, gizmos, CFG MText, and R2L MText.
+(defun stage:replace-staged-step (doc ownerHandle oldRawName filePath manageUndoP /
+                                  en ed res status newHandle newRawName fileName syncedStr
+                                  revStamp nestedCnt renamedTabs blkObj unmappedRgbs)
+  (cond
+    ((not (fboundp 'CadSetup:StepImportOrReplace))
+      (princ "\n[A2S-STEP ERR] DotNet_StepLink is not loaded. Run DNB (DOTNET-BUILD) or reload Autorun.lsp.")
+      nil
+    )
+    ((or (null ownerHandle) (wcmatch ownerHandle "GRP_*")
+         (null (setq en (handent ownerHandle)))
+         (null (setq ed (entget en)))
+         (/= (cdr (assoc 0 ed)) "INSERT"))
+      (princ (strcat "\n[A2S-STEP WARN] Staged assembly [" oldRawName
+                     "] is not a BlockReference and cannot be replaced in-place. Use A2S-NEW to import a STEP block."))
+      nil
+    )
+    (T
+      (if manageUndoP (a2d:undo-start doc))
+      (setq res (vl-catch-all-apply 'CadSetup:StepImportOrReplace (list filePath ownerHandle nil)))
+      (if (or (vl-catch-all-error-p res) (not (listp res)) (/= (car res) "OK"))
+        (progn
+          (if manageUndoP (a2d:undo-end doc))
+          (princ (strcat "\n[A2S-STEP ERR] "
+                         (cond
+                           ((vl-catch-all-error-p res) (vl-catch-all-error-message res))
+                           ((and (listp res) (cadr res)) (vl-princ-to-string (cadr res)))
+                           (T "Failed to import/replace STEP file."))))
+          nil
+        )
+        (progn
+          (setq newHandle   (nth 1 res)
+                newRawName  (nth 2 res)
+                fileName    (nth 3 res)
+                syncedStr   (nth 4 res)
+                revStamp    (nth 5 res)
+                nestedCnt   (nth 6 res)
+                renamedTabs 0)
+
+          (if (/= (strcase (if oldRawName oldRawName "")) (strcase newRawName))
+            (setq renamedTabs (stage:rename-assembly-everywhere doc ownerHandle oldRawName newRawName))
+            (if (fboundp 'a2d:cfg-refresh-step-link)
+              (a2d:cfg-refresh-step-link ownerHandle nil)
+            )
+          )
+
+          (vl-catch-all-apply 'vla-Regen (list doc acActiveViewport))
+
+          ;; Preserve/ensure A2D_STAGE_ORIGIN on replaced 3D block (geometry growth must not shift origin!)
+          (setq blkObj (vl-catch-all-apply 'vlax-ename->vla-object (list (handent newHandle))))
+          (if (util:live-vla-p blkObj)
+            (progn
+              (if (null (stage:read-3d-origin blkObj))
+                (stage:stamp-assembly-origin ownerHandle (list blkObj) nil)
+              )
+              ;; Scan updated 3D block for new unmapped RGB colors (keeps existing R2L card untouched!)
+              (if (fboundp 'a2d:r2l-scan-unmapped-rgbs)
+                (setq unmappedRgbs (a2d:r2l-scan-unmapped-rgbs doc ownerHandle (list blkObj)))
+              )
+            )
+          )
+
+          (if manageUndoP (a2d:undo-end doc))
+
+          (princ (strcat "\n[A2S-STEP OK] Replaced [" oldRawName
+                         (if (/= (strcase (if oldRawName oldRawName "")) (strcase newRawName))
+                           (strcat " -> " newRawName)
+                           "")
+                         "] from \"" fileName "\" (Synced: " syncedStr
+                         (if (> nestedCnt 0) (strcat ", " (itoa nestedCnt) " nested block(s) redefined drawing-wide") "")
+                         (if (> renamedTabs 0) (strcat ", " (itoa renamedTabs) " layout tab(s) renamed") "")
+                         ")."))
+          (if unmappedRgbs
+            (princ (strcat "\n  [A2S-STEP NOTICE] " (itoa (length unmappedRgbs))
+                           " new unmapped RGB color(s) detected: "
+                           (if (fboundp '_R2L:JoinStrings) (_R2L:JoinStrings " | " unmappedRgbs) (car unmappedRgbs))
+                           "  -> Run A2R2L to add them to the R2L table."))
+          )
+          (princ "\n  Gizmos, CFG & R2L cards preserved in-place -> Inspect 3D model and run A2B to update 2D views & sheets.")
+          T
+        )
+      )
+    )
+  )
+)
+
+;; Interactive picker when multiple staged assemblies exist in the drawing.
+;; Returns: matched owner record (list ownerHandle rawName membersCsv meta), 'NEW, or nil (cancelled).
+(defun stage:pick-staged-assembly-or-new (stagedOwners /
+                                          ssPick ent obj meta own hit done sel)
+  ;; Honor PickFirst selection if user already selected a staged block or gizmo
+  (setq hit nil
+        ssPick (ssget "_I"))
+  (if (and ssPick (= (sslength ssPick) 1))
+    (progn
+      (setq ent (ssname ssPick 0)
+            obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+      (if (util:live-vla-p obj)
+        (progn
+          (setq meta (stage:read-meta obj)
+                own  (if meta (cdr (assoc 'owner meta)) (vla-get-Handle obj)))
+          (setq hit (assoc own stagedOwners))
+        )
+      )
+    )
+  )
+  (if hit
+    hit
+    (progn
+      (setq done nil)
+      (while (null done)
+        (initget "New")
+        (setq sel (entsel (strcat "\n[A2D-STAGE] " (itoa (length stagedOwners))
+                                  " staged assemblies found. Pick assembly (or gizmo) to replace STEP [New]: ")))
+        (cond
+          ((null sel)
+            (setq hit nil done T)
+          )
+          ((= sel "New")
+            (setq hit 'NEW done T)
+          )
+          ((listp sel)
+            (setq ent (car sel)
+                  obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+            (if (util:live-vla-p obj)
+              (progn
+                (setq meta (stage:read-meta obj)
+                      own  (if meta (cdr (assoc 'owner meta)) (vla-get-Handle obj))
+                      hit  (assoc own stagedOwners))
+                (if hit
+                  (setq done T)
+                  (princ "\n  Picked object is not part of a staged assembly. Pick a staged 3D block, gizmo, or type New.")
+                )
+              )
+            )
+          )
+        )
+      )
+      hit
+    )
+  )
+)
+
+;;; ----------------------------------------------------------------------------
+;;; SECTION 2C: 3D ORIGIN GUARD, FULL-TRANSFORM RESTORE & SMART CO-MOVE
+;;; ----------------------------------------------------------------------------
+
+;; Write "A2D_STAGE_ORIGIN" XRecord directly onto a staged 3D source entity, recording its
+;; exact original full transform (InsertionPoint, Normal, Rotation, X/Y/Z Scale for INSERT;
+;; bbox center for loose solids/surfaces) plus assembly anchor-3d.
+(defun stage:write-3d-origin (obj ownerHandle anchor3d /
+                              isIns entKind h insPt norm rot sx sy sz bb anc extDict extEnt xEnt)
+  (if (and (util:live-vla-p obj) ownerHandle (/= ownerHandle ""))
+    (vl-catch-all-apply
+      (function
+        (lambda ()
+          (setq isIns   (= (vla-get-ObjectName obj) "AcDbBlockReference")
+                entKind (if isIns "INSERT" "SOLID")
+                h       (vla-get-Handle obj)
+                norm    '(0.0 0.0 1.0)
+                rot     0.0
+                sx      1.0
+                sy      1.0
+                sz      1.0)
+          (if isIns
+            (progn
+              (setq insPt (util:variant-safearray->list (vl-catch-all-apply 'vla-get-InsertionPoint (list obj)))
+                    norm  (util:variant-safearray->list (vl-catch-all-apply 'vla-get-Normal (list obj)))
+                    rot   (vl-catch-all-apply 'vla-get-Rotation (list obj))
+                    sx    (vl-catch-all-apply 'vla-get-XScaleFactor (list obj))
+                    sy    (vl-catch-all-apply 'vla-get-YScaleFactor (list obj))
+                    sz    (vl-catch-all-apply 'vla-get-ZScaleFactor (list obj)))
+              (if (null insPt) (setq insPt '(0.0 0.0 0.0)))
+              (if (null norm)  (setq norm  '(0.0 0.0 1.0)))
+              (if (not (numberp rot)) (setq rot 0.0))
+              (if (not (numberp sx))  (setq sx 1.0))
+              (if (not (numberp sy))  (setq sy 1.0))
+              (if (not (numberp sz))  (setq sz 1.0))
+            )
+            (progn
+              (setq bb    (if (fboundp 'geom:get-bbox) (geom:get-bbox obj) nil)
+                    insPt (if (and bb (listp (car bb)) (listp (cadr bb)))
+                            (v* (v+ (car bb) (cadr bb)) 0.5)
+                            '(0.0 0.0 0.0)))
+            )
+          )
+          (setq anc (if (and anchor3d (listp anchor3d)) anchor3d insPt))
+          (setq extDict (vla-GetExtensionDictionary obj)
+                extEnt  (vlax-vla-object->ename extDict))
+          (if (dictsearch extEnt "A2D_STAGE_ORIGIN")
+            (dictremove extEnt "A2D_STAGE_ORIGIN")
+          )
+          (setq xEnt
+            (entmakex
+              (list
+                '(0 . "XRECORD")
+                '(100 . "AcDbXrecord")
+                (cons 1  ownerHandle)
+                (cons 2  h)
+                (cons 3  entKind)
+                (cons 10 (list (float (car insPt)) (float (cadr insPt)) (float (caddr insPt))))
+                (cons 11 (list (float (car norm))  (float (cadr norm))  (float (caddr norm))))
+                (cons 12 (list (float (car anc))   (float (cadr anc))   (float (caddr anc))))
+                (cons 40 (float rot))
+                (cons 41 (float sx))
+                (cons 42 (float sy))
+                (cons 43 (float sz))
+              )
+            )
+          )
+          (if xEnt (dictadd extEnt "A2D_STAGE_ORIGIN" xEnt))
+        )
+      )
+    )
+  )
+)
+
+;; Read "A2D_STAGE_ORIGIN" XRecord from a 3D entity (ENAME or VLA-OBJECT).
+(defun stage:read-3d-origin (entOrVla / vlaObj hasDict extDict extEnt rec)
+  (setq vlaObj (if (= (type entOrVla) 'ENAME)
+                 (vl-catch-all-apply 'vlax-ename->vla-object (list entOrVla))
+                 entOrVla))
+  (if (util:live-vla-p vlaObj)
+    (progn
+      (setq hasDict (vl-catch-all-apply 'vla-get-HasExtensionDictionary (list vlaObj)))
+      (if (= hasDict :vlax-true)
+        (progn
+          (setq extDict (vl-catch-all-apply 'vla-GetExtensionDictionary (list vlaObj)))
+          (if (and extDict (not (vl-catch-all-error-p extDict)))
+            (progn
+              (setq extEnt (vl-catch-all-apply 'vlax-vla-object->ename (list extDict)))
+              (if (and extEnt (not (vl-catch-all-error-p extEnt))
+                       (setq rec (dictsearch extEnt "A2D_STAGE_ORIGIN")))
+                (list
+                  (cons 'owner       (cdr (assoc 1 rec)))
+                  (cons 'orig-handle (cdr (assoc 2 rec)))
+                  (cons 'ent-kind    (cdr (assoc 3 rec)))
+                  (cons 'ins-pt      (cdr (assoc 10 rec)))
+                  (cons 'normal      (if (assoc 11 rec) (cdr (assoc 11 rec)) '(0.0 0.0 1.0)))
+                  (cons 'anchor-3d   (if (assoc 12 rec) (cdr (assoc 12 rec)) (cdr (assoc 10 rec))))
+                  (cons 'rot         (if (assoc 40 rec) (cdr (assoc 40 rec)) 0.0))
+                  (cons 'sx          (if (assoc 41 rec) (cdr (assoc 41 rec)) 1.0))
+                  (cons 'sy          (if (assoc 42 rec) (cdr (assoc 42 rec)) 1.0))
+                  (cons 'sz          (if (assoc 43 rec) (cdr (assoc 43 rec)) 1.0))
+                )
+                nil
+              )
+            )
+            nil
+          )
+        )
+        nil
+      )
+    )
+    nil
+  )
+)
+
+;; Stamp A2D_STAGE_ORIGIN on every live 3D entity belonging to an assembly.
+(defun stage:stamp-assembly-origin (ownerHandle entList anchor3dOrNil / bb anc obj)
+  (setq anc anchor3dOrNil)
+  (if (null anc)
+    (progn
+      (setq bb (if (and entList (fboundp 'geom:group-bbox)) (geom:group-bbox entList) nil))
+      (if bb (setq anc (v* (v+ (car bb) (cadr bb)) 0.5)))
+    )
+  )
+  (foreach obj entList
+    (if (util:live-vla-p obj)
+      (stage:write-3d-origin obj ownerHandle anc)
+    )
+  )
+  anc
+)
+
+;; Scan Model Space (excluding A2D-* layers) for all live entities carrying A2D_STAGE_ORIGIN
+;; matching ownerHandle. Returns list of (list vlaObj liveHandle originMeta).
+(defun stage:find-3d-origin-tagged (ownerHandle / ss i ent obj meta res)
+  (setq res nil)
+  (if (and ownerHandle (/= ownerHandle ""))
+    (progn
+      (setq ss (ssget "_X" '((410 . "Model") (-4 . "<NOT") (8 . "A2D-*") (-4 . "NOT>"))))
+      (if ss
+        (progn
+          (setq i 0)
+          (while (< i (sslength ss))
+            (setq ent (ssname ss i)
+                  obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+            (if (util:live-vla-p obj)
+              (progn
+                (setq meta (stage:read-3d-origin obj))
+                (if (and meta (= (strcase (vl-princ-to-string (cdr (assoc 'owner meta))))
+                                 (strcase ownerHandle)))
+                  (setq res (cons (list obj (vla-get-Handle obj) meta) res))
+                )
+              )
+            )
+            (setq i (1+ i))
+          )
+        )
+      )
+    )
+  )
+  (reverse res)
+)
+
+;; Read assembly's 3D orientation/scale signature so sig3d is translation-invariant (A2ORG
+;; shifts with ZERO regeneration) while intentional 3D rotations/scales still rebuild views!
+(defun stage:assembly-xform-sig (ents / obj isIns norm rot sx sy sz)
+  (setq obj (car ents))
+  (if (and (util:live-vla-p obj) (= (vla-get-ObjectName obj) "AcDbBlockReference"))
+    (progn
+      (setq norm (util:variant-safearray->list (vl-catch-all-apply 'vla-get-Normal (list obj)))
+            rot  (vl-catch-all-apply 'vla-get-Rotation (list obj))
+            sx   (vl-catch-all-apply 'vla-get-XScaleFactor (list obj))
+            sy   (vl-catch-all-apply 'vla-get-YScaleFactor (list obj))
+            sz   (vl-catch-all-apply 'vla-get-ZScaleFactor (list obj)))
+      (if (null norm) (setq norm '(0.0 0.0 1.0)))
+      (if (not (numberp rot)) (setq rot 0.0))
+      (if (not (numberp sx))  (setq sx 1.0))
+      (if (not (numberp sy))  (setq sy 1.0))
+      (if (not (numberp sz))  (setq sz 1.0))
+      (strcat "|X" (stage:vec-sig norm 4)
+              "|R" (stage:round-str rot 4)
+              "|S" (stage:round-str sx 4) "," (stage:round-str sy 4) "," (stage:round-str sz 4))
+    )
+    ""
+  )
+)
+
+;; Re-link all gizmos, CFG/R2L cards, Model Space A2D-* entities (inside & outside zone),
+;; A2D-VPFRAME meta, A2D-ZONE meta, and Paper Space layouts from oldOwner -> newOwner / newMembersCsv.
+(defun stage:relink-owner-everywhere (doc oldOwner newOwner newMembersCsv /
+                                      gizmos g obj meta cfgRec r2lRec ss i ent own
+                                      fMeta zMeta layObj)
+  ;; 1. Update A2D-STAGE gizmos
+  (setq gizmos (stage:collect-gizmos oldOwner nil))
+  (foreach g gizmos
+    (setq obj  (cdr (assoc 'obj g))
+          meta (cdr (assoc 'meta g)))
+    (if (and (util:live-vla-p obj) meta)
+      (progn
+        (setq meta (stage:meta-set meta 'owner newOwner))
+        (if newMembersCsv (setq meta (stage:meta-set meta 'members-csv newMembersCsv)))
+        (stage:set-meta obj meta)
+      )
+    )
+  )
+  ;; 2. Update CFG & R2L MText cards
+  (if (fboundp 'a2d:cfg-find-owner-mtext)
+    (if (setq cfgRec (a2d:cfg-find-owner-mtext oldOwner))
+      (progn
+        (setq obj  (cdr (assoc 'obj cfgRec))
+              meta (stage:read-meta obj))
+        (if (and (util:live-vla-p obj) meta)
+          (progn
+            (setq meta (stage:meta-set meta 'owner newOwner))
+            (if newMembersCsv (setq meta (stage:meta-set meta 'members-csv newMembersCsv)))
+            (stage:set-meta obj meta)
+          )
+        )
+      )
+    )
+  )
+  (if (fboundp 'a2d:r2l-find-owner-mtext)
+    (if (setq r2lRec (a2d:r2l-find-owner-mtext oldOwner))
+      (progn
+        (setq obj  (cdr (assoc 'obj r2lRec))
+              meta (stage:read-meta obj))
+        (if (and (util:live-vla-p obj) meta)
+          (progn
+            (setq meta (stage:meta-set meta 'owner newOwner))
+            (if newMembersCsv (setq meta (stage:meta-set meta 'members-csv newMembersCsv)))
+            (stage:set-meta obj meta)
+          )
+        )
+      )
+    )
+  )
+  ;; 3. If ownerHandle actually changed, re-tag ALL MS A2D-* entities (including outside copies!),
+  ;;    VPFRAMEs, ZONE boxes, and Paper Space layouts!
+  (if (/= (strcase oldOwner) (strcase newOwner))
+    (progn
+      (setq ss (ssget "_X" '((410 . "Model") (8 . "A2D-*"))))
+      (if ss
+        (progn
+          (setq i 0)
+          (while (< i (sslength ss))
+            (setq ent (ssname ss i)
+                  obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+            (if (util:live-vla-p obj)
+              (progn
+                (setq own (sheet:get-layout-owner obj))
+                (if (and own (= (strcase own) (strcase oldOwner)))
+                  (sheet:set-layout-owner obj newOwner)
+                )
+                (setq fMeta (a2d:read-view-meta obj))
+                (if (and fMeta (= (strcase (vl-princ-to-string (cdr (assoc 'owner fMeta)))) (strcase oldOwner)))
+                  (a2d:set-view-meta obj (subst (cons 'owner newOwner) (assoc 'owner fMeta) fMeta))
+                )
+                (setq zMeta (stage:read-zone-meta obj))
+                (if (and zMeta (= (strcase (vl-princ-to-string (cdr (assoc 'owner zMeta)))) (strcase oldOwner)))
+                  (stage:set-zone-meta obj (stage:meta-set zMeta 'owner newOwner))
+                )
+              )
+            )
+            (setq i (1+ i))
+          )
+        )
+      )
+      (vlax-for layObj (vla-get-Layouts doc)
+        (if (/= (strcase (vla-get-Name layObj)) "MODEL")
+          (progn
+            (setq own (sheet:get-layout-owner layObj))
+            (if (and own (= (strcase own) (strcase oldOwner)))
+              (sheet:set-layout-owner layObj newOwner)
+            )
+          )
+        )
+      )
+    )
+  )
+  T
+)
+
+;; Restore a single 3D entity to its exact saved A2D_STAGE_ORIGIN full transform
+;; (position + rotation + normal + scale for INSERT; bbox translation for loose solid).
+;; Returns T if any transform component changed.
+(defun stage:restore-3d-entity-transform (obj origMeta /
+                                          isIns curPt curNorm curRot curSx curSy curSz
+                                          tgtPt tgtNorm tgtRot tgtSx tgtSy tgtSz
+                                          rotDiff changed bb curCtr dx dy dz)
+  (setq changed nil)
+  (if (and (util:live-vla-p obj) origMeta)
+    (progn
+      (setq isIns (= (vla-get-ObjectName obj) "AcDbBlockReference")
+            tgtPt (cdr (assoc 'ins-pt origMeta)))
+      (if (and isIns (= (strcase (vl-princ-to-string (cdr (assoc 'ent-kind origMeta)))) "INSERT"))
+        (progn
+          (setq curPt   (util:variant-safearray->list (vl-catch-all-apply 'vla-get-InsertionPoint (list obj)))
+                curNorm (util:variant-safearray->list (vl-catch-all-apply 'vla-get-Normal (list obj)))
+                curRot  (vl-catch-all-apply 'vla-get-Rotation (list obj))
+                curSx   (vl-catch-all-apply 'vla-get-XScaleFactor (list obj))
+                curSy   (vl-catch-all-apply 'vla-get-YScaleFactor (list obj))
+                curSz   (vl-catch-all-apply 'vla-get-ZScaleFactor (list obj))
+                tgtNorm (cdr (assoc 'normal origMeta))
+                tgtRot  (float (cdr (assoc 'rot origMeta)))
+                tgtSx   (float (cdr (assoc 'sx origMeta)))
+                tgtSy   (float (cdr (assoc 'sy origMeta)))
+                tgtSz   (float (cdr (assoc 'sz origMeta))))
+          (if (null curPt)   (setq curPt   '(0.0 0.0 0.0)))
+          (if (null curNorm) (setq curNorm '(0.0 0.0 1.0)))
+          (if (not (numberp curRot)) (setq curRot 0.0))
+          (if (not (numberp curSx))  (setq curSx 1.0))
+          (if (not (numberp curSy))  (setq curSy 1.0))
+          (if (not (numberp curSz))  (setq curSz 1.0))
+          (setq rotDiff (abs (rem (- curRot tgtRot) (* 2.0 pi))))
+          (if (> rotDiff pi) (setq rotDiff (abs (- rotDiff (* 2.0 pi)))))
+          (if (or (> (distance curPt tgtPt) 0.05)
+                  (> (distance curNorm tgtNorm) 1e-4)
+                  (> rotDiff 1e-4)
+                  (> (abs (- curSx tgtSx)) 1e-4)
+                  (> (abs (- curSy tgtSy)) 1e-4)
+                  (> (abs (- curSz tgtSz)) 1e-4))
+            (progn
+              (vl-catch-all-apply 'vla-put-Normal         (list obj (vlax-3d-point (float (car tgtNorm)) (float (cadr tgtNorm)) (float (caddr tgtNorm)))))
+              (vl-catch-all-apply 'vla-put-Rotation       (list obj tgtRot))
+              (vl-catch-all-apply 'vla-put-XScaleFactor   (list obj tgtSx))
+              (vl-catch-all-apply 'vla-put-YScaleFactor   (list obj tgtSy))
+              (vl-catch-all-apply 'vla-put-ZScaleFactor   (list obj tgtSz))
+              (vl-catch-all-apply 'vla-put-InsertionPoint (list obj (vlax-3d-point (float (car tgtPt)) (float (cadr tgtPt)) (float (caddr tgtPt)))))
+              (setq changed T)
+            )
+          )
+        )
+        ;; Loose 3D solid/surface/mesh: restore translation via bbox center
+        (progn
+          (setq bb (if (fboundp 'geom:get-bbox) (geom:get-bbox obj) nil))
+          (if (and bb tgtPt)
+            (progn
+              (setq curCtr (v* (v+ (car bb) (cadr bb)) 0.5))
+              (if (> (distance curCtr tgtPt) 0.05)
+                (progn
+                  (setq dx (- (float (car tgtPt))   (float (car curCtr)))
+                        dy (- (float (cadr tgtPt))  (float (cadr curCtr)))
+                        dz (- (float (caddr tgtPt)) (float (caddr curCtr))))
+                  (vl-catch-all-apply 'vla-Move
+                    (list obj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point dx dy dz)))
+                  (setq changed T)
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+  changed
+)
+
+;; Smart Co-Move for A2D-STAGE gizmos and CFG/R2L MText cards when a moved 3D assembly
+;; is restored from preCtr -> postCtr: ONLY shifts gizmos/cards that moved WITH the 3D model
+;; (closer to preCtr than postCtr), leaving stationary gizmos untouched!
+(defun stage:comove-stage-items (ownerHandle preCtr postCtr /
+                                 delta3d gizmos g obj gPt dPre dPost movedCnt
+                                 cfgRec r2lRec cardObj cardBB cardPt)
+  (setq delta3d  (v- postCtr preCtr)
+        movedCnt 0)
+  (if (> (vlen delta3d) 0.5)
+    (progn
+      ;; 1. Check all gizmos of ownerHandle
+      (setq gizmos (stage:collect-gizmos ownerHandle nil))
+      (foreach g gizmos
+        (setq obj (cdr (assoc 'obj g))
+              gPt (cdr (assoc 'p0 (cdr (assoc 'xform g)))))
+        (if (and (util:live-vla-p obj) gPt)
+          (progn
+            (setq dPre  (distance gPt preCtr)
+                  dPost (distance gPt postCtr))
+            (if (< dPre dPost)
+              (progn
+                (vl-catch-all-apply 'vla-Move
+                  (list obj (vlax-3d-point 0.0 0.0 0.0)
+                            (vlax-3d-point (float (car delta3d)) (float (cadr delta3d)) (float (caddr delta3d)))))
+                (setq movedCnt (1+ movedCnt))
+              )
+            )
+          )
+        )
+      )
+      ;; 2. Check CFG & R2L MText cards
+      (foreach cardRec (list (if (fboundp 'a2d:cfg-find-owner-mtext) (a2d:cfg-find-owner-mtext ownerHandle) nil)
+                             (if (fboundp 'a2d:r2l-find-owner-mtext) (a2d:r2l-find-owner-mtext ownerHandle) nil))
+        (if (and cardRec (util:live-vla-p (setq cardObj (cdr (assoc 'obj cardRec)))))
+          (progn
+            (setq cardBB (if (fboundp 'geom:get-bbox) (geom:get-bbox cardObj) nil)
+                  cardPt (if cardBB
+                           (v* (v+ (car cardBB) (cadr cardBB)) 0.5)
+                           (util:variant-safearray->list (vl-catch-all-apply 'vla-get-InsertionPoint (list cardObj)))))
+            (if cardPt
+              (if (< (distance cardPt preCtr) (distance cardPt postCtr))
+                (progn
+                  (vl-catch-all-apply 'vla-Move
+                    (list cardObj (vlax-3d-point 0.0 0.0 0.0)
+                                  (vlax-3d-point (float (car delta3d)) (float (cadr delta3d)) (float (caddr delta3d)))))
+                  (setq movedCnt (1+ movedCnt))
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+  movedCnt
+)
+
+;; Master 3D Source Assembly Guard (runs FIRST on every A2B & A2BR before global layout math):
+;;   1. Deletes duplicate 3D assembly copies everywhere (leaves A2D-STAGE gizmos/cards untouched).
+;;   2. If original 3D assembly was deleted and only a copy remains, adopts & re-links it.
+;;   3. Restores full original transform (position + rotation + scale); lazily stamps legacy drawings.
+;;   4. Smart co-moves any A2D-STAGE gizmos/cards that moved along with the 3D assembly.
+;; Returns: (list finalOwner finalMembersCsv restoredCnt deletedCopyCnt comovedCnt)
+(defun stage:enforce-3d-origin (doc ownerHandle rawName membersCsv /
+                                origEnts origHandles tagged3d tRec tObj tH tMeta
+                                finalOwner finalCsv adoptedEnts survivors seenOrig
+                                delCopyCnt restoredCnt comovedCnt
+                                preBB preCtr postBB postCtr gizmos gAnchor delta3d obj oMeta)
+  (setq origEnts    (stage:resolve-assembly-ents ownerHandle membersCsv)
+        origHandles (mapcar (function (lambda (o) (strcase (vla-get-Handle o)))) origEnts)
+        tagged3d    (stage:find-3d-origin-tagged ownerHandle)
+        finalOwner  ownerHandle
+        finalCsv    membersCsv
+        delCopyCnt  0
+        restoredCnt 0
+        comovedCnt  0)
+
+  ;; Step 1 & 2: Duplicate 3D cleanup (everywhere) OR orphan copy adoption if original deleted!
+  (cond
+    ;; Case A: Original 3D source entity(ies) exist -> delete ANY duplicate 3D copies everywhere!
+    (origEnts
+      (foreach tRec tagged3d
+        (setq tObj (nth 0 tRec)
+              tH   (strcase (nth 1 tRec)))
+        (if (and (util:live-vla-p tObj) (not (member tH origHandles)))
+          (progn
+            (util:safe-delete tObj)
+            (setq delCopyCnt (1+ delCopyCnt))
+          )
+        )
+      )
+    )
+    ;; Case B: Original 3D source entity(ies) deleted, but copied 3D entity(ies) exist -> adopt & re-link!
+    (tagged3d
+      ;; Sort oldest handle first so deterministic survivor is adopted
+      (setq tagged3d
+        (vl-sort tagged3d
+          (function (lambda (a b) (< (stage:hex-to-num (nth 1 a)) (stage:hex-to-num (nth 1 b)))))))
+      (setq adoptedEnts nil seenOrig nil)
+      (foreach tRec tagged3d
+        (setq tObj  (nth 0 tRec)
+              tMeta (nth 2 tRec))
+        (if (util:live-vla-p tObj)
+          (if (not (member (strcase (vl-princ-to-string (cdr (assoc 'orig-handle tMeta)))) seenOrig))
+            (setq seenOrig    (cons (strcase (vl-princ-to-string (cdr (assoc 'orig-handle tMeta)))) seenOrig)
+                  adoptedEnts (cons tObj adoptedEnts))
+            (progn
+              (util:safe-delete tObj)
+              (setq delCopyCnt (1+ delCopyCnt))
+            )
+          )
+        )
+      )
+      (setq origEnts (reverse adoptedEnts))
+      (if origEnts
+        (progn
+          (setq finalCsv   (stage:handles-csv origEnts)
+                finalOwner (if (and (= (length origEnts) 1) (not (wcmatch ownerHandle "GRP_*")))
+                             (vla-get-Handle (car origEnts))
+                             ownerHandle))
+          (stage:relink-owner-everywhere doc ownerHandle finalOwner finalCsv)
+          (princ (strcat "\n  [A2D-ORIGIN] Adopted surviving 3D copy for [" rawName "] -> re-linked handle " finalOwner "."))
+        )
+      )
+    )
+  )
+
+  ;; Step 3: Restore full transform (position + rotation + scale) on surviving 3D entities
+  (if origEnts
+    (progn
+      (setq preBB  (geom:group-bbox origEnts)
+            preCtr (if preBB (v* (v+ (car preBB) (cadr preBB)) 0.5) nil))
+      ;; Check whether entities already have A2D_STAGE_ORIGIN stamped
+      (if (stage:read-3d-origin (car origEnts))
+        (progn
+          (foreach obj origEnts
+            (setq oMeta (stage:read-3d-origin obj))
+            (if (and oMeta (stage:restore-3d-entity-transform obj oMeta))
+              (setq restoredCnt (1+ restoredCnt))
+            )
+          )
+          ;; Re-stamp if adopted under new handle so orig-handle matches live handle
+          (if (/= (strcase finalOwner) (strcase ownerHandle))
+            (progn
+              (setq postBB  (geom:group-bbox origEnts)
+                    postCtr (if postBB (v* (v+ (car postBB) (cadr postBB)) 0.5) preCtr))
+              (stage:stamp-assembly-origin finalOwner origEnts postCtr)
+            )
+          )
+        )
+        ;; Legacy already-staged drawing (no A2D_STAGE_ORIGIN yet): compare against gizmos' anchor-3d!
+        (progn
+          (setq gizmos  (stage:collect-gizmos finalOwner nil)
+                gAnchor (if gizmos (cdr (assoc 'anchor-3d (cdr (assoc 'meta (car gizmos))))) nil))
+          (if (and preCtr gAnchor (> (distance preCtr gAnchor) 0.5))
+            (progn
+              (setq delta3d (v- gAnchor preCtr))
+              (foreach obj origEnts
+                (vl-catch-all-apply 'vla-Move
+                  (list obj (vlax-3d-point 0.0 0.0 0.0)
+                            (vlax-3d-point (float (car delta3d)) (float (cadr delta3d)) (float (caddr delta3d)))))
+              )
+              (setq restoredCnt (length origEnts))
+            )
+          )
+          (setq postBB  (geom:group-bbox origEnts)
+                postCtr (if postBB (v* (v+ (car postBB) (cadr postBB)) 0.5) preCtr))
+          (stage:stamp-assembly-origin finalOwner origEnts postCtr)
+        )
+      )
+
+      ;; Step 4: Smart co-move gizmos & CFG/R2L cards ONLY if 3D assembly translated back
+      (setq postBB  (geom:group-bbox origEnts)
+            postCtr (if postBB (v* (v+ (car postBB) (cadr postBB)) 0.5) preCtr))
+      (if (and (> restoredCnt 0) preCtr postCtr (> (distance preCtr postCtr) 0.5))
+        (setq comovedCnt (stage:comove-stage-items finalOwner preCtr postCtr))
+      )
+    )
+  )
+
+  (list finalOwner finalCsv restoredCnt delCopyCnt comovedCnt)
+)
+
+;;; ----------------------------------------------------------------------------
+;;; SECTION 2D: THREE-LEVEL ZONE BOXES ON LAYER A2D-ZONE (MULTI-COLORED, HIDDEN)
+;;; ----------------------------------------------------------------------------
+
+;; Write "A2D_ZONE_META" XRecord onto a zone box / label entity on layer A2D-ZONE.
+(defun stage:set-zone-meta (obj metaAlist / extDict extEnt xEnt p1 p2)
+  (if (and (util:live-vla-p obj) metaAlist)
+    (vl-catch-all-apply
+      (function
+        (lambda ()
+          (setq p1      (if (cdr (assoc 'min-pt metaAlist)) (cdr (assoc 'min-pt metaAlist)) '(0.0 0.0 0.0))
+                p2      (if (cdr (assoc 'max-pt metaAlist)) (cdr (assoc 'max-pt metaAlist)) '(0.0 0.0 0.0))
+                extDict (vla-GetExtensionDictionary obj)
+                extEnt  (vlax-vla-object->ename extDict))
+          (if (dictsearch extEnt "A2D_ZONE_META")
+            (dictremove extEnt "A2D_ZONE_META")
+          )
+          (setq xEnt
+            (entmakex
+              (list
+                '(0 . "XRECORD")
+                '(100 . "AcDbXrecord")
+                (cons 1  (if (cdr (assoc 'owner metaAlist))     (cdr (assoc 'owner metaAlist))     ""))
+                (cons 2  (if (cdr (assoc 'zone-kind metaAlist)) (cdr (assoc 'zone-kind metaAlist)) ""))
+                (cons 3  (if (cdr (assoc 'slot-code metaAlist)) (cdr (assoc 'slot-code metaAlist)) ""))
+                (cons 10 (list (float (car p1)) (float (cadr p1)) (float (if (caddr p1) (caddr p1) 0.0))))
+                (cons 11 (list (float (car p2)) (float (cadr p2)) (float (if (caddr p2) (caddr p2) 0.0))))
+              )
+            )
+          )
+          (if xEnt (dictadd extEnt "A2D_ZONE_META" xEnt))
+        )
+      )
+    )
+  )
+)
+
+;; Read "A2D_ZONE_META" XRecord from an entity on layer A2D-ZONE.
+(defun stage:read-zone-meta (entOrVla / vlaObj hasDict extDict extEnt rec)
+  (setq vlaObj (if (= (type entOrVla) 'ENAME)
+                 (vl-catch-all-apply 'vlax-ename->vla-object (list entOrVla))
+                 entOrVla))
+  (if (util:live-vla-p vlaObj)
+    (progn
+      (setq hasDict (vl-catch-all-apply 'vla-get-HasExtensionDictionary (list vlaObj)))
+      (if (= hasDict :vlax-true)
+        (progn
+          (setq extDict (vl-catch-all-apply 'vla-GetExtensionDictionary (list vlaObj)))
+          (if (and extDict (not (vl-catch-all-error-p extDict)))
+            (progn
+              (setq extEnt (vl-catch-all-apply 'vlax-vla-object->ename (list extDict)))
+              (if (and extEnt (not (vl-catch-all-error-p extEnt))
+                       (setq rec (dictsearch extEnt "A2D_ZONE_META")))
+                (list
+                  (cons 'owner     (cdr (assoc 1 rec)))
+                  (cons 'zone-kind (cdr (assoc 2 rec)))
+                  (cons 'slot-code (cdr (assoc 3 rec)))
+                  (cons 'min-pt    (cdr (assoc 10 rec)))
+                  (cons 'max-pt    (cdr (assoc 11 rec)))
+                )
+                nil
+              )
+            )
+            nil
+          )
+        )
+        nil
+      )
+    )
+    nil
+  )
+)
+
+;; Read the assembly's existing Outer 2D Canonical Grid Zone Box from layer A2D-ZONE.
+;; Returns (list minX minY maxX maxY) or nil if none has been drawn yet.
+(defun stage:read-owner-2d-zone-box (ownerHandle / zoneLay ss i ent obj zMeta p1 p2 res)
+  (setq zoneLay (a2d:layer-name "ZONE")
+        res     nil)
+  (if (and ownerHandle (/= ownerHandle ""))
+    (progn
+      (setq ss (ssget "_X" (list '(410 . "Model") (cons 8 zoneLay))))
+      (if ss
+        (progn
+          (setq i 0)
+          (while (and (< i (sslength ss)) (null res))
+            (setq ent (ssname ss i)
+                  obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+            (if (util:live-vla-p obj)
+              (progn
+                (setq zMeta (stage:read-zone-meta obj))
+                (if (and zMeta
+                         (= (strcase (vl-princ-to-string (cdr (assoc 'owner zMeta)))) (strcase ownerHandle))
+                         (= (strcase (vl-princ-to-string (cdr (assoc 'zone-kind zMeta)))) "GRID_2D"))
+                  (progn
+                    (setq p1 (cdr (assoc 'min-pt zMeta))
+                          p2 (cdr (assoc 'max-pt zMeta)))
+                    (if (and p1 p2)
+                      (setq res (list (float (car p1)) (float (cadr p1))
+                                      (float (car p2)) (float (cadr p2))))
+                    )
+                  )
+                )
+              )
+            )
+            (setq i (1+ i))
+          )
+        )
+      )
+    )
+  )
+  res
+)
+
+;; Delete all Model Space A2D-ZONE entities belonging to ownerHandle (or all if nil).
+(defun stage:clear-owner-zone-boxes (ownerHandleOrNil / zoneLay ss i ent obj zMeta own cnt)
+  (setq zoneLay (a2d:layer-name "ZONE")
+        cnt     0)
+  (setq ss (ssget "_X" (list '(410 . "Model") (cons 8 zoneLay))))
+  (if ss
+    (progn
+      (setq i 0)
+      (while (< i (sslength ss))
+        (setq ent (ssname ss i)
+              obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+        (if (util:live-vla-p obj)
+          (progn
+            (setq zMeta (stage:read-zone-meta obj)
+                  own   (if zMeta (cdr (assoc 'owner zMeta)) (sheet:get-layout-owner obj)))
+            (if (or (null ownerHandleOrNil)
+                    (and own (= (strcase own) (strcase ownerHandleOrNil))))
+              (progn
+                (util:safe-delete obj)
+                (setq cnt (1+ cnt))
+              )
+            )
+          )
+        )
+        (setq i (1+ i))
+      )
+    )
+  )
+  cnt
+)
+
+;; Helper: add a colored 3D line on A2D-ZONE with owner & zone metadata.
+(defun stage:add-zone-line3d (mspace p1 p2 zoneLay colorSpec ownerHandle zoneKind / ln)
+  (setq ln (vla-AddLine mspace
+             (vlax-3d-point (float (car p1)) (float (cadr p1)) (float (caddr p1)))
+             (vlax-3d-point (float (car p2)) (float (cadr p2)) (float (caddr p2)))))
+  (if (util:live-vla-p ln)
+    (progn
+      (vl-catch-all-apply 'vla-put-Layer (list ln zoneLay))
+      (if colorSpec (color:apply-vla ln colorSpec))
+      (sheet:set-layout-owner ln ownerHandle)
+      (stage:set-zone-meta ln (list (cons 'owner ownerHandle) (cons 'zone-kind zoneKind) (cons 'slot-code "")))
+    )
+  )
+  ln
+)
+
+;; Helper: add a colored MText zone header / slot label on A2D-ZONE.
+(defun stage:add-zone-label (mspace pt3d txtStr txtH zoneLay colorSpec ownerHandle zoneKind slotCode / mt)
+  (setq mt (vl-catch-all-apply 'vla-AddMText
+             (list mspace
+                   (vlax-3d-point (float (car pt3d)) (float (cadr pt3d)) (float (if (caddr pt3d) (caddr pt3d) 0.0)))
+                   0.0
+                   txtStr)))
+  (if (and mt (not (vl-catch-all-error-p mt)) (util:live-vla-p mt))
+    (progn
+      (vl-catch-all-apply 'vla-put-Layer (list mt zoneLay))
+      (vl-catch-all-apply 'vla-put-Height (list mt (max 2.0 (float txtH))))
+      (vl-catch-all-apply 'vla-put-AttachmentPoint (list mt acAttachmentPointBottomLeft))
+      (vl-catch-all-apply 'vla-put-InsertionPoint
+        (list mt (vlax-3d-point (float (car pt3d)) (float (cadr pt3d)) (float (if (caddr pt3d) (caddr pt3d) 0.0)))))
+      (if colorSpec (color:apply-vla mt colorSpec))
+      (sheet:set-layout-owner mt ownerHandle)
+      (stage:set-zone-meta mt (list (cons 'owner ownerHandle) (cons 'zone-kind zoneKind) (cons 'slot-code slotCode)))
+    )
+  )
+  mt
+)
+
+;; Draw all Three-Level Zone Boxes on single layer A2D-ZONE (explicit per-entity multi-colors):
+;;   Level 1: 3D Assembly Zone Box (12-edge 3D wireframe around 3D model + gizmos, Violet/Magenta)
+;;   Level 2: Outer 2D Canonical Grid Zone Box (around entire 2D grid + assembly label, Gold/Amber)
+;;   Level 3: Inner Slot Boxes around each 2D view + its 1:1 title below:
+;;            Elevations E01.. = Cyan | Sections S01.. = Green | Details D01.. = Orange
+;; Returns: Outer 2D Grid Zone Box (list minX minY maxX maxY) or nil.
+(defun stage:draw-three-level-zones (doc mspace ownerHandle rawName asmMinP asmMaxP
+                                     liveViews liveSecs liveDets targetScale gapMS /
+                                     zoneLay zoneLayObj stageBB p1 p2 x1 y1 z1 x2 y2 z2 maxSpan pad3d
+                                     col3d colOuter colElev colSec colDet lblH3d
+                                     allItems it kind code vTitle msC vw vh mag effSc symSc
+                                     padSide padTop padBot sx1 sy1 sx2 sy2 slotCol slotPl slotLblH
+                                     gMinX gMinY gMaxX gMaxY outerPad ox1 oy1 ox2 oy2 outerPl outerLblH)
+  (setq zoneLay  (a2d:layer-name "ZONE")
+        col3d    '(RGB 215 95 255)   ;; Level 1: 3D Assembly Zone (Violet/Magenta)
+        colOuter '(RGB 255 205 55)   ;; Level 2: Outer 2D Canonical Grid Zone (Gold/Amber)
+        colElev  '(RGB 0 215 255)    ;; Level 3: Elevation Slots E01.. (Cyan)
+        colSec   '(RGB 45 225 125)   ;; Level 3: Section Slots S01.. (Emerald Green)
+        colDet   '(RGB 255 165 40))  ;; Level 3: Detail Slots D01.. (Warm Orange)
+
+  ;; Guarantee zoneLay exists in the Layer Table (hidden & non-plotting if newly created)
+  (if (null (tblsearch "LAYER" zoneLay))
+    (progn
+      (if (fboundp 'draft:ensure-linetype) (draft:ensure-linetype doc "DASHED"))
+      (setq zoneLayObj (vl-catch-all-apply 'vla-Add (list (vla-get-Layers doc) zoneLay)))
+      (if (and zoneLayObj (not (vl-catch-all-error-p zoneLayObj)))
+        (progn
+          (vl-catch-all-apply 'vla-put-Color      (list zoneLayObj 40))
+          (vl-catch-all-apply 'vla-put-Linetype   (list zoneLayObj "DASHED"))
+          (vl-catch-all-apply 'vla-put-Lineweight (list zoneLayObj 18))
+          (vl-catch-all-apply 'vla-put-Plottable  (list zoneLayObj :vlax-false))
+          (vl-catch-all-apply 'vla-put-LayerOn    (list zoneLayObj :vlax-false))
+        )
+      )
+    )
+  )
+
+  ;; Clear previous zone boxes for this assembly
+  (stage:clear-owner-zone-boxes ownerHandle)
+
+  ;; ------------------------------------------------------------------------
+  ;; LEVEL 1: 3D Assembly Zone Box (12-edge 3D wireframe around 3D model + gizmos)
+  ;; ------------------------------------------------------------------------
+  (setq stageBB (stage:get-stage-bbox ownerHandle asmMinP asmMaxP))
+  (if (and stageBB (listp (car stageBB)) (listp (cadr stageBB)))
+    (progn
+      (setq p1      (car stageBB)
+            p2      (cadr stageBB)
+            maxSpan (max 10.0 (- (car p2) (car p1)) (- (cadr p2) (cadr p1)) (- (caddr p2) (caddr p1)))
+            pad3d   (max 25.0 (* 0.04 maxSpan))
+            x1      (- (float (car p1))   pad3d)
+            y1      (- (float (cadr p1))  pad3d)
+            z1      (- (float (caddr p1)) pad3d)
+            x2      (+ (float (car p2))   pad3d)
+            y2      (+ (float (cadr p2))  pad3d)
+            z2      (+ (float (caddr p2)) pad3d)
+            lblH3d  (max 12.0 (* 0.03 maxSpan)))
+      ;; 4 bottom edges
+      (stage:add-zone-line3d mspace (list x1 y1 z1) (list x2 y1 z1) zoneLay col3d ownerHandle "ZONE_3D")
+      (stage:add-zone-line3d mspace (list x2 y1 z1) (list x2 y2 z1) zoneLay col3d ownerHandle "ZONE_3D")
+      (stage:add-zone-line3d mspace (list x2 y2 z1) (list x1 y2 z1) zoneLay col3d ownerHandle "ZONE_3D")
+      (stage:add-zone-line3d mspace (list x1 y2 z1) (list x1 y1 z1) zoneLay col3d ownerHandle "ZONE_3D")
+      ;; 4 top edges
+      (stage:add-zone-line3d mspace (list x1 y1 z2) (list x2 y1 z2) zoneLay col3d ownerHandle "ZONE_3D")
+      (stage:add-zone-line3d mspace (list x2 y1 z2) (list x2 y2 z2) zoneLay col3d ownerHandle "ZONE_3D")
+      (stage:add-zone-line3d mspace (list x2 y2 z2) (list x1 y2 z2) zoneLay col3d ownerHandle "ZONE_3D")
+      (stage:add-zone-line3d mspace (list x1 y2 z2) (list x1 y1 z2) zoneLay col3d ownerHandle "ZONE_3D")
+      ;; 4 vertical edges
+      (stage:add-zone-line3d mspace (list x1 y1 z1) (list x1 y1 z2) zoneLay col3d ownerHandle "ZONE_3D")
+      (stage:add-zone-line3d mspace (list x2 y1 z1) (list x2 y1 z2) zoneLay col3d ownerHandle "ZONE_3D")
+      (stage:add-zone-line3d mspace (list x2 y2 z1) (list x2 y2 z2) zoneLay col3d ownerHandle "ZONE_3D")
+      (stage:add-zone-line3d mspace (list x1 y2 z1) (list x1 y2 z2) zoneLay col3d ownerHandle "ZONE_3D")
+      ;; Header label above 3D Assembly Zone Box
+      (stage:add-zone-label mspace
+        (list x1 (+ y2 (* 0.35 lblH3d)) z2)
+        (strcat "[" (if rawName rawName "ASSEMBLY") "]  3D ASSEMBLY ZONE")
+        lblH3d zoneLay col3d ownerHandle "ZONE_3D" "")
+    )
+  )
+
+  ;; ------------------------------------------------------------------------
+  ;; LEVEL 3: Inner Slot Boxes around each 2D View + 1:1 Title Block below
+  ;; ------------------------------------------------------------------------
+  (setq allItems (append liveViews liveSecs liveDets)
+        gMinX    nil
+        gMinY    nil
+        gMaxX    nil
+        gMaxY    nil)
+  (foreach it allItems
+    (setq kind    (cdr (assoc 'kind it))
+          code    (cdr (assoc 'code it))
+          vTitle  (cdr (assoc 'view-title it))
+          msC     (cdr (assoc 'ms-center it))
+          vw      (max 10.0 (float (cdr (assoc 'view-w it))))
+          vh      (max 10.0 (float (cdr (assoc 'view-h it))))
+          mag     (if (= kind 'DETAIL) (float (cdr (assoc 'mag it))) 1.0)
+          effSc   (* (max 1e-6 (float targetScale)) mag)
+          symSc   (/ 1.0 (max 1e-6 effSc))
+          padSide (max 15.0 (* 8.0 symSc))
+          padTop  (max 15.0 (* 8.0 symSc))
+          padBot  (max 25.0 (* 18.0 symSc))
+          sx1     (- (float (car msC))  (* 0.5 vw) padSide)
+          sy1     (- (float (cadr msC)) (* 0.5 vh) padBot)
+          sx2     (+ (float (car msC))  (* 0.5 vw) padSide)
+          sy2     (+ (float (cadr msC)) (* 0.5 vh) padTop)
+          slotCol (cond
+                    ((= kind 'SECTION) colSec)
+                    ((= kind 'DETAIL)  colDet)
+                    (T                 colElev))
+          slotLblH (max 6.0 (* 3.2 symSc)))
+    (setq slotPl (draft:add-rect mspace sx1 sy1 sx2 sy2 zoneLay))
+    (if (util:live-vla-p slotPl)
+      (progn
+        (color:apply-vla slotPl slotCol)
+        (sheet:set-layout-owner slotPl ownerHandle)
+        (stage:set-zone-meta slotPl
+          (list (cons 'owner     ownerHandle)
+                (cons 'zone-kind "SLOT_2D")
+                (cons 'slot-code code)
+                (cons 'min-pt    (list sx1 sy1 0.0))
+                (cons 'max-pt    (list sx2 sy2 0.0))))
+      )
+    )
+    (stage:add-zone-label mspace
+      (list (+ sx1 (* 0.4 slotLblH)) (+ sy2 (* 0.25 slotLblH)) 0.0)
+      (strcat code "  " (if vTitle (strcase vTitle) ""))
+      slotLblH zoneLay slotCol ownerHandle "SLOT_2D" code)
+    (setq gMinX (if gMinX (min gMinX sx1) sx1)
+          gMinY (if gMinY (min gMinY sy1) sy1)
+          gMaxX (if gMaxX (max gMaxX sx2) sx2)
+          gMaxY (if gMaxY (max gMaxY sy2) sy2))
+  )
+
+  ;; ------------------------------------------------------------------------
+  ;; LEVEL 2: Outer 2D Canonical Grid Zone Box (around entire 2D grid + label)
+  ;; ------------------------------------------------------------------------
+  (if (and gMinX gMinY gMaxX gMaxY)
+    (progn
+      (setq outerPad  (max 40.0 (* 0.28 (if (numberp gapMS) gapMS 200.0)))
+            outerLblH (max 14.0 (* 5.5 (/ 1.0 (max 1e-6 (float targetScale)))))
+            ox1       (- gMinX outerPad)
+            oy1       (- gMinY outerPad)
+            ox2       (+ gMaxX outerPad)
+            oy2       (+ gMaxY outerPad (* 1.6 outerLblH))
+            outerPl   (draft:add-rect mspace ox1 oy1 ox2 oy2 zoneLay))
+      (if (util:live-vla-p outerPl)
+        (progn
+          (color:apply-vla outerPl colOuter)
+          (vl-catch-all-apply 'vla-put-Lineweight (list outerPl 30))
+          (sheet:set-layout-owner outerPl ownerHandle)
+          (stage:set-zone-meta outerPl
+            (list (cons 'owner     ownerHandle)
+                  (cons 'zone-kind "GRID_2D")
+                  (cons 'slot-code "")
+                  (cons 'min-pt    (list ox1 oy1 0.0))
+                  (cons 'max-pt    (list ox2 oy2 0.0))))
+        )
+      )
+      (stage:add-zone-label mspace
+        (list (+ ox1 (* 0.35 outerPad)) (+ oy2 (* 0.35 outerLblH)) 0.0)
+        (strcat "[" (if rawName rawName "ASSEMBLY") "]  2D CANONICAL GRID")
+        outerLblH zoneLay colOuter ownerHandle "GRID_2D_LABEL" "")
+      (list ox1 oy1 ox2 oy2)
     )
     nil
   )
@@ -1073,18 +2356,418 @@
   (1- detNum)
 )
 
+;; Shared staging pipeline for a list of selected 3D VLA objects (used by STEP import,
+;; fallback Model Space selection, and A2S-NEW).
+(defun stage:stage-vla-selection (doc mspace allSelected /
+                                  oldCmd oldOs oldLay jobList seedKw
+                                  r2lDlgRes existMtRec existMtPlain existMtPos existMtH r2lPlaced
+                                  existCfgRec r2lStackPos
+                                  job entVlaList rawName ownerHandle membersCsv obj
+                                  decomp allTemp featData features asmBB minP maxP center3d
+                                  vIdx vk sIdx secList secSpec secObjs nDet totalAsms)
+  (setq oldCmd (getvar "CMDECHO")
+        oldOs  (getvar "OSMODE")
+        oldLay (getvar "CLAYER"))
+  (initget "Baseline AutoKDE")
+  (setq seedKw (getkword "\n[A2D-STAGE] Section & Detail seeding [Baseline/AutoKDE] <Baseline>: "))
+  (if (or (null seedKw) (= seedKw "")) (setq seedKw "Baseline"))
+
+  (setq jobList   (stage:partition-selection allSelected)
+        totalAsms 0
+        r2lPlaced 0)
+
+  ;; Check if any selected assembly already has an editable R2L MText (for fallback pre-load)
+  (setq existMtPlain nil)
+  (if (fboundp 'a2d:r2l-find-owner-mtext)
+    (foreach job jobList
+      (if (and (null existMtPlain)
+               (setq existMtRec (a2d:r2l-find-owner-mtext (nth 3 job))))
+        (setq existMtPlain (a2d:r2l-read-mtext-plain (cdr (assoc 'obj existMtRec))))
+      )
+    )
+  )
+
+  ;; Prompt RGB-to-Layer input ONCE before mutating drawing (Apply / Skip / Cancel)
+  (setq r2lDlgRes
+    (if (fboundp '_R2L:ShowDialogEx)
+      (_R2L:ShowDialogEx 'STAGE existMtPlain nil)
+      'SKIP
+    )
+  )
+
+  (if (null r2lDlgRes)
+    (princ "\n[A2D-STAGE] Cancelled.")
+    (progn
+      (a2d:undo-start doc)
+      (setvar "CMDECHO" 0)
+      (setvar "OSMODE"  0)
+      (setvar "CTAB"    "Model")
+      (vl-catch-all-apply 'setvar (list "TRANSPARENCYDISPLAY" 1))
+      (draft:ensure-layers doc)
+
+      ;; Ensure A2D-STAGE layer is ON, Thawed, and Unlocked
+      (vl-catch-all-apply
+        (function (lambda ( / layObj)
+          (setq layObj (vla-Item (vla-get-Layers doc) (a2d:layer-name "STAGE")))
+          (vla-put-LayerOn layObj :vlax-true)
+          (vla-put-Freeze  layObj :vlax-false)
+          (vla-put-Lock    layObj :vlax-false))))
+
+      (if (> (length jobList) 1)
+        (geom:separate-overlapping-jobs jobList)
+      )
+
+      (foreach job jobList
+        (setq entVlaList  (nth 1 job)
+              rawName     (nth 2 job)
+              ownerHandle (nth 3 job)
+              membersCsv  (stage:handles-csv entVlaList))
+
+        ;; Capture existing R2L MText pos/height before clearing gizmos (Skip preserves existing MText!)
+        (setq existMtRec (if (fboundp 'a2d:r2l-find-owner-mtext) (a2d:r2l-find-owner-mtext ownerHandle) nil)
+              existMtPos (if existMtRec
+                           (util:variant-safearray->list
+                             (vl-catch-all-apply 'vla-get-InsertionPoint (list (cdr (assoc 'obj existMtRec)))))
+                           nil)
+              existMtH   (if existMtRec
+                           (vl-catch-all-apply 'vla-get-Height (list (cdr (assoc 'obj existMtRec))))
+                           nil))
+        (if (vl-catch-all-error-p existMtH) (setq existMtH nil))
+
+        ;; If already staged, replace 3D gizmos cleanly (leaves any existing R2L MText intact on Skip)
+        (stage:clear-owner-gizmos ownerHandle)
+
+        (setq decomp   (geom:clone-and-explode-input doc entVlaList (a2d:cfg 'max-explode-depth))
+              allTemp  (car decomp)
+              *A2D-TEMP-ENTS* allTemp
+              featData (geom:extract-step-features allTemp)
+              features (car featData)
+              asmBB    (geom:group-bbox allTemp))
+        (foreach obj allTemp (util:safe-delete obj))
+        (setq *A2D-TEMP-ENTS* nil)
+
+        (if asmBB
+          (progn
+            (setq minP     (car asmBB)
+                  maxP     (cadr asmBB)
+                  center3d (v* (v+ minP maxP) 0.5)
+                  totalAsms (1+ totalAsms))
+
+            ;; 0. Stamp exact 3D staging origin (full transform) on source entities for A2B/A2BR guard
+            (stage:stamp-assembly-origin ownerHandle entVlaList center3d)
+
+            ;; 1. Always place all 7 standard Elevation Arrows (E01..E07)
+            (setq vIdx 1)
+            (foreach vk '("FRONT" "TOP" "RIGHT" "LEFT" "BACK" "BOTTOM" "ISO")
+              (stage:spawn-view-arrow doc mspace ownerHandle rawName membersCsv
+                minP maxP center3d (stage:fmt-code "E" vIdx) vk nil)
+              (setq vIdx (1+ vIdx))
+            )
+
+            ;; 2. Place Section Planes (S01, S02...)
+            (setq secList
+              (if (= seedKw "AutoKDE")
+                (progn
+                  (setq secList (algo:detect-sections features minP maxP))
+                  (if (null secList)
+                    (list (list (cons 'axis 'X) (cons 'coord (car center3d))  (cons 'flip nil))
+                          (list (cons 'axis 'Y) (cons 'coord (cadr center3d)) (cons 'flip nil)))
+                    secList
+                  )
+                )
+                ;; Clean fixed baseline: 1 center X section (S01) + 1 center Y section (S02)
+                (list (list (cons 'axis 'X) (cons 'coord (car center3d))  (cons 'flip nil))
+                      (list (cons 'axis 'Y) (cons 'coord (cadr center3d)) (cons 'flip nil)))
+              )
+            )
+            (setq sIdx 1 secObjs nil)
+            (foreach secSpec secList
+              (setq secObjs
+                (cons (stage:spawn-section-plane doc mspace ownerHandle rawName membersCsv
+                        minP maxP center3d (stage:fmt-code "S" sIdx) secSpec (1- sIdx))
+                      secObjs))
+              (setq sIdx (1+ sIdx))
+            )
+            (setq secObjs (reverse secObjs))
+
+            ;; 3. Optional AutoKDE embedded detail frames on those section planes
+            (setq nDet 0)
+            (if (= seedKw "AutoKDE")
+              (setq nDet (stage:seed-kde-details-on-sections doc mspace secObjs features minP maxP))
+            )
+
+            ;; 4. Always place (or preserve existing) editable Assembly Drawing Settings card (top-right)
+            (setq existCfgRec (if (fboundp 'a2d:cfg-find-owner-mtext) (a2d:cfg-find-owner-mtext ownerHandle) nil))
+            (if (and (null existCfgRec) (fboundp 'a2d:cfg-spawn-mtext))
+              (a2d:cfg-spawn-mtext doc mspace ownerHandle rawName membersCsv
+                minP maxP center3d *A2D-CFG* nil nil)
+            )
+
+            ;; 5. Place editable RGB-to-Layer MText card stacked directly below Assembly Settings (if Apply)
+            (if (and (listp r2lDlgRes) (fboundp 'a2d:r2l-spawn-mtext))
+              (progn
+                (setq r2lStackPos
+                  (cond
+                    (existMtPos existMtPos)
+                    ((fboundp 'a2d:cfg-next-stack-point) (a2d:cfg-next-stack-point ownerHandle minP maxP))
+                    (T nil)
+                  )
+                )
+                (a2d:r2l-spawn-mtext doc mspace ownerHandle rawName membersCsv
+                  minP maxP center3d (nth 5 r2lDlgRes) (nth 6 r2lDlgRes) r2lStackPos existMtH)
+                (setq r2lPlaced (1+ r2lPlaced))
+              )
+            )
+
+            (princ (strcat "\n[A2D-STAGE] Staged [" rawName "]: 7 Elevations (E01-E07), "
+                           (itoa (length secObjs)) " Section(s)"
+                           (if (> nDet 0) (strcat ", " (itoa nDet) " Embedded Detail(s)") "")
+                           ", CFG MText" (if existCfgRec " (preserved)" "")
+                           (cond
+                             ((listp r2lDlgRes)
+                              (strcat ", R2L MText (" (itoa (length (nth 0 r2lDlgRes))) " layers)"))
+                             (existMtRec ", R2L MText (preserved)")
+                             (T ""))
+                           "."))
+          )
+        )
+      )
+
+      (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd))
+      (vl-catch-all-apply 'setvar (list "OSMODE"  oldOs))
+      (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
+      (a2d:undo-end doc)
+      (princ (strcat "\n[A2D-STAGE OK] " (itoa totalAsms)
+                     " assembly(s) staged on layer A2D-STAGE."
+                     "\n  Edit freely: MOVE / ROTATE / COPY / ERASE / SCALE (double-click CFG or R2L MText to edit)"
+                     "\n  1-Click helpers: A2S (Replace STEP) | A2S-NEW (+STEP) | A2S-SYNC (Reload All) | A2SEC | A2DET | A2FLIP | A2VIEW | A2CFG | A2R2L | A2ORG | A2B"))
+    )
+  )
+)
+
+;; Import a brand-new STEP / 3D CAD file, prompt for insertion point (Enter = 0,0,0),
+;; and immediately stage it through the full A2S pipeline.
+(defun stage:import-and-stage-new-step (doc mspace filePath /
+                                        insPtUcs insPtWcs res newHandle blkName fileName syncedStr
+                                        nestedCnt en blkObj)
+  (if (not (fboundp 'CadSetup:StepImportOrReplace))
+    (progn
+      (princ "\n[A2S-STEP ERR] DotNet_StepLink is not loaded. Run DNB (DOTNET-BUILD) or reload Autorun.lsp.")
+      nil
+    )
+    (progn
+      (setvar "CTAB" "Model")
+      (setq insPtUcs (getpoint "\n[A2S-STEP] Specify insertion point <0,0,0>: ")
+            insPtWcs (if insPtUcs (trans insPtUcs 1 0) '(0.0 0.0 0.0)))
+      (a2d:undo-start doc)
+      (setq res (vl-catch-all-apply 'CadSetup:StepImportOrReplace (list filePath nil insPtWcs)))
+      (a2d:undo-end doc)
+      (if (or (vl-catch-all-error-p res) (not (listp res)) (/= (car res) "OK"))
+        (progn
+          (princ (strcat "\n[A2S-STEP ERR] "
+                         (cond
+                           ((vl-catch-all-error-p res) (vl-catch-all-error-message res))
+                           ((and (listp res) (cadr res)) (vl-princ-to-string (cadr res)))
+                           (T "Failed to import STEP file."))))
+          nil
+        )
+        (progn
+          (setq newHandle (nth 1 res)
+                blkName   (nth 2 res)
+                fileName  (nth 3 res)
+                syncedStr (nth 4 res)
+                nestedCnt (nth 6 res)
+                en        (handent newHandle)
+                blkObj    (if en (vl-catch-all-apply 'vlax-ename->vla-object (list en)) nil))
+          (vl-catch-all-apply 'vla-Regen (list doc acActiveViewport))
+          (princ (strcat "\n[A2S-STEP OK] Imported \"" fileName "\" as block [" blkName
+                         "] (Synced: " syncedStr
+                         (if (> nestedCnt 0) (strcat ", " (itoa nestedCnt) " shared nested block(s) updated") "")
+                         ")."))
+          (if (util:live-vla-p blkObj)
+            (stage:stage-vla-selection doc mspace (list blkObj))
+            (princ "\n[A2S-STEP ERR] Imported block handle could not be resolved.")
+          )
+          T
+        )
+      )
+    )
+  )
+)
+
+;; ============================================================================
+;; CRASH RECOVERY & BLACKBOARD SYSVAR GUARD (A2D-RECOVER / A2REC)
+;; Persists true pre-build sysvars on AutoCAD blackboard so even an uncatchable
+;; C++ 0xC0000005 exception cannot leave SYSVARMONITOR corrupted or temp solids
+;; stacked on top of your 3D model!
+;; ============================================================================
+(defun stage:sysvar-snapshot-save ( / cur)
+  ;; Only snapshot if not already holding an unrecovered pre-crash snapshot!
+  (if (null (vl-bb-ref '*A2D-BB-SYSVARS*))
+    (progn
+      (setq cur (list
+                  (cons "CMDECHO"        (getvar "CMDECHO"))
+                  (cons "OSMODE"         (getvar "OSMODE"))
+                  (cons "NOMUTT"         (getvar "NOMUTT"))
+                  (cons "XCLIPFRAME"     (getvar "XCLIPFRAME"))
+                  (cons "PSLTSCALE"      (getvar "PSLTSCALE"))
+                  (cons "LAYOUTREGENCTL" (getvar "LAYOUTREGENCTL"))
+                  (cons "CLAYER"         (getvar "CLAYER"))))
+      (vl-bb-set '*A2D-BB-SYSVARS* cur)
+    )
+  )
+  (vl-bb-ref '*A2D-BB-SYSVARS*)
+)
+
+(defun stage:sysvar-snapshot-restore ( / saved pair k v restored)
+  (setq saved    (vl-bb-ref '*A2D-BB-SYSVARS*)
+        restored 0)
+  (if (listp saved)
+    (foreach pair saved
+      (setq k (car pair) v (cdr pair))
+      (cond
+        ((= k "CLAYER")
+          (if (and (= (type v) 'STR) (/= v "") (tblsearch "LAYER" v))
+            (progn (vl-catch-all-apply 'setvar (list k v)) (setq restored (1+ restored)))
+          )
+        )
+        ((numberp v)
+          (vl-catch-all-apply 'setvar (list k v))
+          (setq restored (1+ restored))
+        )
+      )
+    )
+  )
+  (vl-bb-set '*A2D-BB-SYSVARS* nil)
+  restored
+)
+
+;; Sweep all leaked temp debris (_A2D_TEMP_WORK, A2D_TEMP_DEBRIS, PV-*/PH-*, _A2D_SCRATCH_*)
+;; and restore sysvars, locked layers, and config stack. Silent when nothing was leaked.
+(defun stage:recover-session (doc silentP / swept netRes ss i ent vlaObj layRec lName toDel layEnt
+                                            sLay sysRestored lockRestored cfgPopped hadDebris)
+  (setq swept        0
+        sysRestored  0
+        lockRestored 0
+        cfgPopped    0)
+
+  ;; 1. Restore blackboard sysvars if a prior crash left a dangling snapshot
+  (if (vl-bb-ref '*A2D-BB-SYSVARS*)
+    (setq sysRestored (stage:sysvar-snapshot-restore))
+  )
+
+  ;; 2. Flush any stuck *A2D-STAGE-CFG-STACK* entries
+  (while (and (boundp '*A2D-STAGE-CFG-STACK*) *A2D-STAGE-CFG-STACK* (fboundp 'a2d:cfg-restore-scoped))
+    (a2d:cfg-restore-scoped)
+    (setq cfgPopped (1+ cfgPopped))
+  )
+
+  ;; 3. Restore any layers left unlocked by an aborted build
+  (if (and (boundp '*A2D-BUILD-LOCKED-LAYERS*) *A2D-BUILD-LOCKED-LAYERS*)
+    (progn
+      (setq lockRestored (length *A2D-BUILD-LOCKED-LAYERS*))
+      (stage:restore-layer-locks doc *A2D-BUILD-LOCKED-LAYERS*)
+      (setq *A2D-BUILD-LOCKED-LAYERS* nil)
+    )
+  )
+
+  ;; 4. Delete tracked in-memory temp lists first
+  (foreach vlaObj *A2D-SOLPROF-TMP*
+    (if (util:live-vla-p vlaObj) (progn (util:safe-delete vlaObj) (setq swept (1+ swept))))
+  )
+  (setq *A2D-SOLPROF-TMP* nil)
+  (foreach vlaObj *A2D-TEMP-ENTS*
+    (if (util:live-vla-p vlaObj) (progn (util:safe-delete vlaObj) (setq swept (1+ swept))))
+  )
+  (setq *A2D-TEMP-ENTS* nil)
+
+  ;; 5. Fast .NET sweep of _A2D_TEMP_WORK, A2D_TEMP_DEBRIS XRecord, PV-*/PH-*, and _A2D_SCRATCH_* layouts
+  (if (fboundp 'CadSetup:A2dSweepTempDebris)
+    (progn
+      (setq netRes (vl-catch-all-apply 'CadSetup:A2dSweepTempDebris nil))
+      (if (and (not (vl-catch-all-error-p netRes)) (numberp netRes))
+        (setq swept (+ swept netRes))
+      )
+    )
+    ;; Pure-LISP fallback sweep if .NET is not loaded
+    (progn
+      (setq ss (ssget "_X" '((410 . "Model") (8 . "_A2D_TEMP_WORK,PV-*,PH-*"))))
+      (if ss
+        (progn
+          (setq i 0)
+          (while (< i (sslength ss))
+            (setq ent    (ssname ss i)
+                  vlaObj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+            (if (util:live-vla-p vlaObj)
+              (progn (util:safe-delete vlaObj) (setq swept (1+ swept)))
+            )
+            (setq i (1+ i))
+          )
+        )
+      )
+      (setq sLay (if (fboundp 'sheet:find-layout) (sheet:find-layout "_A2D_SCRATCH_STAGE") nil))
+      (if (util:live-vla-p sLay)
+        (progn
+          (vl-catch-all-apply 'setvar (list "CTAB" "Model"))
+          (util:safe-delete sLay)
+          (setq swept (1+ swept))
+        )
+      )
+    )
+  )
+
+  ;; 6. Purge empty _A2D_TEMP_WORK / PV-* / PH-* layers
+  (setq layRec (tblnext "LAYER" T) toDel nil)
+  (while layRec
+    (setq lName (cdr (assoc 2 layRec)))
+    (if (and lName (wcmatch (strcase lName) "_A2D_TEMP_WORK,PV-*,PH-*"))
+      (setq toDel (cons lName toDel))
+    )
+    (setq layRec (tblnext "LAYER"))
+  )
+  (foreach lName toDel
+    (if (setq layEnt (tblobjname "LAYER" lName))
+      (util:safe-delete (vl-catch-all-apply 'vlax-ename->vla-object (list layEnt)))
+    )
+  )
+
+  ;; 7. Ensure CTAB is never stranded on a scratch tab
+  (if (wcmatch (strcase (getvar "CTAB")) "_A2D_SCRATCH*")
+    (vl-catch-all-apply 'setvar (list "CTAB" "Model"))
+  )
+
+  (setq hadDebris (or (> swept 0) (> sysRestored 0) (> lockRestored 0) (> cfgPopped 0)))
+  (if (or (not silentP) hadDebris)
+    (princ (strcat "\n[A2D-RECOVER] "
+                   (if hadDebris
+                     (strcat "Cleaned " (itoa swept) " temp item(s)"
+                             (if (> sysRestored 0) (strcat ", restored " (itoa sysRestored) " sysvar(s)") "")
+                             (if (> lockRestored 0) (strcat ", restored " (itoa lockRestored) " layer lock(s)") "")
+                             (if (> cfgPopped 0) (strcat ", flushed " (itoa cfgPopped) " cfg frame(s)") "")
+                             ".")
+                     "Session is clean (no leaked temp debris or corrupted sysvars).")))
+  )
+  hadDebris
+)
+
+(defun c:A2D-RECOVER ( / doc)
+  (setq doc (vla-get-ActiveDocument (vlax-get-acad-object)))
+  (stage:recover-session doc nil)
+  (princ)
+)
+(defun c:A2REC () (c:A2D-RECOVER))
+
 ;; ============================================================================
 ;; COMMAND 1: A2D-STAGE (Alias: A2S)
-;; Places live 3D Elevation Arrows (E01..E07) + Colored Section Planes (S01..S02)
-;; with optional KDE-detected sections & embedded DBSCAN detail frames.
+;; - Fresh drawing (no staged assemblies): Opens STEP file picker immediately
+;;   (Cancel falls back to selecting existing 3D blocks/solids in Model Space).
+;; - 1 staged assembly: Opens STEP file picker pre-filled with linked STEP file
+;;   to replace the block in-place (Cancel aborts).
+;; - Multiple staged assemblies: Pick assembly/gizmo to replace or choose New.
 ;; ============================================================================
 (defun c:A2D-STAGE ( / *error* doc mspace oldCmd oldOs oldLay autoActive
-                       selFilter ss i allSelected jobList seedKw existKw
-                       r2lDlgRes existMtRec existMtPlain existMtPos existMtH r2lPlaced
-                       existCfgRec r2lStackPos
-                       job entVlaList rawName ownerHandle membersCsv obj
-                       decomp allTemp featData features asmBB minP maxP center3d
-                       vIdx vk sIdx secList secSpec secObjs nDet totalAsms)
+                       stagedOwners targetRec ownerHandle rawName linkInfo defaultPath
+                       pickedFile selFilter ss i allSelected obj)
   (setq doc        (vla-get-ActiveDocument (vlax-get-acad-object))
         mspace     (vla-get-ModelSpace doc)
         oldCmd     (getvar "CMDECHO")
@@ -1107,206 +2790,208 @@
     (princ)
   )
 
+  (stage:recover-session doc T)
+  (stage:recover-session doc T)
   (a2d:begin-auto-cfg)
   (setq autoActive T)
 
-  (setq selFilter '((410 . "Model") (0 . "INSERT,3DSOLID,BODY,*SURFACE,MESH,3DFACE") (-4 . "<NOT") (8 . "A2D-*") (-4 . "NOT>")))
-  (setq ss (ssget "_I" selFilter))
-  (if (null ss)
-    (progn
-      (princ "\n[A2D-STAGE] Select 3D Block(s) and/or Solid(s) [Enter for all in Model Space]: ")
-      (setq ss (ssget selFilter))
-      (if (null ss) (setq ss (ssget "_X" selFilter)))
-    )
-  )
+  (setq stagedOwners (stage:collect-staged-owners))
 
-  (if (or (null ss) (= (sslength ss) 0))
-    (princ "\n[A2D-STAGE] No 3D Blocks or Solids found in Model Space.")
-    (progn
-      (initget "Baseline AutoKDE")
-      (setq seedKw (getkword "\n[A2D-STAGE] Section & Detail seeding [Baseline/AutoKDE] <Baseline>: "))
-      (if (or (null seedKw) (= seedKw "")) (setq seedKw "Baseline"))
-
-      (setq allSelected nil i 0)
-      (while (< i (sslength ss))
-        (setq allSelected (cons (vlax-ename->vla-object (ssname ss i)) allSelected)
-              i (1+ i))
-      )
-      (setq allSelected (reverse allSelected)
-            jobList     (stage:partition-selection allSelected)
-            totalAsms   0
-            r2lPlaced   0)
-
-      ;; Check if any selected assembly already has an editable R2L MText (for fallback pre-load)
-      (setq existMtPlain nil)
-      (if (fboundp 'a2d:r2l-find-owner-mtext)
-        (foreach job jobList
-          (if (and (null existMtPlain)
-                   (setq existMtRec (a2d:r2l-find-owner-mtext (nth 3 job))))
-            (setq existMtPlain (a2d:r2l-read-mtext-plain (cdr (assoc 'obj existMtRec))))
-          )
-        )
-      )
-
-      ;; Prompt RGB-to-Layer input ONCE before mutating drawing (Apply / Skip / Cancel)
-      (setq r2lDlgRes
-        (if (fboundp '_R2L:ShowDialogEx)
-          (_R2L:ShowDialogEx 'STAGE existMtPlain nil)
-          'SKIP
-        )
-      )
-
-      (if (null r2lDlgRes)
-        (princ "\n[A2D-STAGE] Cancelled.")
+  (cond
+    ;; Case 1: Fresh drawing (no staged assemblies yet) -> STEP file picker first, Cancel falls back to Model Space
+    ((null stagedOwners)
+      (setq pickedFile (stage:pick-step-file "A2S - Select STEP / 3D CAD File to Import" nil))
+      (if pickedFile
+        (stage:import-and-stage-new-step doc mspace pickedFile)
         (progn
-          (a2d:undo-start doc)
-          (setvar "CMDECHO" 0)
-          (setvar "OSMODE"  0)
-          (setvar "CTAB"    "Model")
-          (vl-catch-all-apply 'setvar (list "TRANSPARENCYDISPLAY" 1))
-          (draft:ensure-layers doc)
-
-          ;; Ensure A2D-STAGE layer is ON, Thawed, and Unlocked
-          (vl-catch-all-apply
-            (function (lambda ( / layObj)
-              (setq layObj (vla-Item (vla-get-Layers doc) (a2d:layer-name "STAGE")))
-              (vla-put-LayerOn layObj :vlax-true)
-              (vla-put-Freeze  layObj :vlax-false)
-              (vla-put-Lock    layObj :vlax-false))))
-
-          (if (> (length jobList) 1)
-            (geom:separate-overlapping-jobs jobList)
-          )
-
-          (foreach job jobList
-            (setq entVlaList  (nth 1 job)
-                  rawName     (nth 2 job)
-                  ownerHandle (nth 3 job)
-                  membersCsv  (stage:handles-csv entVlaList))
-
-            ;; Capture existing R2L MText pos/height before clearing gizmos (Skip preserves existing MText!)
-            (setq existMtRec (if (fboundp 'a2d:r2l-find-owner-mtext) (a2d:r2l-find-owner-mtext ownerHandle) nil)
-                  existMtPos (if existMtRec
-                               (util:variant-safearray->list
-                                 (vl-catch-all-apply 'vla-get-InsertionPoint (list (cdr (assoc 'obj existMtRec)))))
-                               nil)
-                  existMtH   (if existMtRec
-                               (vl-catch-all-apply 'vla-get-Height (list (cdr (assoc 'obj existMtRec))))
-                               nil))
-            (if (vl-catch-all-error-p existMtH) (setq existMtH nil))
-
-            ;; If already staged, replace 3D gizmos cleanly (leaves any existing R2L MText intact on Skip)
-            (stage:clear-owner-gizmos ownerHandle)
-
-            (setq decomp   (geom:clone-and-explode-input doc entVlaList (a2d:cfg 'max-explode-depth))
-                  allTemp  (car decomp)
-                  *A2D-TEMP-ENTS* allTemp
-                  featData (geom:extract-step-features allTemp)
-                  features (car featData)
-                  asmBB    (geom:group-bbox allTemp))
-            (foreach obj allTemp (util:safe-delete obj))
-            (setq *A2D-TEMP-ENTS* nil)
-
-            (if asmBB
-              (progn
-                (setq minP     (car asmBB)
-                      maxP     (cadr asmBB)
-                      center3d (v* (v+ minP maxP) 0.5)
-                      totalAsms (1+ totalAsms))
-
-                ;; 1. Always place all 7 standard Elevation Arrows (E01..E07)
-                (setq vIdx 1)
-                (foreach vk '("FRONT" "TOP" "RIGHT" "LEFT" "BACK" "BOTTOM" "ISO")
-                  (stage:spawn-view-arrow doc mspace ownerHandle rawName membersCsv
-                    minP maxP center3d (stage:fmt-code "E" vIdx) vk nil)
-                  (setq vIdx (1+ vIdx))
-                )
-
-                ;; 2. Place Section Planes (S01, S02...)
-                (setq secList
-                  (if (= seedKw "AutoKDE")
-                    (progn
-                      (setq secList (algo:detect-sections features minP maxP))
-                      (if (null secList)
-                        (list (list (cons 'axis 'X) (cons 'coord (car center3d))  (cons 'flip nil))
-                              (list (cons 'axis 'Y) (cons 'coord (cadr center3d)) (cons 'flip nil)))
-                        secList
-                      )
-                    )
-                    ;; Clean fixed baseline: 1 center X section (S01) + 1 center Y section (S02)
-                    (list (list (cons 'axis 'X) (cons 'coord (car center3d))  (cons 'flip nil))
-                          (list (cons 'axis 'Y) (cons 'coord (cadr center3d)) (cons 'flip nil)))
-                  )
-                )
-                (setq sIdx 1 secObjs nil)
-                (foreach secSpec secList
-                  (setq secObjs
-                    (cons (stage:spawn-section-plane doc mspace ownerHandle rawName membersCsv
-                            minP maxP center3d (stage:fmt-code "S" sIdx) secSpec (1- sIdx))
-                          secObjs))
-                  (setq sIdx (1+ sIdx))
-                )
-                (setq secObjs (reverse secObjs))
-
-                ;; 3. Optional AutoKDE embedded detail frames on those section planes
-                (setq nDet 0)
-                (if (= seedKw "AutoKDE")
-                  (setq nDet (stage:seed-kde-details-on-sections doc mspace secObjs features minP maxP))
-                )
-
-                ;; 4. Always place (or preserve existing) editable Assembly Drawing Settings card (top-right)
-                (setq existCfgRec (if (fboundp 'a2d:cfg-find-owner-mtext) (a2d:cfg-find-owner-mtext ownerHandle) nil))
-                (if (and (null existCfgRec) (fboundp 'a2d:cfg-spawn-mtext))
-                  (a2d:cfg-spawn-mtext doc mspace ownerHandle rawName membersCsv
-                    minP maxP center3d *A2D-CFG* nil nil)
-                )
-
-                ;; 5. Place editable RGB-to-Layer MText card stacked directly below Assembly Settings (if Apply)
-                (if (and (listp r2lDlgRes) (fboundp 'a2d:r2l-spawn-mtext))
-                  (progn
-                    (setq r2lStackPos
-                      (cond
-                        (existMtPos existMtPos)
-                        ((fboundp 'a2d:cfg-next-stack-point) (a2d:cfg-next-stack-point ownerHandle minP maxP))
-                        (T nil)
-                      )
-                    )
-                    (a2d:r2l-spawn-mtext doc mspace ownerHandle rawName membersCsv
-                      minP maxP center3d (nth 5 r2lDlgRes) (nth 6 r2lDlgRes) r2lStackPos existMtH)
-                    (setq r2lPlaced (1+ r2lPlaced))
-                  )
-                )
-
-                (princ (strcat "\n[A2D-STAGE] Staged [" rawName "]: 7 Elevations (E01-E07), "
-                               (itoa (length secObjs)) " Section(s)"
-                               (if (> nDet 0) (strcat ", " (itoa nDet) " Embedded Detail(s)") "")
-                               ", CFG MText" (if existCfgRec " (preserved)" "")
-                               (cond
-                                 ((listp r2lDlgRes)
-                                  (strcat ", R2L MText (" (itoa (length (nth 0 r2lDlgRes))) " layers)"))
-                                 (existMtRec ", R2L MText (preserved)")
-                                 (T ""))
-                               "."))
-              )
+          (setq selFilter '((410 . "Model") (0 . "INSERT,3DSOLID,BODY,*SURFACE,MESH,3DFACE") (-4 . "<NOT") (8 . "A2D-*") (-4 . "NOT>")))
+          (setq ss (ssget "_I" selFilter))
+          (if (null ss)
+            (progn
+              (princ "\n[A2D-STAGE] STEP dialog cancelled -> Select 3D Block(s) and/or Solid(s) [Enter for all in Model Space]: ")
+              (setq ss (ssget selFilter))
+              (if (null ss) (setq ss (ssget "_X" selFilter)))
             )
           )
+          (if (or (null ss) (= (sslength ss) 0))
+            (princ "\n[A2D-STAGE] No 3D Blocks or Solids found in Model Space.")
+            (progn
+              (setq allSelected nil i 0)
+              (while (< i (sslength ss))
+                (setq allSelected (cons (vlax-ename->vla-object (ssname ss i)) allSelected)
+                      i (1+ i))
+              )
+              (stage:stage-vla-selection doc mspace (reverse allSelected))
+            )
+          )
+        )
+      )
+    )
 
-          (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd))
-          (vl-catch-all-apply 'setvar (list "OSMODE"  oldOs))
-          (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
-          (a2d:undo-end doc)
-          (princ (strcat "\n[A2D-STAGE OK] " (itoa totalAsms)
-                         " assembly(s) staged on layer A2D-STAGE."
-                         "\n  Edit freely: MOVE / ROTATE / COPY / ERASE / SCALE (double-click CFG or R2L MText to edit)"
-                         "\n  1-Click helpers: A2SEC (+Section) | A2DET (+Detail) | A2FLIP | A2VIEW | A2CFG (Settings) | A2R2L (R2L Table) | A2B (Build/Update)"))
+    ;; Case 2: Single staged assembly -> Immediately open STEP picker pre-filled with linked STEP file
+    ((= (length stagedOwners) 1)
+      (setq targetRec   (car stagedOwners)
+            ownerHandle (nth 0 targetRec)
+            rawName     (nth 1 targetRec)
+            linkInfo    (stage:read-step-link ownerHandle)
+            defaultPath (if linkInfo (cdr (assoc 'path linkInfo)) nil)
+            pickedFile  (stage:pick-step-file (strcat "A2S - Replace [" rawName "] with STEP / 3D File") defaultPath))
+      (if pickedFile
+        (stage:replace-staged-step doc ownerHandle rawName pickedFile T)
+        (princ "\n[A2D-STAGE] Cancelled.")
+      )
+    )
+
+    ;; Case 3: Multiple staged assemblies -> Pick which assembly to replace or choose New
+    (T
+      (setq targetRec (stage:pick-staged-assembly-or-new stagedOwners))
+      (cond
+        ((null targetRec)
+          (princ "\n[A2D-STAGE] Cancelled.")
+        )
+        ((eq targetRec 'NEW)
+          (setq pickedFile (stage:pick-step-file "A2S - Select Additional STEP / 3D CAD File to Import" nil))
+          (if pickedFile
+            (stage:import-and-stage-new-step doc mspace pickedFile)
+            (princ "\n[A2D-STAGE] Cancelled.")
+          )
+        )
+        (T
+          (setq ownerHandle (nth 0 targetRec)
+                rawName     (nth 1 targetRec)
+                linkInfo    (stage:read-step-link ownerHandle)
+                defaultPath (if linkInfo (cdr (assoc 'path linkInfo)) nil)
+                pickedFile  (stage:pick-step-file (strcat "A2S - Replace [" rawName "] with STEP / 3D File") defaultPath))
+          (if pickedFile
+            (stage:replace-staged-step doc ownerHandle rawName pickedFile T)
+            (princ "\n[A2D-STAGE] Cancelled.")
+          )
         )
       )
     )
   )
+
   (if autoActive (progn (setq autoActive nil) (a2d:end-auto-cfg)))
   (princ)
 )
 (defun c:A2S () (c:A2D-STAGE))
+
+;; ============================================================================
+;; COMMAND 1B: A2D-STAGE-NEW (Alias: A2S-NEW)
+;; Always imports and stages an additional live-linked STEP / 3D CAD assembly.
+;; ============================================================================
+(defun c:A2D-STAGE-NEW ( / *error* doc mspace oldCmd oldOs oldLay autoActive pickedFile obj)
+  (setq doc        (vla-get-ActiveDocument (vlax-get-acad-object))
+        mspace     (vla-get-ModelSpace doc)
+        oldCmd     (getvar "CMDECHO")
+        oldOs      (getvar "OSMODE")
+        oldLay     (getvar "CLAYER")
+        autoActive nil)
+
+  (defun *error* (msg)
+    (if (fboundp '_R2L:CleanupAllTempFiles) (_R2L:CleanupAllTempFiles))
+    (foreach obj *A2D-TEMP-ENTS* (util:safe-delete obj))
+    (setq *A2D-TEMP-ENTS* nil)
+    (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd))
+    (vl-catch-all-apply 'setvar (list "OSMODE"  oldOs))
+    (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
+    (if autoActive (progn (setq autoActive nil) (a2d:end-auto-cfg)))
+    (a2d:undo-reset doc)
+    (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
+      (princ (strcat "\n[A2S-NEW Error]: " msg))
+    )
+    (princ)
+  )
+
+  (stage:recover-session doc T)
+  (a2d:begin-auto-cfg)
+  (setq autoActive T)
+
+  (setq pickedFile (stage:pick-step-file "A2S-NEW - Select STEP / 3D CAD File to Import" nil))
+  (if pickedFile
+    (stage:import-and-stage-new-step doc mspace pickedFile)
+    (princ "\n[A2S-NEW] Cancelled.")
+  )
+
+  (if autoActive (progn (setq autoActive nil) (a2d:end-auto-cfg)))
+  (princ)
+)
+(defun c:A2S-NEW () (c:A2D-STAGE-NEW))
+
+;; ============================================================================
+;; COMMAND 1C: A2D-STEP-SYNC (Alias: A2S-SYNC)
+;; Zero-dialog 1-click reload of all live-linked STEP assemblies from disk.
+;; ============================================================================
+(defun c:A2D-STEP-SYNC ( / *error* doc autoActive stagedOwners linkedList
+                           rec ownerHandle rawName linkInfo fPath syncedCnt missCnt failCnt)
+  (setq doc        (vla-get-ActiveDocument (vlax-get-acad-object))
+        autoActive nil)
+
+  (defun *error* (msg)
+    (if autoActive (progn (setq autoActive nil) (a2d:end-auto-cfg)))
+    (a2d:undo-reset doc)
+    (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
+      (princ (strcat "\n[A2S-SYNC Error]: " msg))
+    )
+    (princ)
+  )
+
+  (stage:recover-session doc T)
+  (a2d:begin-auto-cfg)
+  (setq autoActive T)
+
+  (setq stagedOwners (stage:collect-staged-owners)
+        linkedList   nil)
+  (foreach rec stagedOwners
+    (if (setq linkInfo (stage:read-step-link (nth 0 rec)))
+      (setq linkedList (cons (list (nth 0 rec) (nth 1 rec) linkInfo) linkedList))
+    )
+  )
+  (setq linkedList (reverse linkedList))
+
+  (cond
+    ((null stagedOwners)
+      (princ "\n[A2S-SYNC] No staged assemblies found. Run A2S to import & stage a STEP file.")
+    )
+    ((null linkedList)
+      (princ "\n[A2S-SYNC] None of the staged assemblies have a saved STEP link. Run A2S to link one.")
+    )
+    (T
+      (setq syncedCnt 0 missCnt 0 failCnt 0)
+      (a2d:undo-start doc)
+      (foreach rec linkedList
+        (setq ownerHandle (nth 0 rec)
+              rawName     (nth 1 rec)
+              linkInfo    (nth 2 rec)
+              fPath       (cdr (assoc 'path linkInfo)))
+        (if (and fPath
+                 (if (fboundp 'CadSetup:StepFileExists)
+                   (CadSetup:StepFileExists fPath)
+                   (findfile fPath)))
+          (if (stage:replace-staged-step doc ownerHandle rawName fPath nil)
+            (setq syncedCnt (1+ syncedCnt))
+            (setq failCnt   (1+ failCnt))
+          )
+          (progn
+            (setq missCnt (1+ missCnt))
+            (princ (strcat "\n[A2S-SYNC WARN] Missing linked file for [" rawName "]: " (if fPath fPath "<empty>")
+                           "  -> Run A2S to browse and re-link."))
+          )
+        )
+      )
+      (a2d:undo-end doc)
+      (princ (strcat "\n[A2S-SYNC DONE] Synced " (itoa syncedCnt) "/" (itoa (length linkedList))
+                     " linked assembly(s)"
+                     (if (> missCnt 0) (strcat ", " (itoa missCnt) " missing") "")
+                     (if (> failCnt 0) (strcat ", " (itoa failCnt) " failed") "")
+                     (if (> syncedCnt 0) " -> Run A2B when ready to update 2D views & sheets." ".")))
+    )
+  )
+
+  (if autoActive (progn (setq autoActive nil) (a2d:end-auto-cfg)))
+  (princ)
+)
+(defun c:A2S-SYNC () (c:A2D-STEP-SYNC))
 
 ;; ============================================================================
 ;; COMMAND 2: A2D-ADD-SEC (Alias: A2SEC)
@@ -1751,6 +3436,7 @@
                 nDel (stage:clear-owner-gizmos own)
                 nMt  (if (fboundp 'a2d:r2l-clear-owner-mtexts) (a2d:r2l-clear-owner-mtexts own) 0)
                 nCfg (if (fboundp 'a2d:cfg-clear-owner-mtexts) (a2d:cfg-clear-owner-mtexts own) 0))
+          (stage:clear-owner-zone-boxes own)
           (princ (strcat "\n[A2D-CLEAR-STAGE] Removed " (itoa nDel) " gizmo(s)"
                          (if (> (+ nMt nCfg) 0) (strcat " & " (itoa (+ nMt nCfg)) " MText card(s)") "")
                          " for [" (cdr (assoc 'raw-name meta)) "]."))
@@ -1762,6 +3448,7 @@
       (setq nDel (stage:clear-owner-gizmos nil)
             nMt  (if (fboundp 'a2d:r2l-clear-owner-mtexts) (a2d:r2l-clear-owner-mtexts nil) 0)
             nCfg (if (fboundp 'a2d:cfg-clear-owner-mtexts) (a2d:cfg-clear-owner-mtexts nil) 0))
+      (stage:clear-owner-zone-boxes nil)
       (princ (strcat "\n[A2D-CLEAR-STAGE] Removed " (itoa nDel) " staging gizmo(s)"
                      (if (> (+ nMt nCfg) 0) (strcat " & " (itoa (+ nMt nCfg)) " MText card(s)") "")
                      " from Model Space."))
@@ -1776,32 +3463,273 @@
 ;;; SECTION 5: SMART 1-CLICK INCREMENTAL BUILD & SHEET PACKER (A2D-BUILD / A2B)
 ;;; ----------------------------------------------------------------------------
 
-;; Compute non-overlapping 1:1 Model Space anchor for a brand-new staged view/section/detail
+;; Unlock all currently locked layers so block/entity deletion never silently fails on R2L-locked layers.
+;; Works with COM VLA Document or pure-DXF fallback (accoreconsole safe). Returns list of unlocked layer names.
+(defun stage:unlock-all-layers (docOrNil / locked layObj layRec lName lEnt ed flg)
+  (setq locked nil)
+  (if (and docOrNil (= (type docOrNil) 'VLA-OBJECT))
+    (vl-catch-all-apply
+      (function (lambda ()
+        (vlax-for layObj (vla-get-Layers docOrNil)
+          (if (= (vla-get-Lock layObj) :vlax-true)
+            (progn
+              (setq locked (cons (vla-get-Name layObj) locked))
+              (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false))
+            )
+          )
+        )
+      )))
+    (progn
+      (setq layRec (tblnext "LAYER" T))
+      (while layRec
+        (setq lName (cdr (assoc 2 layRec))
+              flg   (cdr (assoc 70 layRec)))
+        (if (and lName (numberp flg) (= (logand flg 4) 4)
+                 (setq lEnt (tblobjname "LAYER" lName))
+                 (setq ed (entget lEnt)))
+          (progn
+            (setq locked (cons lName locked))
+            (entmod (subst (cons 70 (- flg 4)) (assoc 70 ed) ed))
+          )
+        )
+        (setq layRec (tblnext "LAYER"))
+      )
+    )
+  )
+  (reverse locked)
+)
+
+;; Restore layer locks previously captured by stage:unlock-all-layers.
+(defun stage:restore-layer-locks (docOrNil lockedNames / lName layObj lEnt ed flg)
+  (if lockedNames
+    (if (and docOrNil (= (type docOrNil) 'VLA-OBJECT))
+      (foreach lName lockedNames
+        (setq layObj (vl-catch-all-apply 'vla-Item (list (vla-get-Layers docOrNil) lName)))
+        (if (and layObj (not (vl-catch-all-error-p layObj)))
+          (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-true))
+        )
+      )
+      (foreach lName lockedNames
+        (if (and (setq lEnt (tblobjname "LAYER" lName))
+                 (setq ed (entget lEnt))
+                 (numberp (setq flg (cdr (assoc 70 ed))))
+                 (= (logand flg 4) 0))
+          (entmod (subst (cons 70 (+ flg 4)) (assoc 70 ed) ed))
+        )
+      )
+    )
+  )
+)
+
+;; Convert a hex handle string ("1A3F") to a numeric rank for deterministic older-first sorting.
+(defun stage:hex-to-num (hStr / s i len ch code d acc)
+  (if (and hStr (= (type hStr) 'STR) (> (strlen hStr) 0))
+    (progn
+      (setq s   (strcase (vl-string-trim " \t" hStr))
+            len (strlen s)
+            i   1
+            acc 0.0)
+      (while (<= i len)
+        (setq ch   (substr s i 1)
+              code (ascii ch)
+              d    (cond
+                     ((and (>= code 48) (<= code 57)) (- code 48))
+                     ((and (>= code 65) (<= code 70)) (- code 55))
+                     (T 0))
+              acc  (+ (* acc 16.0) (float d))
+              i    (1+ i))
+      )
+      acc
+    )
+    1e18
+  )
+)
+
+;; Copy-stable gizmo sorter:
+;;   - Existing built gizmos (in builtHandles) ALWAYS sort before newly copied gizmos so COPY
+;;     never hijacks S01/E01/D01 from the original gizmo (new copies get the next free code!).
+;;   - Tie-breaks by parsed code number, then by handle age (older handle first).
+;;   - When viewModeP is T (Elevations), groups by canonical view rank (FRONT..ISO) first.
+(defun stage:sort-gizmos-stable (rawGizmos builtHandles viewModeP / builtU)
+  (setq builtU (mapcar 'strcase builtHandles))
+  (vl-sort rawGizmos
+    (function
+      (lambda (a b / ma mb ha hb exA exB rA rB nA nB hA hB)
+        (setq ma  (cdr (assoc 'meta a))
+              mb  (cdr (assoc 'meta b))
+              ha  (strcase (if (cdr (assoc 'handle a)) (cdr (assoc 'handle a)) ""))
+              hb  (strcase (if (cdr (assoc 'handle b)) (cdr (assoc 'handle b)) ""))
+              exA (if (member ha builtU) 0 1)
+              exB (if (member hb builtU) 0 1)
+              nA  (stage:parse-code-num (cdr (assoc 'code ma)))
+              nB  (stage:parse-code-num (cdr (assoc 'code mb)))
+              hA  (stage:hex-to-num ha)
+              hB  (stage:hex-to-num hb))
+        (if viewModeP
+          (progn
+            (setq rA (stage:view-canonical-rank (cdr (assoc 'view-key ma)))
+                  rB (stage:view-canonical-rank (cdr (assoc 'view-key mb))))
+            (cond
+              ((/= rA rB)   (< rA rB))
+              ((/= exA exB) (< exA exB))
+              ((/= nA nB)   (< nA nB))
+              (T            (< hA hB))
+            )
+          )
+          (cond
+            ((/= exA exB) (< exA exB))
+            ((/= nA nB)   (< nA nB))
+            (T            (< hA hB))
+          )
+        )
+      )
+    )
+  )
+)
+
+;; Read the ACTUAL live Model Space center of a built view/section/detail (even if user
+;; manually moved the 2D view while A2D-VPFRAME was hidden!). Falls back to fallbackMsPt.
+(defun stage:read-view-live-center (ownerHandle viewCode fallbackMsPt isDetailP /
+                                    detLayU ents detBnd geomEnts obj insPt bb)
+  (setq ents (ms2d:collect-entities-by-view-tag ownerHandle viewCode T))
+  (cond
+    ((null ents) fallbackMsPt)
+    (isDetailP
+      (setq detLayU (strcase (a2d:layer-name "DETAIL"))
+            detBnd  nil
+            geomEnts nil)
+      (foreach obj (ms2d:collect-entities-by-view-tag ownerHandle viewCode nil)
+        (if (util:live-vla-p obj)
+          (if (= (strcase (vla-get-Layer obj)) detLayU)
+            (setq detBnd (cons obj detBnd))
+            (if (/= (strcase (vla-get-Layer obj)) (strcase (a2d:layer-name "VPFRAME")))
+              (setq geomEnts (cons obj geomEnts))
+            )
+          )
+        )
+      )
+      (setq bb (if detBnd (geom:group-bbox detBnd) (if geomEnts (geom:group-bbox geomEnts) nil)))
+      (if bb
+        (list (* 0.5 (+ (car (car bb)) (car (cadr bb))))
+              (* 0.5 (+ (cadr (car bb)) (cadr (cadr bb))))
+              0.0)
+        fallbackMsPt
+      )
+    )
+    (T
+      (setq insPt nil)
+      (foreach obj ents
+        (if (and (null insPt) (util:live-vla-p obj)
+                 (= (vla-get-ObjectName obj) "AcDbBlockReference"))
+          (setq insPt (util:variant-safearray->list
+                        (vl-catch-all-apply 'vla-get-InsertionPoint (list obj))))
+        )
+      )
+      (if insPt
+        (list (float (car insPt)) (float (cadr insPt)) 0.0)
+        fallbackMsPt
+      )
+    )
+  )
+)
+
+;; Atomic two-phase retag of cached views/sections/details whose code changed (oldCode -> newCode).
+;; renameSpecs = list of (list oldCode newCode frameObj newTitle newParentTagOrNil isDetailP)
+;; Runs BEFORE dirty/new views are generated so tag/title-stealing collisions are impossible!
+(defun stage:retag-cached-views-batch (ownerHandle renameSpecs /
+                                       tagPairs spec oCode nCode fObj vTitle pTag isDet fMeta)
+  (setq tagPairs nil)
+  (foreach spec renameSpecs
+    (setq oCode (nth 0 spec)
+          nCode (nth 1 spec)
+          isDet (nth 5 spec))
+    (if (and oCode nCode (/= (strcase oCode) (strcase nCode)))
+      (progn
+        (setq tagPairs (cons (cons oCode nCode) tagPairs)
+              tagPairs (cons (cons (strcat oCode "_TITLE") (strcat nCode "_TITLE")) tagPairs))
+        (if isDet
+          (setq tagPairs (cons (cons (strcat oCode "_CALLOUT") (strcat nCode "_CALLOUT")) tagPairs))
+        )
+      )
+    )
+  )
+  (if tagPairs
+    (ms2d:retag-view-entities-batch ownerHandle (reverse tagPairs))
+  )
+  (foreach spec renameSpecs
+    (setq oCode  (nth 0 spec)
+          nCode  (nth 1 spec)
+          fObj   (nth 2 spec)
+          vTitle (nth 3 spec)
+          pTag   (nth 4 spec))
+    (if (and (util:live-vla-p fObj) (setq fMeta (a2d:read-view-meta fObj)))
+      (progn
+        (setq fMeta (subst (cons 'view-id nCode) (assoc 'view-id fMeta) fMeta))
+        (if (assoc 'view-title fMeta)
+          (setq fMeta (subst (cons 'view-title vTitle) (assoc 'view-title fMeta) fMeta))
+        )
+        (if (and pTag (assoc 'parent-tag fMeta))
+          (setq fMeta (subst (cons 'parent-tag pTag) (assoc 'parent-tag fMeta) fMeta))
+        )
+        (a2d:set-view-meta fObj fMeta)
+      )
+    )
+  )
+  (length renameSpecs)
+)
+
+;; Determine whether Paper Space <Base>_2D sheets should be refreshed during A2B / A2BR.
+(defun stage:should-rebuild-2d-sheets (forceRebuild exist2dLay obsoleteCount newCount
+                                       renumberedAny detSizeChanged viewResizedAny
+                                       viewMovedAny layoutShiftedAny cfgSheetChanged)
+  (if (or forceRebuild
+          (null exist2dLay)
+          (> obsoleteCount 0)
+          (> newCount 0)
+          renumberedAny
+          detSizeChanged
+          viewResizedAny
+          viewMovedAny
+          layoutShiftedAny
+          cfgSheetChanged)
+    T
+    nil
+  )
+)
+
+;; Compute non-overlapping 1:1 Model Space anchor for a brand-new staged view/section/detail.
+;; Appends neatly to the right of the rightmost existing view in preferRow at that row's live Y!
 (defun stage:alloc-ms-slot (existingRects preferRow baseMsX baseElevY baseTopY w1to1 h1to1 gapMS /
-                            maxX r rx2 curY)
+                            maxX foundRow rowY r rx2 curY)
   ;; existingRects = list of (list cx cy w h rowKind)
-  (setq maxX baseMsX)
+  (setq maxX     baseMsX
+        foundRow nil
+        rowY     nil)
   (foreach r existingRects
     (if (= (nth 4 r) preferRow)
       (progn
         (setq rx2 (+ (nth 0 r) (* 0.5 (nth 2 r))))
-        (if (> rx2 maxX) (setq maxX rx2))
+        (if (or (null foundRow) (> rx2 maxX))
+          (setq maxX     rx2
+                rowY     (nth 1 r)
+                foundRow T)
+        )
       )
     )
   )
-  (setq curY (if (= preferRow 'ELEV) baseElevY baseTopY))
-  (if (> maxX baseMsX)
+  (setq curY (if foundRow rowY (if (= preferRow 'ELEV) baseElevY baseTopY)))
+  (if foundRow
     (list (+ maxX gapMS (* 0.5 w1to1)) curY)
     (list (+ baseMsX (* 0.5 w1to1)) curY)
   )
 )
 
 ;; Create or incrementally update the 1:1 Model Space attributed Drawing Title block (A2D_SYM_TITLE)
-;; directly below a view. Updates "#" & "TITLE" attributes AND snaps position/scale in-place!
+;; directly below a view (zone-scoped: deduplicates extra inside-zone copies & restores 0-deg/scale).
 (defun stage:sync-view-title-block (doc mspace ownerHandle oldCode newCode titleStr
                                     msPt viewH viewScale /
                                     oldTag newTag ents o updated titleY symSc
-                                    titleU estW tgtPt curPt curSc)
+                                    titleU estW tgtPt curPt curRot curNorm curSx curSy)
   (setq oldTag  (if oldCode (strcat oldCode "_TITLE") nil)
         newTag  (strcat newCode "_TITLE")
         symSc   (/ 1.0 (max 1e-6 (float viewScale)))
@@ -1817,22 +3745,32 @@
       )
       (setq ents (ms2d:collect-entities-by-view-tag ownerHandle newTag nil))
       (foreach o ents
-        (if (= (vla-get-ObjectName o) "AcDbBlockReference")
+        (if (and (not updated) (= (vla-get-ObjectName o) "AcDbBlockReference"))
           (progn
-            (setq curSc (vl-catch-all-apply 'vla-get-XScaleFactor (list o)))
-            (if (and (numberp curSc) (<= (abs (- curSc symSc)) (* 0.01 (max 1e-4 symSc))))
+            (sym:set-block-attrs o (list (cons "#" newCode) (cons "TITLE" titleStr)))
+            (setq curPt   (util:variant-safearray->list (vl-catch-all-apply 'vla-get-InsertionPoint (list o)))
+                  curNorm (util:variant-safearray->list (vl-catch-all-apply 'vla-get-Normal (list o)))
+                  curRot  (vl-catch-all-apply 'vla-get-Rotation (list o))
+                  curSx   (vl-catch-all-apply 'vla-get-XScaleFactor (list o))
+                  curSy   (vl-catch-all-apply 'vla-get-YScaleFactor (list o)))
+            (if (or (null curPt) (> (vdist2d curPt tgtPt) 0.05)
+                    (null curNorm) (> (distance curNorm '(0.0 0.0 1.0)) 1e-4)
+                    (not (numberp curRot)) (> (abs curRot) 1e-4)
+                    (not (numberp curSx)) (> (abs (- curSx symSc)) (* 0.01 (max 1e-4 symSc)))
+                    (not (numberp curSy)) (> (abs (- curSy symSc)) (* 0.01 (max 1e-4 symSc))))
               (progn
-                (sym:set-block-attrs o (list (cons "#" newCode) (cons "TITLE" titleStr)))
-                (setq curPt (util:variant-safearray->list (vl-catch-all-apply 'vla-get-InsertionPoint (list o))))
-                (if (and curPt (> (vdist2d curPt tgtPt) 0.05))
-                  (vl-catch-all-apply 'vla-Move
-                    (list o (vlax-3d-point (float (car curPt)) (float (cadr curPt)) 0.0)
-                            (vlax-3d-point (car tgtPt) (cadr tgtPt) 0.0)))
-                )
-                (setq updated T)
+                (vl-catch-all-apply 'vla-put-Normal         (list o (vlax-3d-point 0.0 0.0 1.0)))
+                (vl-catch-all-apply 'vla-put-Rotation       (list o 0.0))
+                (vl-catch-all-apply 'vla-put-XScaleFactor   (list o symSc))
+                (vl-catch-all-apply 'vla-put-YScaleFactor   (list o symSc))
+                (vl-catch-all-apply 'vla-put-ZScaleFactor   (list o symSc))
+                (vl-catch-all-apply 'vla-put-InsertionPoint (list o (vlax-3d-point (car tgtPt) (cadr tgtPt) 0.0)))
               )
             )
+            (setq updated T)
           )
+          ;; Delete any extra duplicate title block copies strictly inside *A2D-ACTIVE-2D-ZONE*
+          (util:safe-delete o)
         )
       )
     )
@@ -1846,24 +3784,259 @@
   )
 )
 
-;; Relocate ALL Model Space entities of a staged view/section/detail to its canonical newMsPt,
-;; even if the user manually moved the view while A2D-VPFRAME was hidden!
-;; Moves named geometry blocks, XCLIPped detail blocks & border, A2D-VPFRAME + A2D_VIEW_META,
-;; and any A2D_ANNO_VIEW-tagged dimensions/leaders. Returns T if any entity or metadata moved.
-(defun stage:relocate-view-to-pt (ownerHandle viewCode newMsPt storedMsPt isDetailP oldCodeOrNil /
-                                  vpLayU detLayU dimLayU ledLayU allEnts frObjs detBndObjs geomEnts
-                                  obj layU movedAny refOldPt insPt bb curCtr dx dy
-                                  fMeta fMsPt ssAnno i aEnt aObj aOwn aView tagSet)
+;; Expand a 2D zone box (minX minY maxX maxY) to include a view centered at pt with size (vw, vh) + pad.
+(defun stage:expand-box-2d (box2d pt vw vh pad / x1 y1 x2 y2 p)
+  (if (and box2d pt)
+    (progn
+      (setq p  (if (numberp pad) (float pad) 50.0)
+            x1 (- (float (car pt))  (* 0.5 (max 10.0 (float vw))) p)
+            y1 (- (float (cadr pt)) (* 0.5 (max 10.0 (float vh))) p)
+            x2 (+ (float (car pt))  (* 0.5 (max 10.0 (float vw))) p)
+            y2 (+ (float (cadr pt)) (* 0.5 (max 10.0 (float vh))) p))
+      (list (min (nth 0 box2d) x1)
+            (min (nth 1 box2d) y1)
+            (max (nth 2 box2d) x2)
+            (max (nth 3 box2d) y2))
+    )
+    box2d
+  )
+)
+
+;; Deduplicate A2D-VPFRAME polylines inside *A2D-ACTIVE-2D-ZONE* sharing the same gizmo-handle
+;; (keeps oldest handle, deletes duplicate frames inside the zone box).
+(defun stage:dedup-view-frames-inside-zone (frames / sorted seenGH kept fr gh fObj delCnt)
+  (setq sorted
+          (vl-sort frames
+            (function (lambda (a b)
+              (< (stage:hex-to-num (vla-get-Handle (nth 0 a)))
+                 (stage:hex-to-num (vla-get-Handle (nth 0 b)))))))
+        seenGH nil
+        kept   nil
+        delCnt 0)
+  (foreach fr sorted
+    (setq fObj (nth 0 fr)
+          gh   (cdr (assoc 'gizmo-handle (nth 1 fr))))
+    (if (and gh (/= gh "") (member (strcase gh) seenGH))
+      (progn
+        (util:safe-delete fObj)
+        (setq delCnt (1+ delCnt))
+      )
+      (progn
+        (if (and gh (/= gh "")) (setq seenGH (cons (strcase gh) seenGH)))
+        (setq kept (cons fr kept))
+      )
+    )
+  )
+  (list (reverse kept) delCnt)
+)
+
+;; When a cached Elevation/Section view was MOVED OUTSIDE the 2D Zone Box (0 geometry entities
+;; remain inside *A2D-ACTIVE-2D-ZONE*, while 1+ tagged copy exists outside), leave ALL outside
+;; copies parked untouched with their exact blocks & A2D tags, and CLONE one clean managed set
+;; back into targetPt at 0 deg / 1:1 scale! Returns count of cloned entities.
+(defun stage:clone-moved-outside-view-back (ownerHandle viewCode targetPt /
+                                            allEnts sorted seenLay obj layU copyObj clonedCnt)
+  (setq allEnts   (ms2d:collect-entities-by-view-tag-all ownerHandle viewCode T)
+        clonedCnt 0)
+  (if allEnts
+    (progn
+      ;; Oldest handle first so one deterministic representative per layer role is cloned
+      (setq sorted
+              (vl-sort allEnts
+                (function (lambda (a b)
+                  (< (stage:hex-to-num (vla-get-Handle a))
+                     (stage:hex-to-num (vla-get-Handle b))))))
+            seenLay nil)
+      (foreach obj sorted
+        (if (and (util:live-vla-p obj) (= (vla-get-ObjectName obj) "AcDbBlockReference"))
+          (progn
+            (setq layU (strcase (vla-get-Layer obj)))
+            (if (not (member layU seenLay))
+              (progn
+                (setq seenLay (cons layU seenLay)
+                      copyObj (vl-catch-all-apply 'vla-Copy (list obj)))
+                (if (and copyObj (not (vl-catch-all-error-p copyObj)) (util:live-vla-p copyObj))
+                  (progn
+                    (vl-catch-all-apply 'vla-put-Normal         (list copyObj (vlax-3d-point 0.0 0.0 1.0)))
+                    (vl-catch-all-apply 'vla-put-Rotation       (list copyObj 0.0))
+                    (vl-catch-all-apply 'vla-put-XScaleFactor   (list copyObj 1.0))
+                    (vl-catch-all-apply 'vla-put-YScaleFactor   (list copyObj 1.0))
+                    (vl-catch-all-apply 'vla-put-ZScaleFactor   (list copyObj 1.0))
+                    (vl-catch-all-apply 'vla-put-InsertionPoint
+                      (list copyObj (vlax-3d-point (float (car targetPt)) (float (cadr targetPt)) 0.0)))
+                    (a2d:set-ent-view-tag copyObj ownerHandle viewCode)
+                    (setq clonedCnt (1+ clonedCnt))
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+  clonedCnt
+)
+
+;; Inspect a cached Detail cutout inside *A2D-ACTIVE-2D-ZONE*.
+;; Returns T if it was moved outside (missing inside), duplicated inside, rotated, scaled,
+;; or split apart from its A2D-DETAIL border — triggering a fast clean re-XCLIP at canonPt
+;; while leaving any outside Detail copies untouched!
+(defun stage:detail-needs-rexclip-p (ownerHandle viewCode /
+                                     vpLayU detLayU allEnts detBnds geomBlks obj layU
+                                     seenLay needReclip curNorm curRot curSx curSy curSz
+                                     bBB gBB bCtr gCtr bSpan)
   (setq vpLayU     (strcase (a2d:layer-name "VPFRAME"))
         detLayU    (strcase (a2d:layer-name "DETAIL"))
-        dimLayU    (strcase (a2d:layer-name "DIM"))
-        ledLayU    (strcase (a2d:layer-name "LEDR"))
         allEnts    (ms2d:collect-entities-by-view-tag ownerHandle viewCode nil)
-        frObjs     nil
-        detBndObjs nil
-        geomEnts   nil
-        movedAny   nil
-        refOldPt   nil)
+        detBnds    nil
+        geomBlks   nil
+        needReclip nil)
+  (foreach obj allEnts
+    (if (util:live-vla-p obj)
+      (progn
+        (setq layU (strcase (vla-get-Layer obj)))
+        (cond
+          ((= layU vpLayU)  nil)
+          ((= layU detLayU) (setq detBnds  (cons obj detBnds)))
+          (T                (setq geomBlks (cons obj geomBlks)))
+        )
+      )
+    )
+  )
+  (cond
+    ;; Missing border or clipped blocks inside the 2D Zone Box (e.g. moved outside)
+    ((or (null detBnds) (null geomBlks))
+      (setq needReclip T)
+    )
+    ;; Duplicate border(s) inside the 2D Zone Box
+    ((> (length detBnds) 1)
+      (setq needReclip T)
+    )
+    (T
+      ;; Check duplicate layer blocks or rotated/scaled clipped blocks
+      (setq seenLay nil)
+      (foreach obj geomBlks
+        (if (and (not needReclip) (= (vla-get-ObjectName obj) "AcDbBlockReference"))
+          (progn
+            (setq layU (strcase (vla-get-Layer obj)))
+            (if (member layU seenLay)
+              (setq needReclip T)
+              (setq seenLay (cons layU seenLay))
+            )
+            (setq curNorm (util:variant-safearray->list (vl-catch-all-apply 'vla-get-Normal (list obj)))
+                  curRot  (vl-catch-all-apply 'vla-get-Rotation (list obj))
+                  curSx   (vl-catch-all-apply 'vla-get-XScaleFactor (list obj))
+                  curSy   (vl-catch-all-apply 'vla-get-YScaleFactor (list obj))
+                  curSz   (vl-catch-all-apply 'vla-get-ZScaleFactor (list obj)))
+            (if (or (null curNorm) (> (distance curNorm '(0.0 0.0 1.0)) 1e-4)
+                    (not (numberp curRot)) (> (abs curRot) 1e-4)
+                    (not (numberp curSx))  (> (abs (- curSx 1.0)) 1e-4)
+                    (not (numberp curSy))  (> (abs (- curSy 1.0)) 1e-4)
+                    (not (numberp curSz))  (> (abs (- curSz 1.0)) 1e-4))
+              (setq needReclip T)
+            )
+          )
+        )
+      )
+      ;; Check whether clipped geometry was split far away from its A2D-DETAIL border
+      (if (not needReclip)
+        (progn
+          (setq bBB (geom:group-bbox detBnds)
+                gBB (geom:group-bbox geomBlks))
+          (if (and bBB gBB)
+            (progn
+              (setq bCtr  (list (* 0.5 (+ (car (car bBB)) (car (cadr bBB))))
+                                (* 0.5 (+ (cadr (car bBB)) (cadr (cadr bBB)))) 0.0)
+                    gCtr  (list (* 0.5 (+ (car (car gBB)) (car (cadr gBB))))
+                                (* 0.5 (+ (cadr (car gBB)) (cadr (cadr gBB)))) 0.0)
+                    bSpan (max 10.0 (- (car (cadr bBB)) (car (car bBB)))
+                                    (- (cadr (cadr bBB)) (cadr (car bBB)))))
+              (if (> (vdist2d bCtr gCtr) (* 0.75 bSpan))
+                (setq needReclip T)
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+  needReclip
+)
+
+;; Sweep any orphaned A2D-* entities owned by ownerHandle strictly INSIDE zoneBox
+;; whose A2D_VIEW_TAG is not in validTags (leaving A2D-STAGE, A2D-ZONE, A2D-DIM, A2D-LEDR,
+;; manual non-A2D user drawings, and ALL copies parked OUTSIDE zoneBox completely untouched!).
+(defun stage:sweep-orphan-2d-inside-zone (ownerHandle zoneBox validTags /
+                                          stageLay zoneLay dimLay ledLay ss i ent obj lay own tag validU cnt)
+  (setq cnt 0)
+  (if (and ownerHandle zoneBox)
+    (progn
+      (setq stageLay (strcase (a2d:layer-name "STAGE"))
+            zoneLay  (strcase (a2d:layer-name "ZONE"))
+            dimLay   (strcase (a2d:layer-name "DIM"))
+            ledLay   (strcase (a2d:layer-name "LEDR"))
+            validU   (mapcar 'strcase validTags)
+            ss       (ssget "_X" '((410 . "Model") (8 . "A2D-*"))))
+      (if ss
+        (progn
+          (setq i 0)
+          (while (< i (sslength ss))
+            (setq ent (ssname ss i)
+                  obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+            (if (util:live-vla-p obj)
+              (progn
+                (setq lay (strcase (vla-get-Layer obj)))
+                (if (not (member lay (list stageLay zoneLay dimLay ledLay)))
+                  (progn
+                    (setq own (sheet:get-layout-owner obj)
+                          tag (a2d:get-ent-view-tag obj))
+                    (if (and own (= (strcase own) (strcase ownerHandle))
+                             (ms2d:ent-in-zone-p obj zoneBox)
+                             (or (null tag) (not (member (strcase tag) validU))))
+                      (progn
+                        (util:safe-delete obj)
+                        (setq cnt (1+ cnt))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+            (setq i (1+ i))
+          )
+        )
+      )
+    )
+  )
+  cnt
+)
+
+;; Relocate, deduplicate (inside *A2D-ACTIVE-2D-ZONE*), and full-transform-restore ALL Model Space
+;; entities of a staged view/section/detail to its exact canonical newMsPt (0 deg, 1:1 scale)!
+;; Strictly respects *A2D-ACTIVE-2D-ZONE* so outside copied blocks stay untouched where placed.
+;; Returns: (list metaMovedP entRestoredP dupDeletedCnt)
+;;   - metaMovedP = T ONLY when storedMsPt (VPFRAME / Paper Space target) changed vs newMsPt
+;;   - entRestoredP = T when any drifted/rotated/scaled entity was snapped back to newMsPt
+;;   - dupDeletedCnt = count of duplicate copies deleted strictly inside the 2D zone box
+(defun stage:relocate-view-to-pt (ownerHandle viewCode newMsPt storedMsPt isDetailP oldCodeOrNil /
+                                  vpLayU detLayU dimLayU ledLayU allEnts frObjs detBndObjs geomEnts
+                                  obj layU metaMovedP entRestoredP dupDelCnt refOldPt
+                                  sortedBlks keptByLay blkLayU insPt curNorm curRot curSx curSy curSz
+                                  bb curCtr dx dy fMeta fMsPt keptFr
+                                  ssAnno i aEnt aObj aOwn aView tagSet)
+  (setq vpLayU       (strcase (a2d:layer-name "VPFRAME"))
+        detLayU      (strcase (a2d:layer-name "DETAIL"))
+        dimLayU      (strcase (a2d:layer-name "DIM"))
+        ledLayU      (strcase (a2d:layer-name "LEDR"))
+        allEnts      (ms2d:collect-entities-by-view-tag ownerHandle viewCode nil)
+        frObjs       nil
+        detBndObjs   nil
+        geomEnts     nil
+        metaMovedP   nil
+        entRestoredP nil
+        dupDelCnt    0
+        refOldPt     nil)
 
   (foreach obj allEnts
     (if (util:live-vla-p obj)
@@ -1878,7 +4051,7 @@
     )
   )
 
-  ;; 1. Move Geometry Entities to exact canonical newMsPt
+  ;; 1. Deduplicate inside-zone copies & full-transform-restore Geometry Entities to exact newMsPt
   (if isDetailP
     (progn
       ;; Detail piece center is anchored by its A2D-DETAIL border (fallback: geometry bbox / storedMsPt)
@@ -1898,27 +4071,61 @@
             (vl-catch-all-apply 'vla-Move
               (list obj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point dx dy 0.0)))
           )
-          (setq movedAny T)
+          (setq entRestoredP T)
         )
       )
     )
     (progn
-      ;; Elevation / Section: every named block's InsertionPoint sits strictly at the view center!
-      (foreach obj geomEnts
-        (if (= (vla-get-ObjectName obj) "AcDbBlockReference")
+      ;; Elevation / Section: deduplicate named blocks per layer role (keep oldest handle),
+      ;; and restore exact InsertionPoint = newMsPt, Normal = (0,0,1), Rotation = 0.0, Scale = (1,1,1)!
+      (setq sortedBlks
+              (vl-sort
+                (vl-remove-if-not
+                  (function (lambda (o) (= (vla-get-ObjectName o) "AcDbBlockReference")))
+                  geomEnts)
+                (function (lambda (a b)
+                  (< (stage:hex-to-num (vla-get-Handle a))
+                     (stage:hex-to-num (vla-get-Handle b))))))
+            keptByLay nil)
+      (foreach obj sortedBlks
+        (setq blkLayU (strcase (vla-get-Layer obj)))
+        (if (member blkLayU keptByLay)
+          ;; Extra duplicate block inside the 2D Zone Box -> DELETE cleanly!
           (progn
-            (setq insPt (util:variant-safearray->list (vl-catch-all-apply 'vla-get-InsertionPoint (list obj))))
-            (if insPt
+            (util:safe-delete obj)
+            (setq dupDelCnt (1+ dupDelCnt))
+          )
+          (progn
+            (setq keptByLay (cons blkLayU keptByLay)
+                  insPt     (util:variant-safearray->list (vl-catch-all-apply 'vla-get-InsertionPoint (list obj)))
+                  curNorm   (util:variant-safearray->list (vl-catch-all-apply 'vla-get-Normal (list obj)))
+                  curRot    (vl-catch-all-apply 'vla-get-Rotation (list obj))
+                  curSx     (vl-catch-all-apply 'vla-get-XScaleFactor (list obj))
+                  curSy     (vl-catch-all-apply 'vla-get-YScaleFactor (list obj))
+                  curSz     (vl-catch-all-apply 'vla-get-ZScaleFactor (list obj)))
+            (if (null insPt)   (setq insPt   '(0.0 0.0 0.0)))
+            (if (null curNorm) (setq curNorm '(0.0 0.0 1.0)))
+            (if (not (numberp curRot)) (setq curRot 0.0))
+            (if (not (numberp curSx))  (setq curSx 1.0))
+            (if (not (numberp curSy))  (setq curSy 1.0))
+            (if (not (numberp curSz))  (setq curSz 1.0))
+            (if (null refOldPt) (setq refOldPt insPt))
+            (if (or (> (vdist2d insPt newMsPt) 0.05)
+                    (> (abs (float (if (caddr insPt) (caddr insPt) 0.0))) 0.05)
+                    (> (distance curNorm '(0.0 0.0 1.0)) 1e-4)
+                    (> (abs curRot) 1e-4)
+                    (> (abs (- curSx 1.0)) 1e-4)
+                    (> (abs (- curSy 1.0)) 1e-4)
+                    (> (abs (- curSz 1.0)) 1e-4))
               (progn
-                (if (null refOldPt) (setq refOldPt insPt))
-                (if (> (vdist2d insPt newMsPt) 0.05)
-                  (progn
-                    (vl-catch-all-apply 'vla-Move
-                      (list obj (vlax-3d-point (float (car insPt)) (float (cadr insPt)) 0.0)
-                                (vlax-3d-point (float (car newMsPt)) (float (cadr newMsPt)) 0.0)))
-                    (setq movedAny T)
-                  )
-                )
+                (vl-catch-all-apply 'vla-put-Normal         (list obj (vlax-3d-point 0.0 0.0 1.0)))
+                (vl-catch-all-apply 'vla-put-Rotation       (list obj 0.0))
+                (vl-catch-all-apply 'vla-put-XScaleFactor   (list obj 1.0))
+                (vl-catch-all-apply 'vla-put-YScaleFactor   (list obj 1.0))
+                (vl-catch-all-apply 'vla-put-ZScaleFactor   (list obj 1.0))
+                (vl-catch-all-apply 'vla-put-InsertionPoint
+                  (list obj (vlax-3d-point (float (car newMsPt)) (float (cadr newMsPt)) 0.0)))
+                (setq entRestoredP T)
               )
             )
           )
@@ -1931,11 +4138,11 @@
           (setq dx (- (float (car newMsPt))  (float (car refOldPt)))
                 dy (- (float (cadr newMsPt)) (float (cadr refOldPt))))
           (foreach obj geomEnts
-            (if (/= (vla-get-ObjectName obj) "AcDbBlockReference")
+            (if (and (util:live-vla-p obj) (/= (vla-get-ObjectName obj) "AcDbBlockReference"))
               (progn
                 (vl-catch-all-apply 'vla-Move
                   (list obj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point dx dy 0.0)))
-                (setq movedAny T)
+                (setq entRestoredP T)
               )
             )
           )
@@ -1944,40 +4151,50 @@
     )
   )
 
-  ;; 2. Move A2D-VPFRAME Polyline(s) & Sync A2D_VIEW_META ms-center
+  ;; 2. Deduplicate & Sync A2D-VPFRAME Polyline + A2D_VIEW_META ms-center
+  (setq keptFr nil)
   (foreach obj frObjs
-    (setq bb     (geom:get-bbox obj)
-          curCtr (if bb
-                   (list (* 0.5 (+ (car (car bb)) (car (cadr bb))))
-                         (* 0.5 (+ (cadr (car bb)) (cadr (cadr bb))))
-                         0.0)
-                   storedMsPt))
-    (if (and curCtr (> (vdist2d curCtr newMsPt) 0.05))
+    (if keptFr
       (progn
-        (vl-catch-all-apply 'vla-Move
-          (list obj (vlax-3d-point (float (car curCtr)) (float (cadr curCtr)) 0.0)
-                    (vlax-3d-point (float (car newMsPt)) (float (cadr newMsPt)) 0.0)))
-        (setq movedAny T)
+        (util:safe-delete obj)
+        (setq dupDelCnt (1+ dupDelCnt))
       )
-    )
-    (setq fMeta (a2d:read-view-meta obj))
-    (if fMeta
       (progn
-        (setq fMsPt (cdr (assoc 'ms-center fMeta)))
-        (if (or (null fMsPt) (> (vdist2d fMsPt newMsPt) 0.05))
+        (setq keptFr obj
+              bb     (geom:get-bbox obj)
+              curCtr (if bb
+                       (list (* 0.5 (+ (car (car bb)) (car (cadr bb))))
+                             (* 0.5 (+ (cadr (car bb)) (cadr (cadr bb))))
+                             0.0)
+                       storedMsPt))
+        (if (and curCtr (> (vdist2d curCtr newMsPt) 0.05))
           (progn
-            (a2d:set-view-meta obj
-              (subst (cons 'ms-center (list (float (car newMsPt)) (float (cadr newMsPt)) 0.0))
-                     (assoc 'ms-center fMeta)
-                     fMeta))
-            (setq movedAny T)
+            (vl-catch-all-apply 'vla-Move
+              (list obj (vlax-3d-point (float (car curCtr)) (float (cadr curCtr)) 0.0)
+                        (vlax-3d-point (float (car newMsPt)) (float (cadr newMsPt)) 0.0)))
+            (setq entRestoredP T)
+          )
+        )
+        (setq fMeta (a2d:read-view-meta obj))
+        (if fMeta
+          (progn
+            (setq fMsPt (cdr (assoc 'ms-center fMeta)))
+            (if (or (null fMsPt) (> (vdist2d fMsPt newMsPt) 0.05))
+              (progn
+                (a2d:set-view-meta obj
+                  (subst (cons 'ms-center (list (float (car newMsPt)) (float (cadr newMsPt)) 0.0))
+                         (assoc 'ms-center fMeta)
+                         fMeta))
+                (setq metaMovedP T)
+              )
+            )
           )
         )
       )
     )
   )
 
-  ;; 3. Move any A2D_ANNO_VIEW-tagged dimensions/leaders owned by this view along with it
+  ;; 3. Move any inside-zone A2D_ANNO_VIEW-tagged dimensions/leaders owned by this view along with it
   (if (and refOldPt (> (vdist2d refOldPt newMsPt) 0.05))
     (progn
       (setq dx     (- (float (car newMsPt))  (float (car refOldPt)))
@@ -1993,7 +4210,7 @@
           (while (< i (sslength ssAnno))
             (setq aEnt (ssname ssAnno i)
                   aObj (vl-catch-all-apply 'vlax-ename->vla-object (list aEnt)))
-            (if (util:live-vla-p aObj)
+            (if (and (util:live-vla-p aObj) (ms2d:ent-in-zone-p aObj *A2D-ACTIVE-2D-ZONE*))
               (progn
                 (setq aOwn  (sheet:get-layout-owner aObj)
                       aView (a2d:get-anno-view aObj))
@@ -2016,11 +4233,11 @@
     )
   )
 
-  ;; Ensure Paper Space sheet sync triggers whenever stored ms-center differed from canonical newMsPt
+  ;; Trigger Paper Space sheet sync ONLY when stored ms-center differed from canonical newMsPt!
   (if (and storedMsPt (> (vdist2d storedMsPt newMsPt) 0.05))
-    (setq movedAny T)
+    (setq metaMovedP T)
   )
-  movedAny
+  (list metaMovedP entRestoredP dupDelCnt)
 )
 
 ;; Compute optimal engineering scale & pack ALL live staged views (E01.., S01.., D01..)
@@ -2213,9 +4430,14 @@
 )
 
 ;; Process a single staged assembly with Smart Incremental Diffing + Embedded Section XCLIP Detailing
-(defun stage:build-single-assembly (doc mspace ownerHandle rawName membersCsv usedBases scratchLay /
+;;   - Enforces the 3D-anchored Canonical Grid on BOTH A2B and A2BR (cached views stay cached!).
+;;   - Strictly zone-scoped to the assembly's 2D Canonical Grid Zone Box so copies placed OUTSIDE
+;;     remain parked untouched with their exact same blocks & A2D tags (auto-updating on rebuild/R2L!).
+;;   - Draws/updates the Three-Level Zone Boxes on layer A2D-ZONE (multi-colored, hidden by default).
+(defun stage:build-single-assembly (doc mspace ownerHandle rawName membersCsv usedBases scratchLay forceRebuild /
                                     tStart tEnd elapsed ents asmBB minP maxP center3d
                                     spanX spanY spanZ maxSpan baseName blkPrefix sfx lay3dName
+                                    prev2dZone rawFrames dedupFrRes existingFrames builtHandles
                                     rawViews rawSecs rawDets
                                     sortedViews sortedSecs sortedDets
                                     usedDefNames normViews normSecs normDets
@@ -2223,29 +4445,39 @@
                                     secMap secSigMap secEntry secXf secMeta secP0 secX secY secZ secHW secHH secCode secColIdx
                                     pHandle bestSec bestDist dP0 proj sDist snapRes
                                     localU localV effHW effHH shape mag
-                                    existingFrames frameByGizmo fr fMeta gh
-                                    asmSig targetScale estSc needSolprof blkRenPairs
+                                    frameByGizmo cachedFrameByGizmo dirtyAnchorByGizmo fr fMeta gh
+                                    allNormItems itemByGizmo retagSpecs liveCtr oldAnchor isDetF
+                                    hasInsideGeom clonedBackCnt detDirtyP
+                                    stepLinkInfo asmSig sig3d targetScale estSc needSolprof blkRenPairs
+                                    preLockedLayers
                                     decomp allTemp solids others featData features totalVol shapeStats
                                     wantHandles obsoleteCount cachedCount rebuiltCount newCount
-                                    renumberedAny detSizeChanged layoutShiftedAny
+                                    restored2dCount dup2dDelCount orphanDelCnt relocRes
+                                    renumberedAny detSizeChanged viewResizedAny viewMovedAny layoutShiftedAny
                                     nonDetFr uScale middleGap titleDrop estIsoH topEstH globalMinY
                                     topMaxH elevMaxH curTopX curElevX canonPt updatedViews updatedSecs
-                                    isTopRow detW detH
+                                    isTopRow detW detH validTags new2dZone
                                     existRects r o baseMsX baseElevY baseTopY gapMS
-                                    liveViews liveSecs liveDets item exFr exMeta oldMsPt oldCode
+                                    liveViews liveSecs liveDets item exFr exMeta oldMsPt oldVw oldVh oldCode isCached
                                     vEnts dims vw vh shX shY basis msPt vTitle fObj
                                     secSpec secMS secEnts parentEntry pMeta pMsPt pShiftX pShiftY
                                     srcPtOnSec detMeta bObj txtObj callTag
                                     frontView topView fCtr tCtr fSh tSh secInfo ax
-                                    exist2dLay needSheetRebuild sheetRes createdLayouts
+                                    exist2dLay exist3dLay prev3dSig needSheetRebuild need3dRebuild layStatus
+                                    sheetRes createdLayouts
                                     cfgScopeRes cfgSheetChanged buildRes
                                     lay3dObj lay3dBlk sw sh ml mo tbh ux1 uy1 ux2 uy2 vpGap vpW vpH
-                                    heroDir rearDir top3dDir xrayDir vsPrim sLay)
+                                    heroDir rearDir top3dDir xrayDir vsPrim sLay
+                                    frMinX frMinY frMaxX frMaxY padInit)
   (setq tStart          (* 86400.0 (getvar "TDUSRTIMER"))
         ents            (stage:resolve-assembly-ents ownerHandle membersCsv)
         cfgScopeRes     (if (fboundp 'a2d:cfg-apply-scoped) (a2d:cfg-apply-scoped doc ownerHandle) (list nil nil))
         cfgSheetChanged (cadr cfgScopeRes)
-        buildRes        nil)
+        preLockedLayers nil
+        buildRes        nil
+        restored2dCount 0
+        dup2dDelCount   0
+        orphanDelCnt    0)
   (if (null ents)
     (progn
       (princ (strcat "\n[A2D-BUILD WARN] Source 3D geometry for [" rawName "] no longer exists. Skipping."))
@@ -2267,32 +4499,65 @@
                 lay3dName (strcat baseName "_3D"))
           (if (or (null sfx) (= sfx "")) (setq sfx "_2D"))
 
-          ;; 1. Collect all live 3D gizmos for this assembly
+          ;; 0. Unlock any locked layers (e.g. R2L LOCK=YES) so block & view cleanup NEVER fails silently!
+          (setq preLockedLayers (stage:unlock-all-layers doc)
+                *A2D-BUILD-LOCKED-LAYERS* preLockedLayers)
+
+          ;; 0B. Resolve previous Outer 2D Canonical Grid Zone Box so all deletions/dedup/relocations
+          ;;     operate strictly INSIDE the 2D zone box — leaving outside copied blocks untouched!
+          (setq *A2D-ACTIVE-2D-ZONE* nil
+                prev2dZone           (stage:read-owner-2d-zone-box ownerHandle))
+          (if (null prev2dZone)
+            (progn
+              (setq rawFrames (a2d:collect-view-frames ownerHandle))
+              (if rawFrames
+                (progn
+                  (setq frMinX nil frMinY nil frMaxX nil frMaxY nil
+                        padInit (max 250.0 (* 0.5 maxSpan)))
+                  (foreach fr rawFrames
+                    (setq frMinX (if frMinX (min frMinX (nth 2 fr)) (nth 2 fr))
+                          frMinY (if frMinY (min frMinY (nth 3 fr)) (nth 3 fr))
+                          frMaxX (if frMaxX (max frMaxX (nth 4 fr)) (nth 4 fr))
+                          frMaxY (if frMaxY (max frMaxY (nth 5 fr)) (nth 5 fr)))
+                  )
+                  (if frMinX
+                    (setq prev2dZone (list (- frMinX padInit) (- frMinY padInit)
+                                           (+ frMaxX padInit) (+ frMaxY padInit)))
+                  )
+                )
+              )
+            )
+          )
+          (setq *A2D-ACTIVE-2D-ZONE* prev2dZone)
+
+          ;; 1. Collect & deduplicate existing 1:1 MS view frames INSIDE prev2dZone FIRST so copy-stable
+          ;;    sorting keeps original built gizmos pinned to their existing codes!
+          (setq dedupFrRes     (stage:dedup-view-frames-inside-zone (a2d:collect-view-frames ownerHandle))
+                existingFrames (nth 0 dedupFrRes)
+                dup2dDelCount  (+ dup2dDelCount (nth 1 dedupFrRes))
+                builtHandles   nil)
+          (foreach fr existingFrames
+            (setq gh (cdr (assoc 'gizmo-handle (nth 1 fr))))
+            (if (and gh (/= gh "")) (setq builtHandles (cons gh builtHandles)))
+          )
+
+          ;; Collect all live 3D gizmos for this assembly
           (setq rawViews (stage:collect-gizmos ownerHandle "VIEW")
                 rawSecs  (stage:collect-gizmos ownerHandle "SECTION")
                 rawDets  (stage:collect-gizmos ownerHandle "DETAIL"))
 
-          ;; 2. Sort & Sequentially Renumber Surviving Gizmos (E01.., S01.., D01..)
-          ;;    and sync updated codes/colors back onto 3D gizmos (handling COPY duplicates!)
-          (setq sortedViews
-            (util:sort-by rawViews
-              (function (lambda (x / m)
-                (setq m (cdr (assoc 'meta x)))
-                (+ (* 1000 (stage:view-canonical-rank (cdr (assoc 'view-key m))))
-                   (stage:parse-code-num (cdr (assoc 'code m))))))
-              nil))
-          (setq sortedSecs
-            (util:sort-by rawSecs
-              (function (lambda (x / m)
-                (setq m (cdr (assoc 'meta x)))
-                (stage:parse-code-num (cdr (assoc 'code m)))))
-              nil))
+          ;; 2. Copy-Stable Sort & Sequential Numbering (E01.., S01.., D01..)
+          ;;    Existing built gizmos ALWAYS sort before new COPY duplicates!
+          (setq sortedViews (stage:sort-gizmos-stable rawViews builtHandles T)
+                sortedSecs  (stage:sort-gizmos-stable rawSecs  builtHandles nil))
 
-          (setq usedDefNames nil
-                renumberedAny nil
+          (setq usedDefNames   nil
+                renumberedAny  nil
                 detSizeChanged nil
-                normViews nil
-                vIdx 1)
+                viewResizedAny nil
+                viewMovedAny   nil
+                normViews      nil
+                vIdx           1)
           (foreach g sortedViews
             (setq obj  (cdr (assoc 'obj g))
                   h    (cdr (assoc 'handle g))
@@ -2328,13 +4593,13 @@
           ;; Normalize & Sync Section Planes (S01, S02...)
           (setq normSecs nil secMap nil sIdx 1)
           (foreach g sortedSecs
-            (setq obj     (cdr (assoc 'obj g))
-                  h       (cdr (assoc 'handle g))
-                  meta    (cdr (assoc 'meta g))
-                  xf      (cdr (assoc 'xform g))
-                  code    (stage:fmt-code "S" sIdx)
+            (setq obj       (cdr (assoc 'obj g))
+                  h         (cdr (assoc 'handle g))
+                  meta      (cdr (assoc 'meta g))
+                  xf        (cdr (assoc 'xform g))
+                  code      (stage:fmt-code "S" sIdx)
                   secColIdx (1- sIdx)
-                  secSpec (stage:xform-to-sec-spec code xf maxSpan))
+                  secSpec   (stage:xform-to-sec-spec code xf maxSpan))
             (if (or (/= (strcase (cdr (assoc 'code meta))) code)
                     (/= (cdr (assoc 'color-idx meta)) secColIdx)
                     (member (strcase (vla-get-Name obj)) usedDefNames))
@@ -2365,21 +4630,16 @@
           (setq normSecs (reverse normSecs))
 
           ;; Normalize, Snap & Embed Detail Frames strictly on their Parent Section Plane surface!
-          (setq sortedDets
-            (util:sort-by rawDets
-              (function (lambda (x / m)
-                (setq m (cdr (assoc 'meta x)))
-                (stage:parse-code-num (cdr (assoc 'code m)))))
-              nil))
+          (setq sortedDets (stage:sort-gizmos-stable rawDets builtHandles nil))
           (setq normDets nil dIdx 1)
           (foreach g sortedDets
-            (setq obj     (cdr (assoc 'obj g))
-                  h       (cdr (assoc 'handle g))
-                  meta    (cdr (assoc 'meta g))
-                  xf      (cdr (assoc 'xform g))
-                  dP0     (cdr (assoc 'p0 xf))
-                  pHandle (cdr (assoc 'parent-handle meta))
-                  bestSec (cdr (assoc pHandle secMap))
+            (setq obj      (cdr (assoc 'obj g))
+                  h        (cdr (assoc 'handle g))
+                  meta     (cdr (assoc 'meta g))
+                  xf       (cdr (assoc 'xform g))
+                  dP0      (cdr (assoc 'p0 xf))
+                  pHandle  (cdr (assoc 'parent-handle meta))
+                  bestSec  (cdr (assoc pHandle secMap))
                   bestDist 1e30)
             (if bestSec
               (progn
@@ -2467,16 +4727,22 @@
           )
           (setq normDets (reverse normDets))
 
-          ;; 3. Build Canonical State Signatures & Diff Against Existing 1:1 MS Frames!
-          (setq asmSig (strcat (stage:vec-sig minP 1) "|" (stage:vec-sig maxP 1)
+          ;; 3. Build Canonical State Signatures & Atomic Stage-1 Pre-Pass!
+          ;;    Uses translation-invariant 3D extents + orientation/scale (and origin-relative section p0)
+          ;;    so A2ORG shifts the 3D origin & 2D Canonical Grid with ZERO SOLPROF/ACIS regeneration!
+          (setq stepLinkInfo (stage:read-step-link ownerHandle)
+                sig3d  (strcat (stage:vec-sig (v- maxP minP) 1)
+                               (stage:assembly-xform-sig ents)
                                "|N" (itoa (length ents))
+                               (if (and stepLinkInfo (cdr (assoc 'rev-stamp stepLinkInfo)))
+                                 (strcat "|SL" (cdr (assoc 'rev-stamp stepLinkInfo)))
+                                 ""))
+                asmSig (strcat sig3d
                                "|H" (itoa (a2d:cfg 'show-hidden))
                                "|C" (strcase (vl-princ-to-string (a2d:cfg 'color-mode)))
-                               "|P" (strcase (vl-princ-to-string (a2d:cfg 'hatch-pattern)))
-                               "|S" (stage:round-str (a2d:cfg 'hatch-scale-mm) 2)
                                "|EF" (itoa (a2d:cfg-or 'enable-elev-fill 1))
                                "|EM" (strcase (vl-princ-to-string (a2d:cfg-or 'elev-fill-mode "OCCLUDED")))
-                               "|B3"))
+                               "|B5"))
 
           ;; Attach exact sig to every View, Section, and Detail (Detail embeds parent Section's sig!)
           (setq normViews
@@ -2486,9 +4752,10 @@
               normViews))
           (setq normSecs
             (mapcar
-              (function (lambda (it / xf)
-                (setq xf (cdr (assoc 'xform it)))
-                (cons (cons 'sig (strcat "S|" (stage:vec-sig (cdr (assoc 'p0 xf)) 1)
+              (function (lambda (it / xf relP0)
+                (setq xf    (cdr (assoc 'xform it))
+                      relP0 (v- (cdr (assoc 'p0 xf)) center3d))
+                (cons (cons 'sig (strcat "S|" (stage:vec-sig relP0 1)
                                          "|" (stage:vec-sig (cdr (assoc 'z-ax xf)) 4)
                                          "|" asmSig))
                       it)))
@@ -2510,38 +4777,142 @@
                       it)))
               normDets))
 
-          ;; Map existing 1:1 MS view frames by gizmo-handle
-          (setq existingFrames (a2d:collect-view-frames ownerHandle)
-                frameByGizmo   nil
-                wantHandles    (append (mapcar (function (lambda (x) (cdr (assoc 'gizmo-handle x)))) normViews)
-                                       (mapcar (function (lambda (x) (cdr (assoc 'gizmo-handle x)))) normSecs)
-                                       (mapcar (function (lambda (x) (cdr (assoc 'gizmo-handle x)))) normDets))
-                obsoleteCount  0
-                existRects     nil)
+          ;; Build gizmo-handle -> live item lookup across all Views, Sections, and Details
+          (setq allNormItems       (append normViews normSecs normDets)
+                itemByGizmo        (mapcar (function (lambda (x) (cons (cdr (assoc 'gizmo-handle x)) x))) allNormItems)
+                wantHandles        (mapcar 'car itemByGizmo)
+                cachedFrameByGizmo nil
+                dirtyAnchorByGizmo nil
+                obsoleteCount      0
+                existRects         nil
+                blkRenPairs        nil
+                retagSpecs         nil)
 
-          (foreach fr existingFrames
-            (setq fMeta (nth 1 fr)
-                  gh    (cdr (assoc 'gizmo-handle fMeta)))
-            (if (and gh (/= gh "") (member gh wantHandles))
-              (progn
-                (setq frameByGizmo (cons (cons gh fr) frameByGizmo)
-                      existRects   (cons (list (car (cdr (assoc 'ms-center fMeta)))
-                                               (cadr (cdr (assoc 'ms-center fMeta)))
-                                               (cdr (assoc 'view-w fMeta))
-                                               (cdr (assoc 'view-h fMeta))
-                                               (if (or (= (cdr (assoc 'plane-mode fMeta)) "DETAIL")
-                                                       (member (strcase (cdr (assoc 'plane-mode fMeta))) '("TOP" "BOTTOM" "ISO" "SEC_Z")))
-                                                 'TOP 'ELEV))
-                                         existRects))
+          ;; STAGE 1 PRE-PASS: Cleanly separate A2BR nuclear sweep vs A2B collision-free incremental diff!
+          (if forceRebuild
+            ;; A2BR: Wipe ALL owned non-A2D-STAGE Model Space outputs (views, frames, titles, cutlines,
+            ;; callouts, orphaned blocks, and A2D-* dims/leaders), preserving non-A2D user entities & A2D-STAGE!
+            (progn
+              (ms2d:delete-all-owner-2d-outputs ownerHandle)
+              (setq existingFrames nil)
+            )
+            ;; A2B Incremental Pre-Pass:
+            ;;   (a) Delete all Obsolete frames & entities (deleted gizmos)
+            ;;   (b) For Dirty frames: record live MS center + oldVw/oldVh, THEN delete old entities upfront
+            ;;   (c) For Cache Hits: collect block-def renames & tag/title renames and execute ATOMICALLY!
+            (progn
+              (foreach fr existingFrames
+                (setq fMeta  (nth 1 fr)
+                      gh     (cdr (assoc 'gizmo-handle fMeta))
+                      oldCode (cdr (assoc 'view-id fMeta))
+                      isDetF (= (strcase (vl-princ-to-string (cdr (assoc 'plane-mode fMeta)))) "DETAIL")
+                      item   (if (and gh (/= gh "")) (cdr (assoc gh itemByGizmo)) nil))
+                (cond
+                  ;; Obsolete / deleted gizmo or legacy non-staged frame -> delete cleanly
+                  ((null item)
+                    (ms2d:delete-entities-by-view-tag ownerHandle oldCode)
+                    (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_TITLE"))
+                    (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_CUTLINE"))
+                    (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_CALLOUT"))
+                    (util:safe-delete (nth 0 fr))
+                    (setq obsoleteCount (1+ obsoleteCount))
+                  )
+                  ;; Check sig match -> handle inside-zone cache hit OR moved-outside clone-back!
+                  ((= (cdr (assoc 'sig fMeta)) (cdr (assoc 'sig item)))
+                    (setq hasInsideGeom (ms2d:collect-entities-by-view-tag ownerHandle oldCode (not isDetF))
+                          detDirtyP     nil)
+                    ;; If an Elevation/Section was MOVED outside prev2dZone (0 inside, 1+ outside),
+                    ;; leave the outside blocks parked untouched with their tags AND clone a managed copy back!
+                    (if (and (not isDetF) (null hasInsideGeom))
+                      (progn
+                        (setq clonedBackCnt
+                          (stage:clone-moved-outside-view-back ownerHandle oldCode (cdr (assoc 'ms-center fMeta))))
+                        (if (> clonedBackCnt 0)
+                          (setq hasInsideGeom   (ms2d:collect-entities-by-view-tag ownerHandle oldCode T)
+                                restored2dCount (1+ restored2dCount))
+                        )
+                      )
+                    )
+                    ;; If a Detail inside prev2dZone was moved outside, duplicated, rotated, scaled, or split,
+                    ;; cleanly re-XCLIP it from parent Section in Phase D (leaving outside Detail copies untouched!)
+                    (if isDetF
+                      (setq detDirtyP (stage:detail-needs-rexclip-p ownerHandle oldCode))
+                    )
+                    (if (and hasInsideGeom (not detDirtyP))
+                      (progn
+                        (setq liveCtr (cdr (assoc 'ms-center fMeta))
+                              cachedFrameByGizmo (cons (cons gh (list fr liveCtr)) cachedFrameByGizmo)
+                              existRects (cons (list (car liveCtr)
+                                                     (cadr liveCtr)
+                                                     (cdr (assoc 'view-w fMeta))
+                                                     (cdr (assoc 'view-h fMeta))
+                                                     (if (or isDetF
+                                                             (member (strcase (cdr (assoc 'plane-mode fMeta))) '("TOP" "BOTTOM" "ISO" "SEC_Z")))
+                                                       'TOP 'ELEV))
+                                               existRects))
+                        (if (and (not isDetF) (/= (strcase oldCode) (strcase (cdr (assoc 'code item)))))
+                          (setq blkRenPairs
+                            (append blkRenPairs
+                              (ms2d:collect-view-block-rename-pairs
+                                ownerHandle oldCode (cdr (assoc 'code item)) blkPrefix (cdr (assoc 'view-title item)))))
+                        )
+                        (if (or (/= (strcase oldCode) (strcase (cdr (assoc 'code item))))
+                                (and isDetF
+                                     (/= (strcase (vl-princ-to-string (cdr (assoc 'parent-tag fMeta))))
+                                         (strcase (cdr (assoc 'parent-code item))))))
+                          (progn
+                            (setq renumberedAny T)
+                            (setq retagSpecs
+                              (cons (list oldCode
+                                          (cdr (assoc 'code item))
+                                          (nth 0 fr)
+                                          (cdr (assoc 'view-title item))
+                                          (if isDetF (cdr (assoc 'parent-code item)) nil)
+                                          isDetF)
+                                    retagSpecs))
+                          )
+                        )
+                      )
+                      ;; Geometry missing inside zone (and not recoverable by clone) or corrupted Detail -> Dirty
+                      (progn
+                        (if detDirtyP (setq restored2dCount (1+ restored2dCount)))
+                        (setq liveCtr (cdr (assoc 'ms-center fMeta))
+                              dirtyAnchorByGizmo
+                                (cons (cons gh (list liveCtr
+                                                     (float (cdr (assoc 'view-w fMeta)))
+                                                     (float (cdr (assoc 'view-h fMeta)))
+                                                     oldCode))
+                                      dirtyAnchorByGizmo))
+                        (ms2d:delete-entities-by-view-tag ownerHandle oldCode)
+                        (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_TITLE"))
+                        (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_CALLOUT"))
+                        (util:safe-delete (nth 0 fr))
+                      )
+                    )
+                  )
+                  ;; Dirty (gizmo moved/rotated/flipped/STEP-replaced):
+                  ;; Capture stored ms-center & old size, THEN wipe inside-zone entities upfront!
+                  (T
+                    (setq liveCtr (cdr (assoc 'ms-center fMeta))
+                          dirtyAnchorByGizmo
+                            (cons (cons gh (list liveCtr
+                                                 (float (cdr (assoc 'view-w fMeta)))
+                                                 (float (cdr (assoc 'view-h fMeta)))
+                                                 oldCode))
+                                  dirtyAnchorByGizmo))
+                    (ms2d:delete-entities-by-view-tag ownerHandle oldCode)
+                    (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_TITLE"))
+                    (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_CALLOUT"))
+                    (util:safe-delete (nth 0 fr))
+                  )
+                )
               )
-              (progn
-                ;; Obsolete / deleted gizmo (or legacy non-staged frame) -> surgically delete ONLY its entities!
-                (ms2d:delete-entities-by-view-tag ownerHandle (cdr (assoc 'view-id fMeta)))
-                (ms2d:delete-entities-by-view-tag ownerHandle (strcat (cdr (assoc 'view-id fMeta)) "_TITLE"))
-                (ms2d:delete-entities-by-view-tag ownerHandle (strcat (cdr (assoc 'view-id fMeta)) "_CUTLINE"))
-                (ms2d:delete-entities-by-view-tag ownerHandle (strcat (cdr (assoc 'view-id fMeta)) "_CALLOUT"))
-                (util:safe-delete (nth 0 fr))
-                (setq obsoleteCount (1+ obsoleteCount))
+              ;; Execute atomic two-phase block def renames & tag/title/callout retags BEFORE building anything new!
+              (if blkRenPairs
+                (draft:rename-block-defs-batch doc blkRenPairs)
+              )
+              (if retagSpecs
+                (stage:retag-cached-views-batch ownerHandle (reverse retagSpecs))
               )
             )
           )
@@ -2549,21 +4920,18 @@
           ;; Determine whether ANY View or Section actually needs SOLPROF / ACIS re-projection!
           (setq needSolprof nil)
           (foreach item (append normViews normSecs)
-            (setq exFr (cdr (assoc (cdr (assoc 'gizmo-handle item)) frameByGizmo)))
-            (if (or (null exFr)
-                    (/= (cdr (assoc 'sig (nth 1 exFr))) (cdr (assoc 'sig item)))
-                    (null (ms2d:collect-entities-by-view-tag ownerHandle (cdr (assoc 'view-id (nth 1 exFr))) T)))
+            (if (null (assoc (cdr (assoc 'gizmo-handle item)) cachedFrameByGizmo))
               (setq needSolprof T)
             )
           )
 
           ;; Baseline 1:1 Model Space origin (below all 3D geometry in -Y, matching A2D middle-gap formula)
-          ;; Estimate realistic sheet scale up front (or reuse existing non-detail cached scale) so
-          ;; 1:1 section hatch patterns and cutline/callout text heights match the printed sheet!
-          (setq nonDetFr    (car (vl-remove-if
-                                   (function (lambda (f)
-                                     (= (strcase (vl-princ-to-string (cdr (assoc 'plane-mode (nth 1 f))))) "DETAIL")))
-                                   existingFrames))
+          (setq nonDetFr    (if forceRebuild
+                              nil
+                              (car (vl-remove-if
+                                     (function (lambda (f)
+                                       (= (strcase (vl-princ-to-string (cdr (assoc 'plane-mode (nth 1 f))))) "DETAIL")))
+                                     existingFrames)))
                 estSc       (layout:snap-eng-scale
                               (min (/ (* 0.34 (a2d:cfg 'sheet-w)) (max 1.0 maxSpan))
                                    (/ (* 0.34 (a2d:cfg 'sheet-h)) (max 1.0 maxSpan))))
@@ -2580,16 +4948,25 @@
                 titleDrop   (* 18.0 uScale)
                 estIsoH     (+ (* 0.42 (+ spanX spanY)) (* 0.82 spanZ))
                 topEstH     (max spanY spanZ estIsoH)
-                globalMinY  (if *A2D-GLOBAL-MIN3D-Y* *A2D-GLOBAL-MIN3D-Y* (cadr minP))
-                baseMsX     (if *A2D-MS2D-NEXT-X* (max (car minP) *A2D-MS2D-NEXT-X*) (car minP))
+                globalMinY  (cadr minP)
+                baseMsX     (car minP)
                 baseTopY    (- globalMinY middleGap (* 0.5 topEstH))
                 baseElevY   (- baseTopY (* 0.5 topEstH) titleDrop gapMS (* 0.5 spanZ))
                 layoutShiftedAny nil)
 
-          ;; Lazy-clone 3D geometry & create scratch viewport ONLY if SOLPROF/ACIS is needed!
+          ;; Determine if <Base>_3D sheet needs rebuild (first build, A2BR, or 3D STEP model changed!)
+          (setq exist3dLay    (sheet:find-layout lay3dName)
+                prev3dSig     (if exist3dLay (sheet:get-layout-3d-sig exist3dLay) nil)
+                need3dRebuild (and (= (a2d:cfg 'enable-3d-sheet) 1)
+                                   (or forceRebuild
+                                       (null exist3dLay)
+                                       (null prev3dSig)
+                                       (/= prev3dSig sig3d))))
+
+          ;; Lazy-clone 3D geometry & create scratch viewport ONLY if SOLPROF/ACIS or 3D sheet is needed!
           (setq allTemp nil solids nil others nil features nil
                 shapeStats (list (cons 'elongation 1.0) (cons 'flatness 1.0) (cons 'entropy 0.0) (cons 'fill-density 0.65)))
-          (if (or needSolprof (null (sheet:find-layout lay3dName)))
+          (if (or needSolprof forceRebuild need3dRebuild)
             (progn
               (setq decomp   (geom:clone-and-explode-input doc ents (a2d:cfg 'max-explode-depth))
                     allTemp  (car decomp)
@@ -2615,74 +4992,44 @@
 
           (setq cachedCount 0 rebuiltCount 0 newCount 0)
 
-          ;; Atomic in-place rename of cached named block definitions when views/sections renumber
-          ;; (e.g. E02 -> E01 or swaps E01 <-> E02) so block names always match live callout codes.
-          (setq blkRenPairs nil)
-          (foreach item (append normViews normSecs)
-            (setq exFr   (cdr (assoc (cdr (assoc 'gizmo-handle item)) frameByGizmo))
-                  exMeta (if exFr (nth 1 exFr) nil))
-            (if (and exFr (= (cdr (assoc 'sig exMeta)) (cdr (assoc 'sig item))))
-              (setq blkRenPairs
-                (append blkRenPairs
-                  (ms2d:collect-view-block-rename-pairs
-                    ownerHandle
-                    (cdr (assoc 'view-id exMeta))
-                    (cdr (assoc 'code item))
-                    blkPrefix
-                    (cdr (assoc 'view-title item)))))
-            )
-          )
-          (if blkRenPairs
-            (draft:rename-block-defs-batch doc blkRenPairs)
-          )
-
           ;; ----------------------------------------------------------------
           ;; PHASE A: Build or Reuse Elevation Views (E01, E02...)
           ;; ----------------------------------------------------------------
           (setq liveViews nil)
           (foreach item normViews
-            (setq gh     (cdr (assoc 'gizmo-handle item))
-                  code   (cdr (assoc 'code item))
-                  vKey   (cdr (assoc 'view-key item))
-                  vdir   (cdr (assoc 'vdir item))
-                  vTitle (cdr (assoc 'view-title item))
-                  exFr   (cdr (assoc gh frameByGizmo))
-                  exMeta (if exFr (nth 1 exFr) nil))
-            (if (and exFr
-                     (= (cdr (assoc 'sig exMeta)) (cdr (assoc 'sig item)))
-                     (ms2d:collect-entities-by-view-tag ownerHandle (cdr (assoc 'view-id exMeta)) T))
-              ;; CACHE HIT! Zero SOLPROF!
+            (setq gh        (cdr (assoc 'gizmo-handle item))
+                  code      (cdr (assoc 'code item))
+                  vKey      (cdr (assoc 'view-key item))
+                  vdir      (cdr (assoc 'vdir item))
+                  vTitle    (cdr (assoc 'view-title item))
+                  exFr      (cdr (assoc gh cachedFrameByGizmo))
+                  oldAnchor (cdr (assoc gh dirtyAnchorByGizmo)))
+            (if exFr
+              ;; CACHE HIT! Already atomically retagged in Stage 1 — Phase B2 snaps to canonical grid!
               (progn
-                (setq oldCode (cdr (assoc 'view-id exMeta)))
-                (if (/= (strcase oldCode) (strcase code))
-                  (progn
-                    (ms2d:retag-view-entities ownerHandle oldCode code)
-                    (a2d:set-view-meta (nth 0 exFr)
-                      (subst (cons 'view-title vTitle) (assoc 'view-title exMeta)
-                        (subst (cons 'view-id code) (assoc 'view-id exMeta) exMeta)))
-                  )
-                )
+                (setq fObj    (nth 0 (nth 0 exFr))
+                      exMeta  (a2d:read-view-meta fObj)
+                      liveCtr (cdr (assoc 'ms-center exMeta)))
                 (setq cachedCount (1+ cachedCount)
                       liveViews (cons (append item
-                                        (list (cons 'ms-center (cdr (assoc 'ms-center exMeta)))
-                                              (cons 'view-w    (cdr (assoc 'view-w exMeta)))
-                                              (cons 'view-h    (cdr (assoc 'view-h exMeta)))
+                                        (list (cons 'ms-center  liveCtr)
+                                              (cons 'view-w     (cdr (assoc 'view-w exMeta)))
+                                              (cons 'view-h     (cdr (assoc 'view-h exMeta)))
                                               (cons 'proj-shift (cdr (assoc 'proj-shift exMeta)))
-                                              (cons 'old-code  oldCode)))
+                                              (cons 'is-cached  T)))
                                       liveViews))
               )
               ;; DIRTY OR NEW -> Generate ONLY this elevation view!
               (progn
-                (if exFr
-                  (progn
-                    (setq oldCode (cdr (assoc 'view-id exMeta))
-                          oldMsPt (cdr (assoc 'ms-center exMeta)))
-                    (ms2d:delete-entities-by-view-tag ownerHandle oldCode)
-                    (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_TITLE"))
-                    (util:safe-delete (nth 0 exFr))
-                    (setq rebuiltCount (1+ rebuiltCount))
-                  )
-                  (setq oldCode nil oldMsPt nil newCount (1+ newCount))
+                (if oldAnchor
+                  (setq oldMsPt      (nth 0 oldAnchor)
+                        oldVw        (nth 1 oldAnchor)
+                        oldVh        (nth 2 oldAnchor)
+                        rebuiltCount (1+ rebuiltCount))
+                  (setq oldMsPt  nil
+                        oldVw    nil
+                        oldVh    nil
+                        newCount (1+ newCount))
                 )
                 (princ (strcat "\n  -> Projecting " vTitle "..."))
                 (setq vEnts  (native:run-solprof doc mspace scratchLay solids others center3d vdir)
@@ -2692,11 +5039,15 @@
                       vh     (if dims (nth 1 dims) spanZ)
                       shX    (if dims (nth 2 dims) 0.0)
                       shY    (if dims (nth 3 dims) 0.0)
-                      msPt   (if oldMsPt
+                      msPt   (if (and (not forceRebuild) oldMsPt)
                                oldMsPt
                                (stage:alloc-ms-slot existRects
                                  (if (member vKey '("TOP" "BOTTOM" "ISO")) 'TOP 'ELEV)
                                  baseMsX baseElevY baseTopY vw vh gapMS)))
+                (if (and oldVw oldVh
+                         (or (> (abs (- vw oldVw)) 2.0) (> (abs (- vh oldVh)) 2.0)))
+                  (setq viewResizedAny T)
+                )
                 (setvar "CTAB" "Model")
                 (ms2d:place-1to1-view-named doc mspace vEnts msPt targetScale ownerHandle code
                   blkPrefix code vTitle)
@@ -2706,15 +5057,16 @@
                         (cons 'gizmo-handle gh)
                         (cons 'view-title vTitle)
                         (cons 'proj-shift (list shX shY 0.0))))
+                (setq *A2D-ACTIVE-2D-ZONE* (stage:expand-box-2d *A2D-ACTIVE-2D-ZONE* msPt vw vh gapMS))
                 (setq existRects (cons (list (car msPt) (cadr msPt) vw vh
                                              (if (member vKey '("TOP" "BOTTOM" "ISO")) 'TOP 'ELEV))
                                        existRects)
                       liveViews (cons (append item
-                                        (list (cons 'ms-center msPt)
-                                              (cons 'view-w vw)
-                                              (cons 'view-h vh)
+                                        (list (cons 'ms-center  msPt)
+                                              (cons 'view-w     vw)
+                                              (cons 'view-h     vh)
                                               (cons 'proj-shift (list shX shY 0.0))
-                                              (cons 'old-code oldCode)))
+                                              (cons 'is-cached  nil)))
                                       liveViews))
               )
             )
@@ -2726,84 +5078,99 @@
           ;; ----------------------------------------------------------------
           (setq liveSecs nil)
           (foreach item normSecs
-            (setq gh      (cdr (assoc 'gizmo-handle item))
-                  code    (cdr (assoc 'code item))
-                  secSpec (cdr (assoc 'sec-spec item))
-                  vTitle  (cdr (assoc 'view-title item))
-                  ax      (cdr (assoc 'axis secSpec))
-                  exFr    (cdr (assoc gh frameByGizmo))
-                  exMeta  (if exFr (nth 1 exFr) nil))
-            (if (and exFr
-                     (= (cdr (assoc 'sig exMeta)) (cdr (assoc 'sig item)))
-                     (ms2d:collect-entities-by-view-tag ownerHandle (cdr (assoc 'view-id exMeta)) T))
-              ;; CACHE HIT! Zero ACIS Slicing / SOLPROF!
+            (setq gh        (cdr (assoc 'gizmo-handle item))
+                  code      (cdr (assoc 'code item))
+                  secSpec   (cdr (assoc 'sec-spec item))
+                  vTitle    (cdr (assoc 'view-title item))
+                  ax        (cdr (assoc 'axis secSpec))
+                  exFr      (cdr (assoc gh cachedFrameByGizmo))
+                  oldAnchor (cdr (assoc gh dirtyAnchorByGizmo)))
+            (if exFr
+              ;; CACHE HIT! Already atomically retagged in Stage 1 — Phase B2 snaps to canonical grid!
               (progn
-                (setq oldCode (cdr (assoc 'view-id exMeta)))
-                (if (/= (strcase oldCode) (strcase code))
-                  (progn
-                    (ms2d:retag-view-entities ownerHandle oldCode code)
-                    (a2d:set-view-meta (nth 0 exFr)
-                      (subst (cons 'view-title vTitle) (assoc 'view-title exMeta)
-                        (subst (cons 'view-id code) (assoc 'view-id exMeta) exMeta)))
-                  )
-                )
+                (setq fObj    (nth 0 (nth 0 exFr))
+                      exMeta  (a2d:read-view-meta fObj)
+                      liveCtr (cdr (assoc 'ms-center exMeta)))
                 (setq cachedCount (1+ cachedCount)
                       liveSecs (cons (append item
-                                       (list (cons 'ms-center  (cdr (assoc 'ms-center exMeta)))
+                                       (list (cons 'ms-center  liveCtr)
                                              (cons 'view-w     (cdr (assoc 'view-w exMeta)))
                                              (cons 'view-h     (cdr (assoc 'view-h exMeta)))
                                              (cons 'basis-x    (cdr (assoc 'basis-x exMeta)))
                                              (cons 'basis-y    (cdr (assoc 'basis-y exMeta)))
                                              (cons 'proj-shift (cdr (assoc 'proj-shift exMeta)))
-                                             (cons 'old-code   oldCode)))
+                                             (cons 'is-cached  T)))
                                      liveSecs))
               )
               ;; DIRTY OR NEW -> Cut & project ONLY this Section Plane!
               (progn
-                (if exFr
-                  (progn
-                    (setq oldCode (cdr (assoc 'view-id exMeta))
-                          oldMsPt (cdr (assoc 'ms-center exMeta)))
-                    (ms2d:delete-entities-by-view-tag ownerHandle oldCode)
-                    (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_TITLE"))
-                    (util:safe-delete (nth 0 exFr))
-                    (setq rebuiltCount (1+ rebuiltCount))
-                  )
-                  (setq oldCode nil oldMsPt nil newCount (1+ newCount))
+                (if oldAnchor
+                  (setq oldMsPt (nth 0 oldAnchor)
+                        oldVw   (nth 1 oldAnchor)
+                        oldVh   (nth 2 oldAnchor))
+                  (setq oldMsPt nil oldVw nil oldVh nil)
                 )
-                (princ (strcat "\n  -> Cutting ACIS " vTitle "..."))
-                (setq secMS (native:build-section-ms-geometry doc mspace scratchLay solids secSpec center3d)
-                      basis (math:view-basis (car (sec:resolve-plane secSpec center3d)))
-                      dims  (geom:center-ms-ents-with-shift secMS (/= ax 'Z))
-                      vw    (if dims (nth 0 dims) spanX)
-                      vh    (if dims (nth 1 dims) spanZ)
-                      shX   (if dims (nth 2 dims) 0.0)
-                      shY   (if dims (nth 3 dims) 0.0)
-                      msPt  (if oldMsPt
-                              oldMsPt
-                              (stage:alloc-ms-slot existRects
-                                (if (= ax 'Z) 'TOP 'ELEV)
-                                baseMsX baseElevY baseTopY vw vh gapMS)))
-                (setvar "CTAB" "Model")
-                ;; Package visible/hidden SOLPROF curves & grouped A2D-SECTION cut+hatch into named blocks tagged with code ("S01")!
-                (ms2d:place-1to1-view-named doc mspace secMS msPt targetScale ownerHandle code
-                  blkPrefix code vTitle)
-                (a2d:create-view-frame-ext mspace ownerHandle code (strcat "SEC_" (vl-princ-to-string ax))
-                  targetScale center3d msPt vw vh (car basis) (cadr basis)
-                  (list (cons 'sig (cdr (assoc 'sig item)))
-                        (cons 'gizmo-handle gh)
-                        (cons 'view-title vTitle)
-                        (cons 'proj-shift (list shX shY 0.0))))
-                (setq existRects (cons (list (car msPt) (cadr msPt) vw vh (if (= ax 'Z) 'TOP 'ELEV)) existRects)
-                      liveSecs (cons (append item
-                                       (list (cons 'ms-center  msPt)
-                                             (cons 'view-w     vw)
-                                             (cons 'view-h     vh)
-                                             (cons 'basis-x    (car basis))
-                                             (cons 'basis-y    (cadr basis))
-                                             (cons 'proj-shift (list shX shY 0.0))
-                                             (cons 'old-code   oldCode)))
-                                     liveSecs))
+                (princ (strcat "\n  -> Cutting ACIS (" code ") " vTitle "..."))
+                (setq secMS (native:build-section-ms-geometry doc mspace scratchLay solids secSpec center3d))
+                (if (null secMS)
+                  ;; Empty section cut (plane moved outside 3D model): stale geometry already removed in Stage 1;
+                  ;; warn cleanly and skip placing any empty frame/title until the plane cuts the model again!
+                  (progn
+                    (if oldAnchor (setq obsoleteCount (1+ obsoleteCount)))
+                    (if (= (getvar "NOMUTT") 1)
+                      (progn
+                        (vl-catch-all-apply 'setvar (list "NOMUTT" 0))
+                        (princ (strcat "\n  [A2D-BUILD WARN] Section " code
+                                       " does not intersect 3D geometry — skipped (stale view removed)."))
+                        (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
+                      )
+                      (princ (strcat "\n  [A2D-BUILD WARN] Section " code
+                                     " does not intersect 3D geometry — skipped (stale view removed)."))
+                    )
+                  )
+                  (progn
+                    (if oldAnchor
+                      (setq rebuiltCount (1+ rebuiltCount))
+                      (setq newCount     (1+ newCount))
+                    )
+                    (setq basis (math:view-basis (car (sec:resolve-plane secSpec center3d)))
+                          dims  (geom:center-ms-ents-with-shift secMS (/= ax 'Z))
+                          vw    (if dims (nth 0 dims) spanX)
+                          vh    (if dims (nth 1 dims) spanZ)
+                          shX   (if dims (nth 2 dims) 0.0)
+                          shY   (if dims (nth 3 dims) 0.0)
+                          msPt  (if (and (not forceRebuild) oldMsPt)
+                                  oldMsPt
+                                  (stage:alloc-ms-slot existRects
+                                    (if (= ax 'Z) 'TOP 'ELEV)
+                                    baseMsX baseElevY baseTopY vw vh gapMS)))
+                    (if (and oldVw oldVh
+                             (or (> (abs (- vw oldVw)) 2.0) (> (abs (- vh oldVh)) 2.0)))
+                      (setq viewResizedAny T)
+                    )
+                    (setvar "CTAB" "Model")
+                    ;; Package visible/hidden SOLPROF curves & grouped A2D-SECTION cut regions into named blocks tagged with code!
+                    (ms2d:place-1to1-view-named doc mspace secMS msPt targetScale ownerHandle code
+                      blkPrefix code vTitle)
+                    (a2d:create-view-frame-ext mspace ownerHandle code (strcat "SEC_" (vl-princ-to-string ax))
+                      targetScale center3d msPt vw vh (car basis) (cadr basis)
+                      (list (cons 'sig (cdr (assoc 'sig item)))
+                            (cons 'gizmo-handle gh)
+                            (cons 'view-title vTitle)
+                            (cons 'proj-shift (list shX shY 0.0))))
+                    (setq *A2D-ACTIVE-2D-ZONE* (stage:expand-box-2d *A2D-ACTIVE-2D-ZONE* msPt vw vh gapMS))
+                    (setq existRects (cons (list (car msPt) (cadr msPt) vw vh (if (= ax 'Z) 'TOP 'ELEV)) existRects)
+                          liveSecs (cons (append item
+                                           (list (cons 'ms-center  msPt)
+                                                 (cons 'view-w     vw)
+                                                 (cons 'view-h     vh)
+                                                 (cons 'basis-x    (car basis))
+                                                 (cons 'basis-y    (cadr basis))
+                                                 (cons 'proj-shift (list shX shY 0.0))
+                                                 (cons 'is-cached  nil)))
+                                         liveSecs))
+                  )
+                )
               )
             )
           )
@@ -2818,11 +5185,10 @@
           )
 
           ;; ----------------------------------------------------------------
-          ;; PHASE B2: Canonical Top-Down 1:1 Model Space Layout & Forced Repositioning
-          ;;   - Guarantees clear middle gap = max(ms-model-gap-ratio * maxSpan, 95 * uScale)
-          ;;     from 3D model bottom (globalMinY) down to the top edge of the topmost 2D row.
-          ;;   - Snaps EVERY live view/section (even if cached or manually moved) into exact
-          ;;     collision-free canonical slots with zero re-projection!
+          ;; PHASE B2: 3D-Anchored Canonical Grid Enforcement & Title Sync
+          ;;   - Recomputes strict canonical top/elevation rows below THIS assembly's 3D origin on
+          ;;     EVERY A2B & A2BR, deduplicating inside-zone copies & restoring full transform (0 deg, 1:1),
+          ;;     while leaving outside copied blocks untouched with their exact blocks & tags!
           ;; ----------------------------------------------------------------
           (setvar "CTAB" "Model")
           (setq topMaxH nil elevMaxH nil)
@@ -2861,7 +5227,7 @@
 
           (foreach item liveViews
             (setq code     (cdr (assoc 'code item))
-                  oldCode  (cdr (assoc 'old-code item))
+                  isCached (cdr (assoc 'is-cached item))
                   vKey     (cdr (assoc 'view-key item))
                   vTitle   (cdr (assoc 'view-title item))
                   vw       (max 1.0 (float (cdr (assoc 'view-w item))))
@@ -2873,11 +5239,14 @@
               (setq canonPt  (list (+ curElevX (* 0.5 vw)) baseElevY 0.0)
                     curElevX (+ curElevX vw gapMS))
             )
-            (if (stage:relocate-view-to-pt ownerHandle code canonPt
-                  (cdr (assoc 'ms-center item)) nil oldCode)
-              (setq layoutShiftedAny T)
-            )
-            (stage:sync-view-title-block doc mspace ownerHandle oldCode code vTitle
+            (setq relocRes (stage:relocate-view-to-pt ownerHandle code canonPt
+                             (cdr (assoc 'ms-center item)) nil nil))
+            (if (nth 0 relocRes) (setq layoutShiftedAny T))
+            (if (nth 1 relocRes) (setq restored2dCount (1+ restored2dCount)))
+            (setq dup2dDelCount (+ dup2dDelCount (nth 2 relocRes))
+                  *A2D-ACTIVE-2D-ZONE* (stage:expand-box-2d *A2D-ACTIVE-2D-ZONE* canonPt vw vh gapMS))
+            ;; Cache-hit titles were ALREADY atomically retagged in Stage 1; rebuilt/new had old titles deleted.
+            (stage:sync-view-title-block doc mspace ownerHandle (if isCached code nil) code vTitle
               canonPt vh targetScale)
             (setq updatedViews
               (cons (subst (cons 'ms-center canonPt) (assoc 'ms-center item) item)
@@ -2887,7 +5256,7 @@
 
           (foreach item liveSecs
             (setq code     (cdr (assoc 'code item))
-                  oldCode  (cdr (assoc 'old-code item))
+                  isCached (cdr (assoc 'is-cached item))
                   vTitle   (cdr (assoc 'view-title item))
                   vw       (max 1.0 (float (cdr (assoc 'view-w item))))
                   vh       (max 1.0 (float (cdr (assoc 'view-h item))))
@@ -2899,11 +5268,13 @@
               (setq canonPt  (list (+ curElevX (* 0.5 vw)) baseElevY 0.0)
                     curElevX (+ curElevX vw gapMS))
             )
-            (if (stage:relocate-view-to-pt ownerHandle code canonPt
-                  (cdr (assoc 'ms-center item)) nil oldCode)
-              (setq layoutShiftedAny T)
-            )
-            (stage:sync-view-title-block doc mspace ownerHandle oldCode code vTitle
+            (setq relocRes (stage:relocate-view-to-pt ownerHandle code canonPt
+                             (cdr (assoc 'ms-center item)) nil nil))
+            (if (nth 0 relocRes) (setq layoutShiftedAny T))
+            (if (nth 1 relocRes) (setq restored2dCount (1+ restored2dCount)))
+            (setq dup2dDelCount (+ dup2dDelCount (nth 2 relocRes))
+                  *A2D-ACTIVE-2D-ZONE* (stage:expand-box-2d *A2D-ACTIVE-2D-ZONE* canonPt vw vh gapMS))
+            (stage:sync-view-title-block doc mspace ownerHandle (if isCached code nil) code vTitle
               canonPt vh targetScale)
             (setq updatedSecs
               (cons (subst (cons 'ms-center canonPt) (assoc 'ms-center item) item)
@@ -2912,9 +5283,11 @@
           (setq liveSecs (reverse updatedSecs))
 
           ;; ----------------------------------------------------------------
-          ;; PHASE C: Refresh 1:1 Model Space Cutlines on FRONT / TOP Views
+          ;; PHASE C: Wipe ALL Old Cutlines & Draw Fresh 1:1 Cutlines on FRONT / TOP
+          ;;          (Zero ghost cutlines after delete/renumber/rotate!)
           ;; ----------------------------------------------------------------
           (setvar "CTAB" "Model")
+          (ms2d:delete-all-owner-cutlines ownerHandle)
           (setq frontView (car (vl-remove-if-not (function (lambda (v) (= (cdr (assoc 'view-key v)) "FRONT"))) liveViews))
                 topView   (car (vl-remove-if-not (function (lambda (v) (= (cdr (assoc 'view-key v)) "TOP")))   liveViews)))
           (if frontView
@@ -2932,7 +5305,6 @@
                   secSpec (cdr (assoc 'sec-spec secEntry))
                   ax      (cdr (assoc 'axis secSpec))
                   callTag (strcat code "_CUTLINE"))
-            (ms2d:delete-entities-by-view-tag ownerHandle callTag)
             (cond
               ((and (or (= ax 'X) (= ax 'Z)) frontView)
                 (foreach o (draft:draw-cut-line-ms mspace
@@ -2961,21 +5333,21 @@
           ;; ----------------------------------------------------------------
           (setq liveDets nil)
           (foreach item normDets
-            (setq gh      (cdr (assoc 'gizmo-handle item))
-                  code    (cdr (assoc 'code item))
-                  secCode (cdr (assoc 'parent-code item))
-                  vTitle  (cdr (assoc 'view-title item))
-                  localU  (cdr (assoc 'local-u item))
-                  localV  (cdr (assoc 'local-v item))
-                  effHW   (cdr (assoc 'hw item))
-                  effHH   (cdr (assoc 'hh item))
-                  detW    (max 2.0 (* 2.0 effHW))
-                  detH    (max 2.0 (* 2.0 effHH))
-                  shape   (cdr (assoc 'shape item))
-                  mag     (cdr (assoc 'mag item))
-                  callTag (strcat code "_CALLOUT")
-                  exFr    (cdr (assoc gh frameByGizmo))
-                  exMeta  (if exFr (nth 1 exFr) nil)
+            (setq gh        (cdr (assoc 'gizmo-handle item))
+                  code      (cdr (assoc 'code item))
+                  secCode   (cdr (assoc 'parent-code item))
+                  vTitle    (cdr (assoc 'view-title item))
+                  localU    (cdr (assoc 'local-u item))
+                  localV    (cdr (assoc 'local-v item))
+                  effHW     (cdr (assoc 'hw item))
+                  effHH     (cdr (assoc 'hh item))
+                  detW      (max 2.0 (* 2.0 effHW))
+                  detH      (max 2.0 (* 2.0 effHH))
+                  shape     (cdr (assoc 'shape item))
+                  mag       (cdr (assoc 'mag item))
+                  callTag   (strcat code "_CALLOUT")
+                  exFr      (cdr (assoc gh cachedFrameByGizmo))
+                  oldAnchor (cdr (assoc gh dirtyAnchorByGizmo))
                   parentEntry (car (vl-remove-if-not
                                      (function (lambda (s) (= (cdr (assoc 'gizmo-handle s))
                                                               (cdr (assoc 'parent-handle item)))))
@@ -2987,39 +5359,24 @@
                       pShiftY    (cadr (cdr (assoc 'proj-shift parentEntry)))
                       srcPtOnSec (list (+ (car pMsPt)  (- localU pShiftX))
                                        (+ (cadr pMsPt) (- localV pShiftY))
-                                       0.0)
-                      canonPt    (list (+ curTopX (* 0.5 detW)) baseTopY 0.0)
-                      curTopX    (+ curTopX detW gapMS))
+                                       0.0))
 
-                (if (and exFr
-                         (= (cdr (assoc 'sig exMeta)) (cdr (assoc 'sig item)))
-                         (ms2d:collect-entities-by-view-tag ownerHandle (cdr (assoc 'view-id exMeta)) nil))
-                  ;; CACHE HIT! Zero re-XCLIP — snap to exact canonical slot!
+                (if exFr
+                  ;; CACHE HIT! Already atomically retagged in Stage 1 — snap to canonical Top row slot!
                   (progn
-                    (setq oldCode (cdr (assoc 'view-id exMeta)))
-                    (if (or (/= (strcase oldCode) (strcase code))
-                            (/= (strcase (vl-princ-to-string (cdr (assoc 'parent-tag exMeta)))) (strcase secCode)))
-                      (progn
-                        (setq renumberedAny T)
-                        (if (/= (strcase oldCode) (strcase code))
-                          (progn
-                            (ms2d:retag-view-entities ownerHandle oldCode code)
-                            (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_CALLOUT"))
-                          )
-                        )
-                        (a2d:set-view-meta (nth 0 exFr)
-                          (subst (cons 'parent-tag secCode) (assoc 'parent-tag exMeta)
-                            (subst (cons 'view-title vTitle) (assoc 'view-title exMeta)
-                              (subst (cons 'view-id code) (assoc 'view-id exMeta) exMeta))))
-                      )
-                    )
-                    (if (stage:relocate-view-to-pt ownerHandle code canonPt
-                          (cdr (assoc 'ms-center exMeta)) T oldCode)
-                      (setq layoutShiftedAny T)
-                    )
-                    (stage:sync-view-title-block doc mspace ownerHandle oldCode code vTitle
+                    (setq fObj    (nth 0 (nth 0 exFr))
+                          exMeta  (a2d:read-view-meta fObj)
+                          canonPt (list (+ curTopX (* 0.5 detW)) baseTopY 0.0)
+                          curTopX (+ curTopX detW gapMS))
+                    (setq relocRes (stage:relocate-view-to-pt ownerHandle code canonPt
+                                     (cdr (assoc 'ms-center exMeta)) T nil))
+                    (if (nth 0 relocRes) (setq layoutShiftedAny T))
+                    (if (nth 1 relocRes) (setq restored2dCount (1+ restored2dCount)))
+                    (setq dup2dDelCount (+ dup2dDelCount (nth 2 relocRes))
+                          *A2D-ACTIVE-2D-ZONE* (stage:expand-box-2d *A2D-ACTIVE-2D-ZONE* canonPt detW detH gapMS))
+                    (stage:sync-view-title-block doc mspace ownerHandle code code vTitle
                       canonPt detH (* targetScale mag))
-                    ;; Refresh detail callout block strictly onto parent Section's final canonical position
+                    ;; Refresh detail callout block strictly onto parent Section's final live position
                     (ms2d:delete-entities-by-view-tag ownerHandle callTag)
                     (sym:place-detail-callout-block doc mspace srcPtOnSec effHW effHH shape code
                       (/ 1.0 (max 1e-6 targetScale)) ownerHandle callTag)
@@ -3030,27 +5387,27 @@
                                                  (cons 'view-h    detH)))
                                          liveDets))
                   )
-                  ;; DIRTY OR NEW -> Select FULL parent section geometry and XCLIP cleanly at canonPt!
+                  ;; DIRTY OR NEW -> Select FULL parent section geometry and XCLIP cleanly at canonical Top slot!
                   (progn
-                    (if exFr
+                    (if oldAnchor
                       (progn
-                        (setq oldCode (cdr (assoc 'view-id exMeta)))
-                        (if (or (> (abs (- (cdr (assoc 'view-w exMeta)) detW)) 2.0)
-                                (> (abs (- (cdr (assoc 'view-h exMeta)) detH)) 2.0)
-                                (> (vdist2d (cdr (assoc 'ms-center exMeta)) canonPt) 0.05))
+                        (setq oldMsPt (nth 0 oldAnchor)
+                              oldVw   (nth 1 oldAnchor)
+                              oldVh   (nth 2 oldAnchor))
+                        (if (or (> (abs (- oldVw detW)) 2.0) (> (abs (- oldVh detH)) 2.0))
                           (setq detSizeChanged T)
                         )
-                        (ms2d:delete-entities-by-view-tag ownerHandle oldCode)
-                        (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_TITLE"))
-                        (ms2d:delete-entities-by-view-tag ownerHandle (strcat oldCode "_CALLOUT"))
-                        (util:safe-delete (nth 0 exFr))
                         (setq rebuiltCount (1+ rebuiltCount))
                       )
-                      (setq newCount (1+ newCount))
+                      (setq oldMsPt nil newCount (1+ newCount))
                     )
-                    ;; Select 100% of parent Section's generated 1:1 entities (SOLPROF blocks, Regions, Hatches!)
-                    (setq secEnts (ms2d:collect-entities-by-view-tag ownerHandle secCode T)
-                          msPt    canonPt)
+                    (setq msPt    (list (+ curTopX (* 0.5 detW)) baseTopY 0.0)
+                          curTopX (+ curTopX detW gapMS))
+                    (if (and oldMsPt (> (vdist2d oldMsPt msPt) 0.05))
+                      (setq layoutShiftedAny T)
+                    )
+                    ;; Select 100% of parent Section's generated 1:1 entities inside zone (shared block defs!)
+                    (setq secEnts (ms2d:collect-entities-by-view-tag ownerHandle secCode T))
                     (if secEnts
                       (progn
                         (princ (strcat "\n  -> XCLIPping (" code ") " vTitle " from full Section " secCode
@@ -3069,16 +5426,16 @@
                                     (cons 'gizmo-handle gh)
                                     (cons 'view-title vTitle)
                                     (cons 'parent-tag secCode)))
+                            (setq *A2D-ACTIVE-2D-ZONE* (stage:expand-box-2d *A2D-ACTIVE-2D-ZONE* msPt detW detH gapMS))
                             ;; Place attributed Drawing Title Block ("(D01) DETAIL") below the 1:1 Detail cutout!
                             (stage:sync-view-title-block doc mspace ownerHandle nil code vTitle
                               msPt detH (cdr (assoc 'vp-scale detMeta)))
                             ;; Place combined attributed Detail Callout Block ON the 1:1 parent Section view!
-                            ;; (Dashed frame + 45-deg callout line + horizontal stepped landing + "#" attribute)
                             (ms2d:delete-entities-by-view-tag ownerHandle callTag)
                             (sym:place-detail-callout-block doc mspace srcPtOnSec effHW effHH shape code
                               (/ 1.0 (max 1e-6 targetScale)) ownerHandle callTag)
-
-                            (setq liveDets (cons (append item
+                            (setq existRects (cons (list (car msPt) (cadr msPt) detW detH 'TOP) existRects)
+                                  liveDets (cons (append item
                                                    (list (cons 'ms-center msPt)
                                                          (cons 'view-w detW)
                                                          (cons 'view-h detH)))
@@ -3096,34 +5453,80 @@
           (setq liveDets (reverse liveDets))
 
           ;; ----------------------------------------------------------------
-          ;; PHASE D2: Zero-Prompt RGB-to-Layer Sync from Editable Staging MText
-          ;;           Updates all 2D projected blocks (E/S/D) in-place with zero SOLPROF!
+          ;; PHASE D1: Sweep Orphaned A2D Entities strictly inside prev2dZone &
+          ;;           Draw Updated Three-Level Zone Boxes on layer A2D-ZONE!
           ;; ----------------------------------------------------------------
-          (if (fboundp 'a2d:r2l-apply-to-assembly)
-            (a2d:r2l-apply-to-assembly doc ownerHandle
-              (append (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveViews)
-                      (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveSecs)
-                      (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveDets))
-              targetScale)
+          (setvar "CTAB" "Model")
+          (setq validTags nil)
+          (foreach item liveViews
+            (setq validTags (cons (cdr (assoc 'code item))
+                                  (cons (strcat (cdr (assoc 'code item)) "_TITLE") validTags)))
+          )
+          (foreach item liveSecs
+            (setq validTags (cons (cdr (assoc 'code item))
+                                  (cons (strcat (cdr (assoc 'code item)) "_TITLE")
+                                        (cons (strcat (cdr (assoc 'code item)) "_CUTLINE") validTags))))
+          )
+          (foreach item liveDets
+            (setq validTags (cons (cdr (assoc 'code item))
+                                  (cons (strcat (cdr (assoc 'code item)) "_TITLE")
+                                        (cons (strcat (cdr (assoc 'code item)) "_CALLOUT") validTags))))
+          )
+          (if prev2dZone
+            (setq orphanDelCnt (stage:sweep-orphan-2d-inside-zone ownerHandle prev2dZone validTags)
+                  dup2dDelCount (+ dup2dDelCount orphanDelCnt))
+          )
+          (setq new2dZone (stage:draw-three-level-zones doc mspace ownerHandle rawName minP maxP
+                            liveViews liveSecs liveDets targetScale gapMS)
+                *A2D-ACTIVE-2D-ZONE* new2dZone)
+
+          ;; Restore original layer locks right BEFORE R2L runs so R2L sees true lock states
+          ;; and applies/restores LOCK=YES layers accurately!
+          (if preLockedLayers
+            (progn
+              (stage:restore-layer-locks doc preLockedLayers)
+              (setq preLockedLayers nil
+                    *A2D-BUILD-LOCKED-LAYERS* nil)
+            )
           )
 
-          ;; Advance global MS X cursor cleanly past this assembly's 1:1 canonical footprint
+          ;; ----------------------------------------------------------------
+          ;; PHASE D2: Zero-Prompt RGB-to-Layer Sync from Editable Staging MText
+          ;;           Signature-cached: skips unchanged views & MText with zero Regen!
+          ;; ----------------------------------------------------------------
+          (cond
+            ((fboundp 'a2d:r2l-apply-to-assembly-ex)
+              (a2d:r2l-apply-to-assembly-ex doc ownerHandle
+                (append (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveViews)
+                        (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveSecs)
+                        (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveDets))
+                targetScale
+                forceRebuild)
+            )
+            ((fboundp 'a2d:r2l-apply-to-assembly)
+              (a2d:r2l-apply-to-assembly doc ownerHandle
+                (append (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveViews)
+                        (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveSecs)
+                        (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveDets))
+                targetScale)
+            )
+          )
+
+          ;; Advance global MS X cursor cleanly past this assembly's 1:1 footprint
           (setq *A2D-MS2D-NEXT-X*
             (max (if *A2D-MS2D-NEXT-X* *A2D-MS2D-NEXT-X* (+ baseMsX maxSpan))
                  (+ (max curTopX curElevX) gapMS)))
 
           ;; ----------------------------------------------------------------
-          ;; PHASE E: Smart Paper Space <Base>_2D Layout Preservation / Rebuild
+          ;; PHASE E: Smart Paper Space <Base>_2D & <Base>_3D Sheet Refresh
+          ;;          (Preserves all manual non-A2D Paper Space annotations/titleblocks!)
           ;; ----------------------------------------------------------------
-          (setq exist2dLay (sheet:find-layout (strcat baseName sfx))
-                needSheetRebuild (or (null exist2dLay)
-                                     (> obsoleteCount 0)
-                                     (> newCount 0)
-                                     renumberedAny
-                                     detSizeChanged
-                                     layoutShiftedAny
-                                     cfgSheetChanged)
-                createdLayouts nil)
+          (setq exist2dLay       (sheet:find-layout (strcat baseName sfx))
+                needSheetRebuild (stage:should-rebuild-2d-sheets
+                                   forceRebuild exist2dLay obsoleteCount newCount
+                                   renumberedAny detSizeChanged viewResizedAny
+                                   viewMovedAny layoutShiftedAny cfgSheetChanged)
+                createdLayouts   nil)
           (if (= (a2d:cfg 'enable-2d-sheets) 1)
             (if needSheetRebuild
               (progn
@@ -3136,12 +5539,12 @@
             )
           )
 
-          ;; Create <Base>_3D presentation sheet on first build (A2D-STAGE automatically frozen!)
-          (if (and (= (a2d:cfg 'enable-3d-sheet) 1)
-                   (null (sheet:find-layout lay3dName)))
+          ;; Rebuild <Base>_3D on first build, A2BR, OR when the 3D STEP model changed!
+          ;; Uses sheet:ensure-or-clean-a2d-layout so manual Paper Space annotations on _3D stay intact!
+          (if need3dRebuild
             (progn
               (vl-catch-all-apply 'setvar (list "MAXACTVP" 64))
-              (setq lay3dObj (sheet:create-layout doc lay3dName ownerHandle)
+              (setq lay3dObj (sheet:ensure-or-clean-a2d-layout doc lay3dName ownerHandle)
                     lay3dBlk (vla-get-Block lay3dObj)
                     createdLayouts (append createdLayouts (list lay3dName))
                     sw  (a2d:cfg 'sheet-w) sh (a2d:cfg 'sheet-h)
@@ -3178,6 +5581,7 @@
                 xrayDir '("X-Ray" "X-ray" "Wireframe")
                 "3D VIEW 4 - X-RAY INSPECTION")
               (command "_.ZOOM" "_Extents")
+              (sheet:set-layout-3d-sig lay3dObj sig3d)
             )
           )
 
@@ -3188,20 +5592,52 @@
           )
 
           (setq tEnd    (* 86400.0 (getvar "TDUSRTIMER"))
-                elapsed (max 0.0 (- tEnd tStart)))
-          (princ (strcat "\n[A2D-BUILD OK] " baseName
-                         " | E:" (itoa (length liveViews))
-                         " S:" (itoa (length liveSecs))
-                         " D:" (itoa (length liveDets))
-                         " | Cached:" (itoa cachedCount)
-                         " Updated:" (itoa rebuiltCount)
-                         " Added:" (itoa newCount)
-                         " Removed:" (itoa obsoleteCount)
-                         " | Layout:" (if needSheetRebuild "Synced" "In-Place")
-                         " (" (rtos elapsed 2 2) "s)"))
+                elapsed (max 0.0 (- tEnd tStart))
+                layStatus (cond
+                            ((and (= (a2d:cfg 'enable-2d-sheets) 0) (= (a2d:cfg 'enable-3d-sheet) 0)) "Off")
+                            ((or (and (= (a2d:cfg 'enable-2d-sheets) 1) needSheetRebuild) need3dRebuild) "Synced")
+                            (T "In-Place")))
+          (if (= (getvar "NOMUTT") 1)
+            (progn
+              (vl-catch-all-apply 'setvar (list "NOMUTT" 0))
+              (princ (strcat "\n[" (if forceRebuild "A2D-REBUILD OK" "A2D-BUILD OK") "] " baseName
+                             " | E:" (itoa (length liveViews))
+                             " S:" (itoa (length liveSecs))
+                             " D:" (itoa (length liveDets))
+                             " | Cached:" (itoa cachedCount)
+                             " Updated:" (itoa rebuiltCount)
+                             " Added:" (itoa newCount)
+                             " Removed:" (itoa obsoleteCount)
+                             (if (> restored2dCount 0) (strcat " Restored:" (itoa restored2dCount)) "")
+                             (if (> dup2dDelCount 0)   (strcat " Dedup:"    (itoa dup2dDelCount))   "")
+                             " | Layout:" layStatus
+                             " (" (rtos elapsed 2 2) "s)"))
+              (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
+            )
+            (princ (strcat "\n[" (if forceRebuild "A2D-REBUILD OK" "A2D-BUILD OK") "] " baseName
+                           " | E:" (itoa (length liveViews))
+                           " S:" (itoa (length liveSecs))
+                           " D:" (itoa (length liveDets))
+                           " | Cached:" (itoa cachedCount)
+                           " Updated:" (itoa rebuiltCount)
+                           " Added:" (itoa newCount)
+                           " Removed:" (itoa obsoleteCount)
+                           (if (> restored2dCount 0) (strcat " Restored:" (itoa restored2dCount)) "")
+                           (if (> dup2dDelCount 0)   (strcat " Dedup:"    (itoa dup2dDelCount))   "")
+                           " | Layout:" layStatus
+                           " (" (rtos elapsed 2 2) "s)"))
+          )
           (setq buildRes (list baseName createdLayouts))
         )
       )
+    )
+  )
+  (setq *A2D-ACTIVE-2D-ZONE* nil)
+  (if preLockedLayers
+    (progn
+      (stage:restore-layer-locks doc preLockedLayers)
+      (setq preLockedLayers nil
+            *A2D-BUILD-LOCKED-LAYERS* nil)
     )
   )
   (if (fboundp 'a2d:cfg-restore-scoped) (a2d:cfg-restore-scoped))
@@ -3209,23 +5645,32 @@
 )
 
 ;; ============================================================================
-;; COMMAND 7: A2D-BUILD (Aliases: A2B, A2D-UPDATE)
-;; 1-Click Smart Incremental Build/Update for all staged assemblies (or PickFirst selection).
+;; COMMAND 7 & 8: A2D-BUILD (A2B / A2D-UPDATE) & A2D-REBUILD (A2BR)
+;;   - A2D-BUILD   : 1-Click Smart Incremental Build/Update (cache-aware)
+;;   - A2D-REBUILD : 1-Click Full Clean Regeneration (bypasses cache, rebuilds all views & sheets)
+;; Both support PickFirst selection to target specific staged assemblies, or all staged assemblies.
 ;; ============================================================================
-(defun c:A2D-BUILD ( / *error* doc mspace oldCmd oldOs oldLay oldTab oldXclip oldPslt
-                       autoActive scratchLay ssPick i ent obj meta targetOwners
-                       allGizmos ownerMap g own pair all3dEnts all3dBB usedBases
-                       res clean-up restore-auto-cfg)
-  (setq doc        (vla-get-ActiveDocument (vlax-get-acad-object))
-        mspace     (vla-get-ModelSpace doc)
-        oldCmd     (getvar "CMDECHO")
-        oldOs      (getvar "OSMODE")
-        oldLay     (getvar "CLAYER")
-        oldTab     (getvar "CTAB")
-        oldXclip   (getvar "XCLIPFRAME")
-        oldPslt    (getvar "PSLTSCALE")
-        scratchLay "_A2D_SCRATCH_STAGE"
-        autoActive nil)
+(defun stage:run-build (forceRebuild / *error* doc mspace oldCmd oldOs oldLay oldTab oldXclip oldPslt
+                                       oldRegenMode oldHighlight oldLayRegen oldNomutt
+                                       cmdTag autoActive scratchLay ssPick i ent obj meta targetOwners
+                                       allGizmos ownerMap g own pair all3dEnts all3dBB usedBases
+                                       guardLocked guardRes newOwnerMap r3d d3d c3d
+                                       res clean-up restore-auto-cfg)
+  (setq doc          (vla-get-ActiveDocument (vlax-get-acad-object))
+        mspace       (vla-get-ModelSpace doc)
+        oldCmd       (getvar "CMDECHO")
+        oldOs        (getvar "OSMODE")
+        oldLay       (getvar "CLAYER")
+        oldTab       (getvar "CTAB")
+        oldXclip     (getvar "XCLIPFRAME")
+        oldPslt      (getvar "PSLTSCALE")
+        oldRegenMode (getvar "REGENMODE")
+        oldHighlight (getvar "HIGHLIGHT")
+        oldLayRegen  (getvar "LAYOUTREGENCTL")
+        oldNomutt    (getvar "NOMUTT")
+        cmdTag       (if forceRebuild "A2D-REBUILD" "A2D-BUILD")
+        scratchLay   "_A2D_SCRATCH_STAGE"
+        autoActive   nil)
 
   (defun restore-auto-cfg ()
     (while (and (boundp '*A2D-STAGE-CFG-STACK*) *A2D-STAGE-CFG-STACK* (fboundp 'a2d:cfg-restore-scoped))
@@ -3236,20 +5681,24 @@
     )
   )
 
-  (defun clean-up ( / sLay layRec lName toDel layEnt layVla o)
+  (defun clean-up ( / sLay layRec lName toDel layEnt o)
+    (setq *A2D-ACTIVE-2D-ZONE* nil)
     (foreach o *A2D-SOLPROF-TMP* (util:safe-delete o))
     (setq *A2D-SOLPROF-TMP* nil)
     (foreach o *A2D-TEMP-ENTS* (util:safe-delete o))
     (setq *A2D-TEMP-ENTS* nil)
+    (if (fboundp 'CadSetup:A2dSweepTempDebris)
+      (vl-catch-all-apply 'CadSetup:A2dSweepTempDebris nil)
+    )
     (setq sLay (sheet:find-layout scratchLay))
     (if (util:live-vla-p sLay)
       (progn (vl-catch-all-apply 'setvar (list "CTAB" "Model")) (util:safe-delete sLay))
     )
-    ;; Purge empty SOLPROF PV-*/PH-* layers
+    ;; Purge empty _A2D_TEMP_WORK / SOLPROF PV-*/PH-* layers
     (setq layRec (tblnext "LAYER" T) toDel nil)
     (while layRec
       (setq lName (cdr (assoc 2 layRec)))
-      (if (and lName (wcmatch (strcase lName) "PV-*,PH-*"))
+      (if (and lName (wcmatch (strcase lName) "_A2D_TEMP_WORK,PV-*,PH-*"))
         (setq toDel (cons lName toDel))
       )
       (setq layRec (tblnext "LAYER"))
@@ -3259,41 +5708,45 @@
         (util:safe-delete (vl-catch-all-apply 'vlax-ename->vla-object (list layEnt)))
       )
     )
-    (if (numberp oldCmd)   (vl-catch-all-apply 'setvar (list "CMDECHO"    oldCmd)))
-    (if (numberp oldOs)    (vl-catch-all-apply 'setvar (list "OSMODE"     oldOs)))
-    (if (and (= (type oldLay) 'STR) (/= oldLay "") (tblsearch "LAYER" oldLay))
-      (vl-catch-all-apply 'setvar (list "CLAYER" oldLay))
-    )
-    (if (numberp oldXclip) (vl-catch-all-apply 'setvar (list "XCLIPFRAME" oldXclip)))
-    (if (numberp oldPslt)  (vl-catch-all-apply 'setvar (list "PSLTSCALE"  oldPslt)))
+    (stage:sysvar-snapshot-restore)
     (a2d:undo-end doc)
     (restore-auto-cfg)
   )
 
   (defun *error* (msg)
+    (setq *A2D-ACTIVE-2D-ZONE*    nil
+          *R2L-LayersAllUnlocked* nil
+          *R2L-XDataAppsReady*    nil)
+    (if (and (boundp '*A2D-BUILD-LOCKED-LAYERS*) *A2D-BUILD-LOCKED-LAYERS*)
+      (progn
+        (stage:restore-layer-locks doc *A2D-BUILD-LOCKED-LAYERS*)
+        (setq *A2D-BUILD-LOCKED-LAYERS* nil)
+      )
+    )
+    (if (numberp oldNomutt)    (vl-catch-all-apply 'setvar (list "NOMUTT" oldNomutt)))
     (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
-      (princ (strcat "\n[A2D-BUILD Error]: " msg "\n"))
+      (princ (strcat "\n[" cmdTag " Error]: " msg "\n"))
     )
     (foreach o *A2D-SOLPROF-TMP* (util:safe-delete o))
     (setq *A2D-SOLPROF-TMP* nil)
     (foreach o *A2D-TEMP-ENTS* (util:safe-delete o))
     (setq *A2D-TEMP-ENTS* nil)
-    (if (numberp oldCmd)   (vl-catch-all-apply 'setvar (list "CMDECHO"    oldCmd)))
-    (if (numberp oldOs)    (vl-catch-all-apply 'setvar (list "OSMODE"     oldOs)))
-    (if (and (= (type oldLay) 'STR) (/= oldLay "") (tblsearch "LAYER" oldLay))
-      (vl-catch-all-apply 'setvar (list "CLAYER" oldLay))
+    (if (fboundp 'CadSetup:A2dSweepTempDebris)
+      (vl-catch-all-apply 'CadSetup:A2dSweepTempDebris nil)
     )
-    (if (numberp oldXclip) (vl-catch-all-apply 'setvar (list "XCLIPFRAME" oldXclip)))
-    (if (numberp oldPslt)  (vl-catch-all-apply 'setvar (list "PSLTSCALE"  oldPslt)))
+    (stage:sysvar-snapshot-restore)
     (a2d:undo-reset doc)
     (restore-auto-cfg)
     (princ)
   )
 
+  ;; Auto-recover any leaked temp debris or sysvars from a previous aborted/crashed build!
+  (stage:recover-session doc T)
+
   ;; Discover all staged assemblies in Model Space (filtered by PickFirst selection if any)
   (setq allGizmos (stage:collect-gizmos nil nil))
   (if (null allGizmos)
-    (princ "\n[A2D-BUILD] No staged assemblies found on layer A2D-STAGE. Run A2D-STAGE (A2S) first.")
+    (princ (strcat "\n[" cmdTag "] No staged assemblies found on layer A2D-STAGE. Run A2D-STAGE (A2S) first."))
     (progn
       (setq targetOwners nil
             ssPick (ssget "_I"))
@@ -3329,8 +5782,9 @@
       (setq ownerMap (reverse ownerMap))
 
       (if (null ownerMap)
-        (princ "\n[A2D-BUILD] None of the selected objects have staged gizmos.")
+        (princ (strcat "\n[" cmdTag "] None of the selected objects have staged gizmos."))
         (progn
+          (stage:sysvar-snapshot-save)
           (a2d:begin-auto-cfg)
           (setq autoActive T)
           (a2d:undo-start doc)
@@ -3338,10 +5792,45 @@
           (setvar "OSMODE"     0)
           (setvar "XCLIPFRAME" 0)
           (setvar "PSLTSCALE"  1)
+          (vl-catch-all-apply 'setvar (list "LAYOUTREGENCTL" 2))
+          (vl-catch-all-apply 'setvar (list "NOMUTT"         1))
           (setvar "CTAB"       "Model")
           (draft:ensure-layers doc)
 
-          ;; Compute global 3D Y floor across staged assemblies
+          ;; STEP 0: 3D Source Assembly Origin Guard FIRST (before global bbox or 2D grid math!):
+          ;;   Deletes duplicate 3D copies everywhere, adopts surviving copy if original deleted,
+          ;;   restores full original 3D transform, and smart co-moves co-moved gizmos/cards!
+          (setq guardLocked (stage:unlock-all-layers doc)
+                *A2D-BUILD-LOCKED-LAYERS* guardLocked
+                newOwnerMap nil)
+          (foreach pair ownerMap
+            (setq guardRes (stage:enforce-3d-origin doc (nth 0 pair) (nth 1 pair) (nth 2 pair))
+                  r3d      (nth 2 guardRes)
+                  d3d      (nth 3 guardRes)
+                  c3d      (nth 4 guardRes)
+                  newOwnerMap (cons (list (nth 0 guardRes) (nth 1 pair) (nth 1 guardRes)) newOwnerMap))
+            (if (or (> r3d 0) (> d3d 0))
+              (progn
+                (vl-catch-all-apply 'setvar (list "NOMUTT" 0))
+                (princ (strcat "\n  [A2D-ORIGIN] [" (nth 1 pair) "]"
+                               (if (> r3d 0) (strcat " restored 3D transform (" (itoa r3d) " ent)") "")
+                               (if (> c3d 0) (strcat ", co-moved " (itoa c3d) " gizmo/card(s)") "")
+                               (if (> d3d 0) (strcat ", deleted " (itoa d3d) " duplicate 3D copy(s)") "")
+                               "."))
+                (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
+              )
+            )
+          )
+          (setq ownerMap (reverse newOwnerMap))
+          (if guardLocked
+            (progn
+              (stage:restore-layer-locks doc guardLocked)
+              (setq guardLocked nil
+                    *A2D-BUILD-LOCKED-LAYERS* nil)
+            )
+          )
+
+          ;; Compute global 3D Y floor across restored staged assemblies
           (setq all3dEnts nil)
           (foreach pair ownerMap
             (setq all3dEnts (append all3dEnts (stage:resolve-assembly-ents (nth 0 pair) (nth 2 pair))))
@@ -3354,7 +5843,7 @@
           (setq usedBases nil)
           (foreach pair ownerMap
             (setq res (stage:build-single-assembly doc mspace
-                        (nth 0 pair) (nth 1 pair) (nth 2 pair) usedBases scratchLay))
+                        (nth 0 pair) (nth 1 pair) (nth 2 pair) usedBases scratchLay forceRebuild))
             (if res (setq usedBases (cons (strcase (car res)) usedBases)))
           )
 
@@ -3365,7 +5854,414 @@
   )
   (princ)
 )
-(defun c:A2B () (c:A2D-BUILD))
-(defun c:A2D-UPDATE () (c:A2D-BUILD))
+
+(defun c:A2D-BUILD () (stage:run-build nil))
+(defun c:A2B () (stage:run-build nil))
+(defun c:A2D-UPDATE () (stage:run-build nil))
+(defun c:A2D-REBUILD () (stage:run-build T))
+(defun c:A2BR () (stage:run-build T))
+
+;; ============================================================================
+;; COMMAND 9: A2D-SET-ORIGIN (Aliases: A2SET-ORIGIN / A2ORG)
+;; Intentionally re-anchor a staged 3D assembly's origin:
+;;   - Press Enter to adopt the 3D assembly's current moved/rotated/scaled location, OR
+;;   - Pick a new 3D base point to move the assembly (and co-move gizmos/cards) there.
+;; Immediately shifts ONLY the canonical 2D Grid inside the 2D Zone Box, Three-Level Zone Boxes,
+;; A2D-VPFRAMEs, and existing Paper Space viewports' Target in-place — ZERO regeneration,
+;; while leaving all copied blocks parked OUTSIDE the 2D Zone Box completely untouched!
+;; ============================================================================
+
+;; Shift all Paper Space viewports on layouts owned by ownerHandle in-place (zero rebuild!):
+;;   - <Base>_2D* tabs: shift Target by (dx, dy, 0.0)
+;;   - <Base>_3D  tab : shift Target by (dx, dy, dz)
+(defun stage:shift-owner-paper-viewports (doc ownerHandle dx dy dz /
+                                          layouts layObj layName layU own is3dLay
+                                          layBlk entObj vpEnt vpId wasLocked tgt newTgt shiftedCnt)
+  (setq layouts    (vla-get-Layouts doc)
+        shiftedCnt 0)
+  (vlax-for layObj layouts
+    (setq layName (vla-get-Name layObj)
+          layU    (strcase layName))
+    (if (/= layU "MODEL")
+      (progn
+        (setq own (sheet:get-layout-owner layObj))
+        (if (and own (= (strcase own) (strcase ownerHandle)))
+          (progn
+            (setq is3dLay (wcmatch layU "*_3D")
+                  layBlk  (vla-get-Block layObj))
+            (vlax-for entObj layBlk
+              (if (= (vla-get-ObjectName entObj) "AcDbViewport")
+                (progn
+                  ;; Skip Paper Space overall viewport #1 (DXF 69 = 1)
+                  (setq vpEnt (vl-catch-all-apply 'vlax-vla-object->ename (list entObj))
+                        vpId  (if (and vpEnt (not (vl-catch-all-error-p vpEnt)))
+                                (cdr (assoc 69 (entget vpEnt)))
+                                nil))
+                  (if (and (numberp vpId) (> vpId 1))
+                    (progn
+                      (setq wasLocked (= (vl-catch-all-apply 'vla-get-DisplayLocked (list entObj)) :vlax-true)
+                            tgt       (util:variant-safearray->list (vl-catch-all-apply 'vla-get-Target (list entObj))))
+                      (if tgt
+                        (progn
+                          (if wasLocked
+                            (vl-catch-all-apply 'vla-put-DisplayLocked (list entObj :vlax-false))
+                          )
+                          (setq newTgt (list (+ (float (car tgt))   (float dx))
+                                             (+ (float (cadr tgt))  (float dy))
+                                             (+ (float (caddr tgt)) (if is3dLay (float dz) 0.0))))
+                          (vl-catch-all-apply 'vla-put-Target (list entObj (vlax-3d-point (car newTgt) (cadr newTgt) (caddr newTgt))))
+                          (vl-catch-all-apply 'vla-Update (list entObj))
+                          (if wasLocked
+                            (vl-catch-all-apply 'vla-put-DisplayLocked (list entObj :vlax-true))
+                          )
+                          (setq shiftedCnt (1+ shiftedCnt))
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+  shiftedCnt
+)
+
+(defun c:A2D-SET-ORIGIN ( / *error* doc mspace oldCmd oldOs oldLay lockedLayers
+                            stagedOwners targetRec ssPick ent obj meta own done sel
+                            ownerHandle rawName membersCsv ents oMeta
+                            oldAnchor3d curBB curCtr curBasePt pickUcs newBaseWcs moveVec
+                            newBB newCtr delta3d dx dy dz
+                            gizmos g gObj gPt gMeta cardRec cardObj cardBB cardPt
+                            prev2dZone rawFrames fr frMinX frMinY frMaxX frMaxY padInit
+                            stageLay zoneLay ss i lay fMeta fMsPt zMeta zp1 zp2 zKind
+                            nShifted2d nShiftedVp)
+  (setq doc          (vla-get-ActiveDocument (vlax-get-acad-object))
+        mspace       (vla-get-ModelSpace doc)
+        oldCmd       (getvar "CMDECHO")
+        oldOs        (getvar "OSMODE")
+        oldLay       (getvar "CLAYER")
+        lockedLayers nil)
+
+  (defun *error* (msg)
+    (setq *A2D-ACTIVE-2D-ZONE* nil)
+    (if lockedLayers
+      (progn (stage:restore-layer-locks doc lockedLayers) (setq lockedLayers nil))
+    )
+    (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd))
+    (vl-catch-all-apply 'setvar (list "OSMODE"  oldOs))
+    (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
+    (a2d:undo-reset doc)
+    (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
+      (princ (strcat "\n[A2D-SET-ORIGIN Error]: " msg))
+    )
+    (princ)
+  )
+
+  (setq stagedOwners (stage:collect-staged-owners))
+  (cond
+    ((null stagedOwners)
+      (princ "\n[A2D-SET-ORIGIN] No staged assemblies found on layer A2D-STAGE. Run A2S first.")
+    )
+    (T
+      ;; 1. Resolve target staged assembly (auto-select if 1, else PickFirst or interactive pick)
+      (setq targetRec nil)
+      (if (= (length stagedOwners) 1)
+        (setq targetRec (car stagedOwners))
+        (progn
+          (setq ssPick (ssget "_I"))
+          (if (and ssPick (= (sslength ssPick) 1))
+            (progn
+              (setq ent (ssname ssPick 0)
+                    obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+              (if (util:live-vla-p obj)
+                (progn
+                  (setq meta (stage:read-meta obj)
+                        own  (if meta (cdr (assoc 'owner meta)) (vla-get-Handle obj))
+                        targetRec (assoc own stagedOwners))
+                )
+              )
+            )
+          )
+          (if (null targetRec)
+            (progn
+              (setq done nil)
+              (while (null done)
+                (setq sel (entsel "\n[A2D-SET-ORIGIN] Pick staged 3D assembly, gizmo, or CFG/R2L card: "))
+                (cond
+                  ((null sel) (setq done T))
+                  ((listp sel)
+                    (setq ent (car sel)
+                          obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+                    (if (util:live-vla-p obj)
+                      (progn
+                        (setq meta (stage:read-meta obj)
+                              own  (if meta (cdr (assoc 'owner meta)) (vla-get-Handle obj))
+                              targetRec (assoc own stagedOwners))
+                        (if targetRec
+                          (setq done T)
+                          (princ "\n  Picked object is not part of a staged assembly.")
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+
+      (if (null targetRec)
+        (princ "\n[A2D-SET-ORIGIN] Cancelled.")
+        (progn
+          (setq ownerHandle (nth 0 targetRec)
+                rawName     (nth 1 targetRec)
+                membersCsv  (nth 2 targetRec)
+                ents        (stage:resolve-assembly-ents ownerHandle membersCsv))
+          (if (null ents)
+            (princ (strcat "\n[A2D-SET-ORIGIN ERR] Could not resolve 3D geometry for [" rawName "]."))
+            (progn
+              (setq curBB       (geom:group-bbox ents)
+                    curCtr      (if curBB (v* (v+ (car curBB) (cadr curBB)) 0.5) '(0.0 0.0 0.0))
+                    oMeta       (stage:read-3d-origin (car ents))
+                    gizmos      (stage:collect-gizmos ownerHandle nil)
+                    oldAnchor3d (cond
+                                  ((and oMeta (cdr (assoc 'anchor-3d oMeta))) (cdr (assoc 'anchor-3d oMeta)))
+                                  ((and gizmos (cdr (assoc 'anchor-3d (cdr (assoc 'meta (car gizmos))))))
+                                    (cdr (assoc 'anchor-3d (cdr (assoc 'meta (car gizmos))))))
+                                  (T curCtr))
+                    curBasePt   (if (and (= (length ents) 1) (= (vla-get-ObjectName (car ents)) "AcDbBlockReference"))
+                                  (util:variant-safearray->list (vl-catch-all-apply 'vla-get-InsertionPoint (list (car ents))))
+                                  curCtr))
+              (if (null curBasePt) (setq curBasePt curCtr))
+
+              (setq pickUcs (getpoint (trans curBasePt 0 1)
+                              (strcat "\n[A2D-SET-ORIGIN] Pick new 3D origin point for [" rawName
+                                      "] <Enter to adopt current location>: ")))
+
+              (a2d:undo-start doc)
+              (setvar "CMDECHO" 0)
+              (setvar "OSMODE"  0)
+              (setvar "CTAB"    "Model")
+              (setq lockedLayers (stage:unlock-all-layers doc))
+
+              ;; 2. Move 3D assembly if a new point was picked, and compute exact 3D delta vs oldAnchor3d
+              (if pickUcs
+                (progn
+                  (setq newBaseWcs (trans pickUcs 1 0)
+                        moveVec    (v- newBaseWcs curBasePt))
+                  (if (> (vlen moveVec) 0.05)
+                    (foreach obj ents
+                      (vl-catch-all-apply 'vla-Move
+                        (list obj (vlax-3d-point 0.0 0.0 0.0)
+                                  (vlax-3d-point (float (car moveVec)) (float (cadr moveVec)) (float (caddr moveVec)))))
+                    )
+                  )
+                )
+              )
+
+              (setq newBB   (geom:group-bbox ents)
+                    newCtr  (if newBB (v* (v+ (car newBB) (cadr newBB)) 0.5) curCtr)
+                    delta3d (v- newCtr oldAnchor3d)
+                    dx      (float (car delta3d))
+                    dy      (float (cadr delta3d))
+                    dz      (float (caddr delta3d)))
+
+              ;; 3. Co-move gizmos & CFG/R2L cards cleanly to the new 3D assembly location:
+              ;;    - Items that were with the 3D model at curCtr move by (newCtr - curCtr)
+              ;;    - Items still sitting at oldAnchor3d move by (newCtr - oldAnchor3d)
+              (setq gizmos (stage:collect-gizmos ownerHandle nil))
+              (foreach g gizmos
+                (setq gObj  (cdr (assoc 'obj g))
+                      gPt   (cdr (assoc 'p0 (cdr (assoc 'xform g))))
+                      gMeta (cdr (assoc 'meta g)))
+                (if (and (util:live-vla-p gObj) gPt)
+                  (progn
+                    (setq moveVec
+                      (if (< (distance gPt oldAnchor3d) (distance gPt curCtr))
+                        (v- newCtr oldAnchor3d)
+                        (v- newCtr curCtr)))
+                    (if (> (vlen moveVec) 0.05)
+                      (vl-catch-all-apply 'vla-Move
+                        (list gObj (vlax-3d-point 0.0 0.0 0.0)
+                                   (vlax-3d-point (float (car moveVec)) (float (cadr moveVec)) (float (caddr moveVec)))))
+                    )
+                    (if gMeta
+                      (stage:set-meta gObj (stage:meta-set gMeta 'anchor-3d newCtr))
+                    )
+                  )
+                )
+              )
+              (foreach cardRec (list (if (fboundp 'a2d:cfg-find-owner-mtext) (a2d:cfg-find-owner-mtext ownerHandle) nil)
+                                     (if (fboundp 'a2d:r2l-find-owner-mtext) (a2d:r2l-find-owner-mtext ownerHandle) nil))
+                (if (and cardRec (util:live-vla-p (setq cardObj (cdr (assoc 'obj cardRec)))))
+                  (progn
+                    (setq cardBB (if (fboundp 'geom:get-bbox) (geom:get-bbox cardObj) nil)
+                          cardPt (if cardBB
+                                   (v* (v+ (car cardBB) (cadr cardBB)) 0.5)
+                                   (util:variant-safearray->list (vl-catch-all-apply 'vla-get-InsertionPoint (list cardObj))))
+                          gMeta  (stage:read-meta cardObj))
+                    (if cardPt
+                      (progn
+                        (setq moveVec
+                          (if (< (distance cardPt oldAnchor3d) (distance cardPt curCtr))
+                            (v- newCtr oldAnchor3d)
+                            (v- newCtr curCtr)))
+                        (if (> (vlen moveVec) 0.05)
+                          (vl-catch-all-apply 'vla-Move
+                            (list cardObj (vlax-3d-point 0.0 0.0 0.0)
+                                          (vlax-3d-point (float (car moveVec)) (float (cadr moveVec)) (float (caddr moveVec)))))
+                        )
+                      )
+                    )
+                    (if gMeta
+                      (stage:set-meta cardObj (stage:meta-set gMeta 'anchor-3d newCtr))
+                    )
+                  )
+                )
+              )
+
+              ;; 4. Record exact new 3D origin transform on all source 3D entities
+              (stage:stamp-assembly-origin ownerHandle ents newCtr)
+
+              ;; 5. Shift ONLY the canonical 2D Grid INSIDE prev2dZone + Three-Level Zone Boxes +
+              ;;    Paper Space viewports' Target in-place (ZERO regeneration; outside copies stay parked!)
+              (setq nShifted2d 0
+                    nShiftedVp 0)
+              (if (> (vlen delta3d) 0.05)
+                (progn
+                  (setq *A2D-ACTIVE-2D-ZONE* nil
+                        prev2dZone (stage:read-owner-2d-zone-box ownerHandle))
+                  (if (null prev2dZone)
+                    (progn
+                      (setq rawFrames (a2d:collect-view-frames ownerHandle))
+                      (if rawFrames
+                        (progn
+                          (setq frMinX nil frMinY nil frMaxX nil frMaxY nil
+                                padInit 500.0)
+                          (foreach fr rawFrames
+                            (setq frMinX (if frMinX (min frMinX (nth 2 fr)) (nth 2 fr))
+                                  frMinY (if frMinY (min frMinY (nth 3 fr)) (nth 3 fr))
+                                  frMaxX (if frMaxX (max frMaxX (nth 4 fr)) (nth 4 fr))
+                                  frMaxY (if frMaxY (max frMaxY (nth 5 fr)) (nth 5 fr)))
+                          )
+                          (if frMinX
+                            (setq prev2dZone (list (- frMinX padInit) (- frMinY padInit)
+                                                   (+ frMaxX padInit) (+ frMaxY padInit)))
+                          )
+                        )
+                      )
+                    )
+                  )
+
+                  (setq stageLay (strcase (a2d:layer-name "STAGE"))
+                        zoneLay  (strcase (a2d:layer-name "ZONE"))
+                        ss       (ssget "_X" '((410 . "Model") (8 . "A2D-*"))))
+                  (if ss
+                    (progn
+                      (setq i 0)
+                      (while (< i (sslength ss))
+                        (setq ent (ssname ss i)
+                              obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+                        (if (util:live-vla-p obj)
+                          (progn
+                            (setq lay (strcase (vla-get-Layer obj))
+                                  own (sheet:get-layout-owner obj))
+                            (cond
+                              ;; Shift A2D-ZONE boxes & update A2D_ZONE_META bounds
+                              ((and (= lay zoneLay) own (= (strcase own) (strcase ownerHandle)))
+                                (setq zMeta (stage:read-zone-meta obj)
+                                      zKind (if zMeta (strcase (vl-princ-to-string (cdr (assoc 'zone-kind zMeta)))) ""))
+                                (if (= zKind "ZONE_3D")
+                                  (vl-catch-all-apply 'vla-Move
+                                    (list obj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point dx dy dz)))
+                                  (vl-catch-all-apply 'vla-Move
+                                    (list obj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point dx dy 0.0)))
+                                )
+                                (if zMeta
+                                  (progn
+                                    (setq zp1 (cdr (assoc 'min-pt zMeta))
+                                          zp2 (cdr (assoc 'max-pt zMeta)))
+                                    (if (and zp1 zp2)
+                                      (stage:set-zone-meta obj
+                                        (stage:meta-set
+                                          (stage:meta-set zMeta 'min-pt
+                                            (list (+ (float (car zp1)) dx)
+                                                  (+ (float (cadr zp1)) dy)
+                                                  (+ (float (caddr zp1)) (if (= zKind "ZONE_3D") dz 0.0))))
+                                          'max-pt
+                                          (list (+ (float (car zp2)) dx)
+                                                (+ (float (cadr zp2)) dy)
+                                                (+ (float (caddr zp2)) (if (= zKind "ZONE_3D") dz 0.0)))))
+                                    )
+                                  )
+                                )
+                              )
+                              ;; Shift canonical 2D Grid entities strictly INSIDE prev2dZone (never outside copies!)
+                              ((and (/= lay stageLay) (/= lay zoneLay)
+                                    own (= (strcase own) (strcase ownerHandle))
+                                    (ms2d:ent-in-zone-p obj prev2dZone))
+                                (if (> (sqrt (+ (* dx dx) (* dy dy))) 0.05)
+                                  (progn
+                                    (vl-catch-all-apply 'vla-Move
+                                      (list obj (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point dx dy 0.0)))
+                                    (setq nShifted2d (1+ nShifted2d))
+                                  )
+                                )
+                                (setq fMeta (a2d:read-view-meta obj))
+                                (if fMeta
+                                  (progn
+                                    (setq fMsPt (cdr (assoc 'ms-center fMeta)))
+                                    (if fMsPt
+                                      (setq fMeta (subst (cons 'ms-center (list (+ (float (car fMsPt)) dx)
+                                                                                (+ (float (cadr fMsPt)) dy) 0.0))
+                                                         (assoc 'ms-center fMeta) fMeta))
+                                    )
+                                    (if (assoc 'origin3d fMeta)
+                                      (setq fMeta (subst (cons 'origin3d newCtr) (assoc 'origin3d fMeta) fMeta))
+                                    )
+                                    (a2d:set-view-meta obj fMeta)
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                        (setq i (1+ i))
+                      )
+                    )
+                  )
+                  ;; Shift Paper Space viewports' Target in-place (zero rebuild!)
+                  (setq nShiftedVp (stage:shift-owner-paper-viewports doc ownerHandle dx dy dz))
+                )
+              )
+
+              (if lockedLayers
+                (progn (stage:restore-layer-locks doc lockedLayers) (setq lockedLayers nil))
+              )
+              (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd))
+              (vl-catch-all-apply 'setvar (list "OSMODE"  oldOs))
+              (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
+              (a2d:undo-end doc)
+              (vl-catch-all-apply 'vla-Regen (list doc acActiveViewport))
+
+              (princ (strcat "\n[A2D-SET-ORIGIN OK] Updated origin for [" rawName "]"
+                             " (delta: " (rtos dx 2 1) ", " (rtos dy 2 1) ", " (rtos dz 2 1) ")"
+                             " | Shifted " (itoa nShifted2d) " canonical 2D ent(s)"
+                             " & " (itoa nShiftedVp) " Paper Space viewport(s) in-place (zero regeneration)."))
+            )
+          )
+        )
+      )
+    )
+  )
+  (princ)
+)
+(defun c:A2SET-ORIGIN () (c:A2D-SET-ORIGIN))
+(defun c:A2ORG () (c:A2D-SET-ORIGIN))
 
 (princ)

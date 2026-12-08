@@ -30,6 +30,8 @@
     (HEADING "2D VIEWS & VISUALS")
     (KEY "SHOW_HIDDEN"      show-hidden            BOOL  nil
          "T | nil  - Project hidden occluded lines (A2D-HIDDEN)")
+    (KEY "HIDDEN_TRANSP"    hidden-transparency    INT   (0 90)
+         "0..90  - A2D-HIDDEN layer transparency (%)")
     (KEY "ELEV_FILL"        enable-elev-fill       BOOL  nil
          "T | nil  - Generate A2D-ELEVATION solid-color fills")
     (KEY "ELEV_FILL_MODE"   elev-fill-mode         ENUM  ("OCCLUDED" "PAINTER")
@@ -198,16 +200,16 @@
   (strcat (strcase (g 'paper-id "ISO_A1_L")) "|"
           (strcase (g 'scale-mode "AUTO")) "|"
           (strcase (g 'fixed-scale "1:10")) "|"
-          (g 'enable-2d-sheets "1") "|"
-          (g 'enable-3d-sheet "1") "|"
+          (g 'enable-2d-sheets "0") "|"
+          (g 'enable-3d-sheet "0") "|"
           (g 'sheet-2d-suffix "_2D") "|"
           (g 'pack-gap-mm "16.0") "|"
           (g 'ms-model-gap-ratio "1.35"))
 )
 
 ;; Format the beautified multi-color Assembly Drawing Settings MText card
-(defun a2d:cfg-format-mtext (cfgAlist txtH rawNameOrNil /
-                             tab fontReg fontBold colTitle colHint colRule colSubRule colCat colKey
+(defun a2d:cfg-format-mtext (cfgAlist txtH rawNameOrNil stepLinkStrOrNil /
+                             tab fontReg fontBold colTitle colHint colLink colRule colSubRule colCat colKey
                              charW maxKey maxVal item sKey fv dispStr ruleChars heavyRule thinRule
                              tab1 tab2 stopStr titleStr lines prevKind _StyleCell)
   (setq tab        (chr 9)
@@ -216,6 +218,7 @@
         ;; Warm Gold / Amber card accent (distinct from the Electric Cyan R2L Table card below!)
         colTitle   (_R2L:RgbToMTextCode 255 205 75)   ;; Warm bright gold
         colHint    (_R2L:RgbToMTextCode 155 170 190)  ;; Soft cool silver
+        colLink    (_R2L:RgbToMTextCode 110 235 255)  ;; Crisp cyan STEP live-link info
         colRule    (_R2L:RgbToMTextCode 165 125 55)   ;; Warm bronze-gold divider
         colSubRule (_R2L:RgbToMTextCode 85 95 115)    ;; Slate sub-divider
         colCat     (_R2L:RgbToMTextCode 95 235 195)   ;; Mint-teal section heading
@@ -240,10 +243,10 @@
     )
   )
 
-  (setq charW     (* (max 1.0 (float txtH)) 0.88)
+  (setq charW     (* (max 0.1 (float txtH)) 0.88)
         tab1      (* (+ maxKey 3.5) charW)
         tab2      (+ tab1 (* (+ maxVal 3.5) charW))
-        stopStr   (strcat "\\pxt" (rtos tab1 2 1) "," (rtos tab2 2 1) ";")
+        stopStr   (strcat "\\pxt" (rtos tab1 2 2) "," (rtos tab2 2 2) ";")
         ruleChars (min 120 (+ maxKey maxVal 64))
         heavyRule (strcat "; " (_R2L:RepeatChar "=" ruleChars))
         thinRule  (strcat "; " (_R2L:RepeatChar "-" ruleChars))
@@ -256,9 +259,16 @@
     (list
       (strcat stopStr fontReg "{" fontBold "\\H1.25x;" colTitle (_R2L:EscapeMTextLiteral titleStr) "}")
       (strcat "{" fontReg "\\H0.85x;" colHint "; Per-assembly A2B overrides (seeded from A2D_Settings.csv)  |  Double-click to edit  ->  Run A2B}")
-      (strcat "{" fontReg colRule heavyRule "}")
     )
   )
+  (if (and stepLinkStrOrNil (= (type stepLinkStrOrNil) 'STR) (> (strlen stepLinkStrOrNil) 0))
+    (setq lines
+      (append lines
+        (list (strcat "{" fontBold "\\H0.88x;" colLink
+                      (_R2L:EscapeMTextLiteral (strcat "; STEP_LINK: " stepLinkStrOrNil))
+                      "}"))))
+  )
+  (setq lines (append lines (list (strcat "{" fontReg colRule heavyRule "}"))))
   (setq lines (reverse lines) prevKind 'HEADER)
 
   (foreach item *A2D-STAGE-CFG-SCHEMA*
@@ -346,15 +356,18 @@
 
 ;; Compute stacked insertion point for the R2L Table card directly below an assembly's CFG card!
 (defun a2d:cfg-next-stack-point (ownerHandle minP maxP /
-                                 cfgRec cfgObj insPt txtH bb minBB maxBB botY
-                                 spanX spanY spanZ maxSpan arrowLen gapOff)
-  (setq spanX    (max 10.0 (- (car maxP)   (car minP)))
-        spanY    (max 10.0 (- (cadr maxP)  (cadr minP)))
-        spanZ    (max 10.0 (- (caddr maxP) (caddr minP)))
-        maxSpan  (max spanX spanY spanZ)
-        arrowLen (max 35.0 (* 0.22 maxSpan))
-        gapOff   (max 20.0 (* 0.14 maxSpan))
-        cfgRec   (a2d:cfg-find-owner-mtext ownerHandle))
+                                 cfgRec cfgObj insPt txtH bb botY
+                                 stageBB stageMinP stageMaxP stageW stageH gapX gapY)
+  (setq stageBB   (if (fboundp 'stage:get-stage-bbox)
+                    (stage:get-stage-bbox ownerHandle minP maxP)
+                    (list minP maxP))
+        stageMinP (car stageBB)
+        stageMaxP (cadr stageBB)
+        stageW    (max 10.0 (- (car stageMaxP)  (car stageMinP)))
+        stageH    (max 10.0 (- (cadr stageMaxP) (cadr stageMinP)))
+        gapX      (max 2.0 (* 0.08 (min stageW stageH)))
+        gapY      (max 1.0 (* 0.04 stageH))
+        cfgRec    (a2d:cfg-find-owner-mtext ownerHandle))
   (if cfgRec
     (progn
       (setq cfgObj (cdr (assoc 'obj cfgRec))
@@ -362,45 +375,51 @@
             txtH   (vl-catch-all-apply 'vla-get-Height (list cfgObj))
             bb     (if (fboundp 'geom:get-bbox) (geom:get-bbox cfgObj) nil))
       (if (or (vl-catch-all-error-p txtH) (not (numberp txtH)) (<= txtH 0.0))
-        (setq txtH (max 10.0 (* 0.030 maxSpan)))
+        (setq txtH (max 0.25 (/ (* 0.46 stageH) 36.0)))
       )
       (if (null insPt)
-        (setq insPt (list (+ (car maxP) gapOff arrowLen (* 0.25 maxSpan)) (cadr maxP) (caddr minP)))
+        (setq insPt (list (+ (car stageMaxP) gapX) (cadr stageMaxP) (caddr stageMinP)))
       )
-      ;; Use real MText bounding box bottom if available, else estimate ~24 spaced lines
+      ;; Use real MText bounding box bottom if available, else estimate 46% share of stageH
       (setq botY (if (and bb (listp (car bb)))
                    (cadr (car bb))
-                   (- (cadr insPt) (* 24.0 1.45 txtH))))
-      (list (car insPt) (- botY (* 4.0 txtH)) (caddr insPt))
+                   (- (cadr insPt) (* 0.46 stageH))))
+      (list (car insPt) (- botY gapY) (caddr insPt))
     )
-    (list (+ (car maxP) gapOff arrowLen (* 0.25 maxSpan))
-          (cadr maxP)
-          (caddr minP))
+    (list (+ (car stageMaxP) gapX)
+          (cadr stageMaxP)
+          (caddr stageMinP))
   )
 )
 
 ;; Spawn (or replace) the editable Assembly Drawing Settings MText card on A2D-STAGE
+;; Shares the stage Y-span cleanly: CFG takes top 46% (leaving 4% gap + 50% bottom share for R2L)
+;; so both stacked MText cards stay strictly alongside the stage's side!
 (defun a2d:cfg-spawn-mtext (doc mspace ownerHandle rawName membersCsv minP maxP center3d
                             cfgAlist insPtOverrideOrNil txtHOverrideOrNil /
-                            spanX spanY spanZ maxSpan arrowLen gapOff insPt txtH
-                            stageLay bodyStr mtObj meta sheetSig)
-  (setq spanX    (max 10.0 (- (car maxP)   (car minP)))
-        spanY    (max 10.0 (- (cadr maxP)  (cadr minP)))
-        spanZ    (max 10.0 (- (caddr maxP) (caddr minP)))
-        maxSpan  (max spanX spanY spanZ)
-        arrowLen (max 35.0 (* 0.22 maxSpan))
-        gapOff   (max 20.0 (* 0.14 maxSpan))
-        txtH     (if (and (numberp txtHOverrideOrNil) (> txtHOverrideOrNil 0.0))
-                   (float txtHOverrideOrNil)
-                   (max 10.0 (* 0.030 maxSpan)))
-        insPt    (if insPtOverrideOrNil
-                   insPtOverrideOrNil
-                   (list (+ (car maxP) gapOff arrowLen (* 0.25 maxSpan))
-                         (cadr maxP)
-                         (caddr minP)))
-        stageLay (a2d:r2l-stage-layer-name)
-        sheetSig (a2d:cfg-sheet-signature cfgAlist)
-        bodyStr  (a2d:cfg-format-mtext cfgAlist txtH rawName))
+                            stageBB stageMinP stageMaxP stageW stageH cfgTargetH gapX insPt txtH
+                            stageLay stepLinkStr bodyStr mtObj bb curMtH meta sheetSig)
+  (setq stageBB    (if (fboundp 'stage:get-stage-bbox)
+                     (stage:get-stage-bbox ownerHandle minP maxP)
+                     (list minP maxP))
+        stageMinP  (car stageBB)
+        stageMaxP  (cadr stageBB)
+        stageW     (max 10.0 (- (car stageMaxP)  (car stageMinP)))
+        stageH     (max 10.0 (- (cadr stageMaxP) (cadr stageMinP)))
+        cfgTargetH (* 0.46 stageH)
+        gapX       (max 2.0 (* 0.08 (min stageW stageH)))
+        txtH       (if (and (numberp txtHOverrideOrNil) (> txtHOverrideOrNil 0.0))
+                     (float txtHOverrideOrNil)
+                     (max 0.25 (/ cfgTargetH 36.0)))
+        insPt      (if insPtOverrideOrNil
+                     insPtOverrideOrNil
+                     (list (+ (car stageMaxP) gapX)
+                           (cadr stageMaxP)
+                           (caddr stageMinP)))
+        stageLay    (a2d:r2l-stage-layer-name)
+        sheetSig    (a2d:cfg-sheet-signature cfgAlist)
+        stepLinkStr (if (fboundp 'stage:step-link-label) (stage:step-link-label ownerHandle) nil)
+        bodyStr     (a2d:cfg-format-mtext cfgAlist txtH rawName stepLinkStr))
 
   (a2d:cfg-clear-owner-mtexts ownerHandle)
 
@@ -417,6 +436,28 @@
   (vl-catch-all-apply 'vla-put-LineSpacingFactor (list mtObj 1.35))
   (_R2L:SetEntityColorRgb mtObj (+ (* 245 65536) (* 230 256) 200))
   (_R2L:ApplyMTextBackgroundMask mtObj)
+
+  ;; 1-pass exact Y-height calibration against CFG's 46% share of stageH (when auto-sized)
+  (if (not (and (numberp txtHOverrideOrNil) (> txtHOverrideOrNil 0.0)))
+    (progn
+      (setq bb (if (fboundp 'geom:get-bbox) (geom:get-bbox mtObj) nil))
+      (if (and bb (listp (car bb)) (listp (cadr bb)))
+        (progn
+          (setq curMtH (- (float (cadr (cadr bb))) (float (cadr (car bb)))))
+          (if (and (> curMtH 1e-4) (> (abs (- curMtH cfgTargetH)) (* 0.01 cfgTargetH)))
+            (progn
+              (setq txtH    (max 0.25 (* txtH (/ cfgTargetH curMtH)))
+                    bodyStr (a2d:cfg-format-mtext cfgAlist txtH rawName stepLinkStr))
+              (vl-catch-all-apply 'vla-put-Height     (list mtObj txtH))
+              (vl-catch-all-apply 'vla-put-TextString (list mtObj bodyStr))
+              (vl-catch-all-apply 'vla-put-Width      (list mtObj 0.0))
+              (_R2L:ApplyMTextBackgroundMask mtObj)
+            )
+          )
+        )
+      )
+    )
+  )
 
   (if (fboundp 'stage:set-meta)
     (progn
@@ -494,12 +535,12 @@
 ;;; 3. SCOPED PER-ASSEMBLY OVERRIDE ENGINE FOR A2B
 ;;; --------------------------------------------------------------------------
 
-;; Push *A2D-CFG*, overlay assembly's CFG MText settings, sync paper & A2D-ELEVATION transp,
+;; Push *A2D-CFG*, overlay assembly's CFG MText settings, sync paper & layer transparencies,
 ;; auto-rebeautify MText if valid (0 invalid lines), and return (list appliedP sheetChangedP).
 (defun a2d:cfg-apply-scoped (doc ownerHandle /
                              cfgRec mtObj meta rawName prevSheetSig parsed overrides
                              invalidCount invalidKeys curSheetSig sheetChangedP
-                             curH newBody elevLay elevTr)
+                             curH newBody hidLay hidTr elevLay elevTr)
   (setq *A2D-STAGE-CFG-STACK* (cons *A2D-CFG* *A2D-STAGE-CFG-STACK*)
         cfgRec                (a2d:cfg-find-owner-mtext ownerHandle)
         sheetChangedP         nil)
@@ -518,13 +559,33 @@
         (progn
           (setq *A2D-CFG* (a2d:merge-cfg-alist *A2D-CFG* overrides))
           (a2d:apply-paper (a2d:cfg 'paper-id))
+          ;; Sync A2D-HIDDEN layer transparency live if overridden
+          (if (assoc 'hidden-transparency overrides)
+            (progn
+              (setq hidLay (a2d:layer-name "HIDDEN")
+                    hidTr  (a2d:cfg 'hidden-transparency))
+              (if (and hidLay (tblsearch "LAYER" hidLay) (numberp hidTr))
+                (progn
+                  (_R2L:SetLayerTransparencySafe hidLay hidTr)
+                  (if (> hidTr 0)
+                    (vl-catch-all-apply 'setvar (list "TRANSPARENCYDISPLAY" 1))
+                  )
+                )
+              )
+            )
+          )
           ;; Sync A2D-ELEVATION layer transparency live if overridden
           (if (assoc 'elev-fill-transparency overrides)
             (progn
               (setq elevLay (a2d:layer-name "ELEVATION")
                     elevTr  (a2d:cfg 'elev-fill-transparency))
               (if (and elevLay (tblsearch "LAYER" elevLay) (numberp elevTr))
-                (_R2L:SetLayerTransparencySafe elevLay elevTr)
+                (progn
+                  (_R2L:SetLayerTransparencySafe elevLay elevTr)
+                  (if (> elevTr 0)
+                    (vl-catch-all-apply 'setvar (list "TRANSPARENCYDISPLAY" 1))
+                  )
+                )
               )
             )
           )
@@ -539,7 +600,8 @@
           (if (or (vl-catch-all-error-p curH) (not (numberp curH)) (<= curH 0.0))
             (setq curH 15.0)
           )
-          (setq newBody (a2d:cfg-format-mtext *A2D-CFG* curH rawName))
+          (setq newBody (a2d:cfg-format-mtext *A2D-CFG* curH rawName
+                          (if (fboundp 'stage:step-link-label) (stage:step-link-label ownerHandle) nil)))
           (vl-catch-all-apply 'vla-put-TextString (list mtObj newBody))
           (vl-catch-all-apply 'vla-put-Width      (list mtObj 0.0))
           (_R2L:ApplyMTextBackgroundMask mtObj)
@@ -565,6 +627,46 @@
             *A2D-STAGE-CFG-STACK* (cdr *A2D-STAGE-CFG-STACK*))
       (a2d:apply-paper (a2d:cfg 'paper-id))
     )
+  )
+)
+
+;; Refresh CFG MText header (rawName + read-only STEP_LINK info line) in-place without
+;; losing any user-edited settings, position, or text height.
+(defun a2d:cfg-refresh-step-link (ownerHandle newRawNameOrNil /
+                                  cfgRec mtObj meta curRaw parsed overrides invalidCount
+                                  mergedCfg curH stepLinkStr newBody)
+  (setq cfgRec (a2d:cfg-find-owner-mtext ownerHandle))
+  (if cfgRec
+    (progn
+      (setq mtObj  (cdr (assoc 'obj cfgRec))
+            meta   (cdr (assoc 'meta cfgRec))
+            curRaw (if (and newRawNameOrNil (= (type newRawNameOrNil) 'STR) (> (strlen newRawNameOrNil) 0))
+                     newRawNameOrNil
+                     (if meta (cdr (assoc 'raw-name meta)) "")))
+      (if (and meta newRawNameOrNil (fboundp 'stage:set-meta) (fboundp 'stage:meta-set))
+        (stage:set-meta mtObj (stage:meta-set meta 'raw-name curRaw))
+      )
+      (setq parsed       (a2d:cfg-read-mtext mtObj)
+            overrides    (nth 0 parsed)
+            invalidCount (nth 1 parsed))
+      (if (= invalidCount 0)
+        (progn
+          (setq mergedCfg   (if overrides (a2d:merge-cfg-alist *A2D-CFG* overrides) *A2D-CFG*)
+                curH        (vl-catch-all-apply 'vla-get-Height (list mtObj))
+                stepLinkStr (if (fboundp 'stage:step-link-label) (stage:step-link-label ownerHandle) nil))
+          (if (or (vl-catch-all-error-p curH) (not (numberp curH)) (<= curH 0.0))
+            (setq curH 15.0)
+          )
+          (setq newBody (a2d:cfg-format-mtext mergedCfg curH curRaw stepLinkStr))
+          (vl-catch-all-apply 'vla-put-TextString (list mtObj newBody))
+          (vl-catch-all-apply 'vla-put-Width      (list mtObj 0.0))
+          (_R2L:ApplyMTextBackgroundMask mtObj)
+          T
+        )
+        nil
+      )
+    )
+    nil
   )
 )
 
@@ -657,7 +759,7 @@
                  (setvar "CTAB"    "Model")
                  (if (fboundp 'draft:ensure-layers) (draft:ensure-layers doc))
                  (a2d:cfg-spawn-mtext doc mspace selOwner rawName membersCsv
-                   minP maxP center3d *A2D-CFG* existPos existH)
+                   minP maxP center3d *A2D-CFG* nil nil)
                  (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd))
                  (vl-catch-all-apply 'setvar (list "OSMODE"  oldOs))
                  (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))

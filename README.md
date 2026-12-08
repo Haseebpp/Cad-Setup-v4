@@ -524,6 +524,10 @@ Isolate or exclude entity categories in one click without touching layer freeze/
 
 
 
+* **`SELVP`** (Alias: **`SV`**): Select all visible Model Space objects inside a Layout viewport boundary (rectangular or clipped, using Crossing Polygon `_CP`). Automatically targets the active viewport if already inside one, uses a pre-selected viewport in Paper Space, or prompts to pick a viewport.
+
+
+
 ---
 
 
@@ -792,7 +796,7 @@ Located in [Core/01_Undo-Manager.lsp](file:///d:/HASEEB/Cad-Setup-v4/Core/01_Und
 
 
 
-| `A3SERIES` | `A3SERIES` | Generates scaled A3 frames (1:1 through 1:50) diagonally with outside labels |
+| `A3SERIES` | `A3SERIES` | Generates scaled A3 frames (1:1 through 1:50) diagonally with inside labels |
 
 
 
@@ -1002,7 +1006,7 @@ Cad-Setup-v4/
 
 
 
-│   ├── 05_Selection-Filters.lsp# Instant entity filters (SD, SL, ST, SB, SX, SHT/SH, SP, SLN, SCIR, SVP, STB, SW, SR, SA)
+│   ├── 05_Selection-Filters.lsp# Instant entity filters (SD, SL, ST, SB, SX, SHT/SH, SP, SLN, SCIR, SVP, STB, SW, SR, SA, SELVP/SV)
 
 
 

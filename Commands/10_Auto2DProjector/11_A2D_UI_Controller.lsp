@@ -529,6 +529,7 @@
     (set_tile "tog_v_bottom" (if (member "BOTTOM" ev) "1" "0"))
     (set_tile "tog_v_iso"    (if (member "ISO"    ev) "1" "0"))
     (set_tile "tog_hidden"    (if (= (a2d:cfg 'show-hidden) 1) "1" "0"))
+    (set_tile "eb_hidden_tr"  (itoa (max 0 (min 90 (fix (a2d:cfg-or 'hidden-transparency 90))))))
     (set_tile "tog_elev_fill" (if (= (a2d:cfg-or 'enable-elev-fill 1) 1) "1" "0"))
     (start_list "pop_elev_mode") (mapcar 'add_list '("Occluded 2D" "Painter Stack")) (end_list)
     (set_tile "pop_elev_mode" (if (= (strcase (vl-princ-to-string (a2d:cfg-or 'elev-fill-mode "OCCLUDED"))) "PAINTER") "1" "0"))
@@ -611,6 +612,7 @@
     (if (= (get_tile "tog_v_iso")    "1") (setq ev (append ev '("ISO"))))
     (a2d:set-cfg 'views-enabled (if ev (a2d:pipe-join ev) "FRONT"))
     (a2d:set-cfg 'show-hidden            (atoi (get_tile "tog_hidden")))
+    (a2d:set-cfg 'hidden-transparency    (max 0 (min 90 (atoi (get_tile "eb_hidden_tr")))))
     (a2d:set-cfg 'enable-elev-fill       (atoi (get_tile "tog_elev_fill")))
     (a2d:set-cfg 'elev-fill-mode         (nth (atoi (get_tile "pop_elev_mode")) elevFillModes))
     (a2d:set-cfg 'elev-fill-transparency (max 0 (min 90 (atoi (get_tile "eb_elev_tr")))))
@@ -744,7 +746,7 @@
         (foreach k '("pop_paper" "eb_cust_w" "eb_cust_h" "pop_scale_mode" "pop_fixed_scale"
                      "pop_proj_angle" "pop_tb_mode" "eb_tb_block" "tog_pdf"
                      "tog_v_front" "tog_v_top" "tog_v_right" "tog_v_left" "tog_v_back" "tog_v_bottom" "tog_v_iso"
-                     "tog_hidden" "tog_elev_fill" "pop_elev_mode" "eb_elev_tr"
+                     "tog_hidden" "eb_hidden_tr" "tog_elev_fill" "pop_elev_mode" "eb_elev_tr"
                      "pop_color_mode" "tog_out_2d" "tog_out_3d" "pop_vs_3d")
           (action_tile k "(read-cfg-from-ui) (refresh-previews)")
         )

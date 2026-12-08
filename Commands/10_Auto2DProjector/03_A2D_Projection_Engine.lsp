@@ -21,11 +21,12 @@
   )
 )
 
-(defun draft:ensure-layers (doc / layers spec lay ltName lw lwtEnum aci isPlot)
+(defun draft:ensure-layers (doc / layers spec lay ltName lw lwtEnum aci isPlot zoneLayExisted)
   (draft:ensure-linetype doc "HIDDEN")
   (draft:ensure-linetype doc "CENTER")
   (draft:ensure-linetype doc "DASHED")
-  (setq layers (vla-get-Layers doc))
+  (setq layers         (vla-get-Layers doc)
+        zoneLayExisted (not (null (tblsearch "LAYER" (a2d:layer-name "ZONE")))))
 
   (foreach spec
     (if (and (boundp '*A2D-LAYERS*) *A2D-LAYERS*)
@@ -42,7 +43,8 @@
         ("BORDER"  "A2D-BORDER"  7   "0;0;0"       "Continuous" 35 1 0 "Border")
         ("TITLE"   "A2D-TITLE"   3   "0;120;50"    "Continuous" 35 1 0 "Titleblock")
         ("VPFRAME" "A2D-VPFRAME" 250 "30;30;30"    "Continuous"  5 0 1 "VPFrame")
-        ("STAGE"   "A2D-STAGE"   6   "200;80;200"  "Continuous" 25 0 1 "Stage"))
+        ("STAGE"   "A2D-STAGE"   6   "200;80;200"  "Continuous" 25 0 1 "Stage")
+        ("ZONE"    "A2D-ZONE"    40  "245;185;60"  "DASHED"     18 0 1 "Zone Boxes"))
     )
     (setq aci    (nth 2 spec)
           ltName (nth 4 spec)
@@ -65,8 +67,27 @@
       )
     )
   )
+  (draft:set-layer-transparency (a2d:layer-name "HIDDEN")    (a2d:cfg-or 'hidden-transparency 90))
   (draft:set-layer-transparency (a2d:layer-name "ELEVATION") (a2d:cfg-or 'elev-fill-transparency 50))
+  ;; Guarantee A2D-ZONE layer exists even if an older A2D_Layers.csv lacked a ZONE row
+  (if (null (tblsearch "LAYER" (a2d:layer-name "ZONE")))
+    (progn
+      (setq lay (vl-catch-all-apply 'vla-Add (list layers (a2d:layer-name "ZONE"))))
+      (if (and lay (not (vl-catch-all-error-p lay)))
+        (progn
+          (vl-catch-all-apply 'vla-put-Color      (list lay 40))
+          (vl-catch-all-apply 'vla-put-Linetype   (list lay "DASHED"))
+          (vl-catch-all-apply 'vla-put-Lineweight (list lay 18))
+          (vl-catch-all-apply 'vla-put-Plottable  (list lay :vlax-false))
+        )
+      )
+    )
+  )
   (draft:hide-vpframe-layer doc)
+  ;; Hide A2D-ZONE automatically when first created, while respecting manual ON/OFF on later runs
+  (if (not zoneLayExisted)
+    (draft:hide-zone-layer doc)
+  )
 )
 
 ;; Apply AutoCAD native Layer Transparency (0..90%) via AcCmTransparency XData (zero command echo)
@@ -136,6 +157,22 @@
     (vl-catch-all-apply 'setvar (list "CLAYER" "0"))
   )
   (if (setq layEnt (tblobjname "LAYER" (a2d:layer-name "VPFRAME")))
+    (progn
+      (setq layObj (vl-catch-all-apply 'vlax-ename->vla-object (list layEnt)))
+      (if (util:live-vla-p layObj)
+        (vl-catch-all-apply 'vla-put-LayerOn (list layObj :vlax-false))
+      )
+    )
+  )
+)
+
+;; Turn A2D-ZONE layer OFF when first created (non-plotting 3-level zone boxes hidden by default).
+(defun draft:hide-zone-layer (doc / layEnt layObj curLay)
+  (setq curLay (strcase (getvar "CLAYER")))
+  (if (= curLay (strcase (a2d:layer-name "ZONE")))
+    (vl-catch-all-apply 'setvar (list "CLAYER" "0"))
+  )
+  (if (setq layEnt (tblobjname "LAYER" (a2d:layer-name "ZONE")))
     (progn
       (setq layObj (vl-catch-all-apply 'vlax-ename->vla-object (list layEnt)))
       (if (util:live-vla-p layObj)
@@ -877,73 +914,101 @@
 ;; AND optional A2D-ELEVATION 2D solid-color fill regions (OCCLUDED or PAINTER algorithm).
 ;; Returns list of Model Space VLA entities (PV/PH blocks + wireframe + A2D-ELEVATION regions).
 (defun native:run-solprof-ex (doc mspace scratchLay solids otherEnts origin vdir cutRegionsOrNil /
-                              basis tMat solidSS s cSpec cKey cell colorGroups
+                              basis xAx yAx zAx tMat solidSS s cSpec cKey cell colorGroups
                               run-one-solprof masterPairs grpRawBlks grp grpSS grpPairs
                               pair vlaE isHid bb projBlks wireEnts
                               grpRefList sBoxes sb gMinX gMinY gMaxX gMaxY
                               curveRecs refBlk expRes cObj cBB cMinX cMinY cMaxX cMaxY cRec
                               allMinX allMinY allMaxX allMaxY viewSpan tol
-                              showHid byLayerMode visLay hidLay
+                              showHid byLayerMode visLay hidLay elevLay
                               doElevFill elevMode elevT0 elevPlanarRecs rec curvedRawPairs cSS cPairs
-                              elevFinalRecs elevRegEnts)
-  (setq basis       (math:view-basis vdir)
-        tMat        (math:world-to-basis-tmatrix origin basis)
-        projBlks    nil
-        elevRegEnts nil
-        showHid     (/= (a2d:cfg 'show-hidden) 0)
-        doElevFill  (= (a2d:cfg-or 'enable-elev-fill 1) 1)
-        elevMode    (strcase (vl-princ-to-string (a2d:cfg-or 'elev-fill-mode "OCCLUDED")))
-        byLayerMode (= (strcase (vl-princ-to-string (a2d:cfg 'color-mode))) "BYLAYER")
-        visLay      (a2d:layer-name "VISIBLE")
-        hidLay      (a2d:layer-name "HIDDEN"))
+                              elevFinalRecs elevRegEnts
+                              useNetEngine solidHandles filterRes validH skipCnt h en obj
+                              cutRegHandles efRes efHList efSkip solidBBs)
+  (setq basis        (math:view-basis vdir)
+        xAx          (car basis)
+        yAx          (cadr basis)
+        zAx          (caddr basis)
+        tMat         (math:world-to-basis-tmatrix origin basis)
+        projBlks     nil
+        elevRegEnts  nil
+        showHid      (= (a2d:cfg-or 'show-hidden 0) 1)
+        doElevFill   (= (a2d:cfg-or 'enable-elev-fill 1) 1)
+        elevMode     (strcase (vl-princ-to-string (a2d:cfg-or 'elev-fill-mode "OCCLUDED")))
+        byLayerMode  (= (strcase (vl-princ-to-string (a2d:cfg 'color-mode))) "BYLAYER")
+        visLay       (a2d:layer-name "VISIBLE")
+        hidLay       (a2d:layer-name "HIDDEN")
+        elevLay      (a2d:layer-name "ELEVATION")
+        useNetEngine (and (fboundp 'CadSetup:A2dFilterValidSolids)
+                          (fboundp 'CadSetup:A2dColorizeSolprof)
+                          (fboundp 'CadSetup:A2dBuildElevFill)))
 
-  (defun run-one-solprof (ss / lastE curE ed blkObj layName res)
-    (setq lastE (entlast) res nil)
-    (command "_.SOLPROF" ss "" "_Y" "_Y" "_Y")
+  (defun run-one-solprof (ss / lastE curE ed blkObj layName res newHandles guard)
+    (setq lastE (entlast) res nil newHandles nil)
+    (vl-catch-all-apply 'vl-cmdf (list "_.SOLPROF" ss "" "_Y" "_Y" "_Y"))
+    (setq guard 0)
+    (while (and (> (getvar "CMDACTIVE") 0) (< guard 5))
+      (setq guard (1+ guard))
+      (vl-catch-all-apply 'vl-cmdf (list))
+    )
     (setq curE (if lastE (entnext lastE) nil))
     (while curE
       (setq ed (entget curE))
       (if (and (= (cdr (assoc 0 ed)) "INSERT")
                (= (cdr (assoc 410 ed)) "Model"))
         (progn
-          (setq blkObj  (vlax-ename->vla-object curE)
-                layName (strcase (vla-get-Layer blkObj)))
-          (setq res (cons (list blkObj (wcmatch layName "PH-*")) res))
+          (setq blkObj     (vlax-ename->vla-object curE)
+                layName    (strcase (vla-get-Layer blkObj))
+                newHandles (cons (cdr (assoc 5 ed)) newHandles)
+                res        (cons (list blkObj (wcmatch layName "PH-*")) res))
         )
       )
       (setq curE (entnext curE))
+    )
+    ;; Tag raw PV-*/PH-* scratch blocks as temp debris immediately so a crash never leaves stacked junk!
+    (if (and newHandles (fboundp 'CadSetup:A2dTagTempDebris))
+      (vl-catch-all-apply 'CadSetup:A2dTagTempDebris (list newHandles))
     )
     (reverse res)
   )
 
   (setq solids (vl-remove-if-not 'util:live-vla-p solids))
-  (if solids
+
+  ;; Native C++ ACIS pre-validation: strip null/corrupt/zero-volume slivers BEFORE SOLPROF!
+  (if (and solids useNetEngine)
     (progn
-      ;; Tier 1 (Model Space): Extract planar face silhouettes & detect curved solids BEFORE leaving Model!
-      (setq elevPlanarRecs nil elevT0 nil)
-      (if doElevFill
-        (if (fboundp 'elev:extract-solid-planar-data)
-          (progn
-            (elev:diag-reset)
-            (setq elevT0 (* 86400.0 (getvar "TDUSRTIMER")))
-            (setvar "CTAB" "Model")
-            (foreach s solids
-              (setq rec (elev:extract-solid-planar-data doc mspace s tMat byLayerMode))
-              (if rec
-                (progn
-                  (if (util:live-vla-p (cdr (assoc 'region rec)))
-                    (setq *A2D-SOLPROF-TMP* (cons (cdr (assoc 'region rec)) *A2D-SOLPROF-TMP*))
-                  )
-                  (setq elevPlanarRecs (cons rec elevPlanarRecs))
-                )
-              )
-            )
-            (setq elevPlanarRecs (reverse elevPlanarRecs))
-          )
-          (princ "\n      [A2D-ELEV WARN] 03_B1_ElevFill_Core.lsp not loaded - run A2D-RELOAD!")
+      (setq solidHandles nil)
+      (foreach s solids
+        (setq h (vl-catch-all-apply 'vla-get-Handle (list s)))
+        (if (and h (not (vl-catch-all-error-p h)))
+          (setq solidHandles (cons h solidHandles))
         )
       )
+      (setq solidHandles (reverse solidHandles)
+            filterRes    (vl-catch-all-apply 'CadSetup:A2dFilterValidSolids (list solidHandles)))
+      (if (and (not (vl-catch-all-error-p filterRes)) (listp filterRes))
+        (progn
+          (setq validH  (nth 0 filterRes)
+                skipCnt (nth 1 filterRes)
+                solids  nil
+                solidHandles validH)
+          (foreach h validH
+            (if (and (setq en (handent h))
+                     (util:live-vla-p (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list en)))))
+              (setq solids (cons obj solids))
+            )
+          )
+          (setq solids (reverse solids))
+          (if (and (numberp skipCnt) (> skipCnt 0))
+            (princ (strcat "\n      [A2D-ACIS] Filtered " (itoa skipCnt) " invalid/sliver solid(s) prior to SOLPROF."))
+          )
+        )
+      )
+    )
+  )
 
+  (if solids
+    (progn
       ;; Build master selection set & partition solids by resolved color
       (setq solidSS (ssadd) colorGroups nil)
       (foreach s solids
@@ -964,219 +1029,369 @@
       )
       (setq colorGroups (reverse colorGroups))
 
-      ;; Enter scratch SOLPROF viewport once & run occluded master SOLPROF
-      (setvar "CTAB" scratchLay)
-      (command "_.PSPACE")
-      (command "_.ZOOM" "_Extents")
-      (command "_.MSPACE")
-      (command "_.UCS" "_World")
-      (setvar "PERSPECTIVE" 0)
-      (command "_.-VPOINT" (list (car vdir) (cadr vdir) (caddr vdir)))
-      (command "_.ZOOM" "_Object" solidSS "")
+      ;; ====================================================================
+      ;; FAST CRASH-PROOF .NET B-REP ENGINE PATH:
+      ;;   - Runs ONLY 1 SINGLE master _.SOLPROF (zero per-color/curved loops!)
+      ;;   - Colorizes master PV/PH blocks in C# via acdbmgdbrep.dll (<30ms)
+      ;;   - Builds A2D-ELEVATION regions strictly in-memory via B-Rep (zero EXPLODE!)
+      ;; ====================================================================
+      (if useNetEngine
+        (progn
+          ;; 1. Single master SOLPROF pass on pre-validated solids
+          (setvar "CTAB" scratchLay)
+          (command "_.PSPACE")
+          (command "_.ZOOM" "_Extents")
+          (command "_.MSPACE")
+          (command "_.UCS" "_World")
+          (setvar "PERSPECTIVE" 0)
+          (command "_.-VPOINT" (list (car vdir) (cadr vdir) (caddr vdir)))
+          (command "_.ZOOM" "_Object" solidSS "")
+          (setq masterPairs (run-one-solprof solidSS))
+          (command "_.PSPACE")
+          (setvar "CTAB" "Model")
 
-      (setq masterPairs    (run-one-solprof solidSS)
-            grpRawBlks     nil
-            curvedRawPairs nil)
-
-      ;; Multi-color assembly: run per-color-group reference SOLPROFs in same camera view
-      (if (and (not byLayerMode)
-               (> (length colorGroups) 1)
-               (<= (length colorGroups) (a2d:cfg 'max-color-solprof)))
-        (foreach grp colorGroups
-          (setq grpSS (ssadd))
-          (foreach s (caddr grp) (ssadd (vlax-vla-object->ename s) grpSS))
-          (setq grpPairs (run-one-solprof grpSS))
-          (foreach pair grpPairs
-            (setq *A2D-SOLPROF-TMP* (cons (car pair) *A2D-SOLPROF-TMP*))
-          )
-          (setq grpRawBlks (cons (list (cadr grp) (caddr grp) grpPairs) grpRawBlks))
-        )
-        (if (and (not byLayerMode) (> (length colorGroups) 1))
-          (foreach grp colorGroups
-            (setq grpRawBlks (cons (list (cadr grp) (caddr grp) nil) grpRawBlks))
-          )
-        )
-      )
-      (setq grpRawBlks (reverse grpRawBlks))
-
-      ;; Tier 2 (same scratch viewport): run single-solid SOLPROF ONLY for curved solids!
-      (if (and doElevFill elevPlanarRecs)
-        (foreach rec elevPlanarRecs
-          (if (cdr (assoc 'has-curved rec))
+          ;; 2. In-memory B-Rep Elevation Fill (zero Model Space EXPLODE, native IsNull guards)
+          (if doElevFill
             (progn
-              (setq cSS (ssadd (vlax-vla-object->ename (cdr (assoc 'solid rec))))
-                    cPairs (run-one-solprof cSS))
-              (foreach pair cPairs
+              (setq cutRegHandles nil)
+              (foreach cObj cutRegionsOrNil
+                (if (util:live-vla-p cObj)
+                  (progn
+                    (setq h (vl-catch-all-apply 'vla-get-Handle (list cObj)))
+                    (if (and h (not (vl-catch-all-error-p h)))
+                      (setq cutRegHandles (cons h cutRegHandles))
+                    )
+                  )
+                )
+              )
+              (setq cutRegHandles (reverse cutRegHandles)
+                    efRes (vl-catch-all-apply 'CadSetup:A2dBuildElevFill
+                            (list solidHandles cutRegHandles origin xAx yAx zAx
+                                  elevMode (if byLayerMode 1 0) elevLay)))
+              (if (and (not (vl-catch-all-error-p efRes)) (listp efRes))
+                (progn
+                  (setq efHList (nth 0 efRes))
+                  (foreach h efHList
+                    (if (and (setq en (handent h))
+                             (util:live-vla-p (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list en)))))
+                      (setq elevRegEnts (cons obj elevRegEnts))
+                    )
+                  )
+                  (setq elevRegEnts (reverse elevRegEnts))
+                )
+              )
+            )
+          )
+
+          ;; 3. Colorize & transform master occluded PV/PH blocks in C# (10x faster than multi-SOLPROF!)
+          (if (or byLayerMode (= (length colorGroups) 1))
+            (progn
+              (setq cSpec (if byLayerMode nil (cadr (car colorGroups))))
+              (foreach pair masterPairs
+                (setq vlaE (car pair) isHid (cadr pair))
+                (if (util:live-vla-p vlaE)
+                  (if (and (or showHid (not isHid))
+                           (util:block-has-ents-p (vla-get-Name vlaE)))
+                    (progn
+                      (draft:normalize-block-def-colored doc (vla-get-Name vlaE) cSpec)
+                      (vl-catch-all-apply 'vla-put-Layer (list vlaE (if isHid hidLay visLay)))
+                      (if byLayerMode
+                        (vl-catch-all-apply 'vla-put-Color (list vlaE acByLayer))
+                      )
+                      (vl-catch-all-apply 'vla-TransformBy (list vlaE tMat))
+                      (setq bb (geom:get-bbox vlaE))
+                      (if bb
+                        (vl-catch-all-apply 'vla-Move
+                          (list vlaE (vlax-3d-point 0.0 0.0 (caddr (car bb)))
+                                     (vlax-3d-point 0.0 0.0 0.0)))
+                      )
+                      (setq projBlks (cons vlaE projBlks))
+                    )
+                    (util:safe-delete vlaE)
+                  )
+                )
+              )
+            )
+            (progn
+              ;; Compute view span tolerance from solids' 3D bbox
+              (setq solidBBs (geom:group-bbox solids)
+                    viewSpan (if solidBBs
+                               (max 1.0
+                                    (- (car (cadr solidBBs)) (car (car solidBBs)))
+                                    (- (cadr (cadr solidBBs)) (cadr (car solidBBs)))
+                                    (- (caddr (cadr solidBBs)) (caddr (car solidBBs))))
+                               100.0)
+                    tol      (max 0.05 (* 5.0e-4 viewSpan)))
+              (foreach pair masterPairs
+                (setq vlaE (car pair) isHid (cadr pair))
+                (if (util:live-vla-p vlaE)
+                  (if (and (or showHid (not isHid))
+                           (util:block-has-ents-p (vla-get-Name vlaE)))
+                    (progn
+                      (vl-catch-all-apply 'CadSetup:A2dColorizeSolprof
+                        (list (vla-get-Name vlaE) (if isHid 1 0) solidHandles origin xAx yAx zAx tol))
+                      (vl-catch-all-apply 'vla-put-Layer (list vlaE (if isHid hidLay visLay)))
+                      (vl-catch-all-apply 'vla-TransformBy (list vlaE tMat))
+                      (setq bb (geom:get-bbox vlaE))
+                      (if bb
+                        (vl-catch-all-apply 'vla-Move
+                          (list vlaE (vlax-3d-point 0.0 0.0 (caddr (car bb)))
+                                     (vlax-3d-point 0.0 0.0 0.0)))
+                      )
+                      (setq projBlks (cons vlaE projBlks))
+                    )
+                    (util:safe-delete vlaE)
+                  )
+                )
+              )
+            )
+          )
+        )
+
+        ;; ====================================================================
+        ;; LEGACY PURE-AUTOLISP FALLBACK PATH (only when DotNet_A2dEngine is not loaded)
+        ;; ====================================================================
+        (progn
+          ;; Tier 1 (Model Space): Extract planar face silhouettes & detect curved solids BEFORE leaving Model!
+          (setq elevPlanarRecs nil elevT0 nil)
+          (if doElevFill
+            (if (fboundp 'elev:extract-solid-planar-data)
+              (progn
+                (elev:diag-reset)
+                (setq elevT0 (* 86400.0 (getvar "TDUSRTIMER")))
+                (setvar "CTAB" "Model")
+                (foreach s solids
+                  (setq rec (elev:extract-solid-planar-data doc mspace s tMat byLayerMode))
+                  (if rec
+                    (progn
+                      (if (util:live-vla-p (cdr (assoc 'region rec)))
+                        (setq *A2D-SOLPROF-TMP* (cons (cdr (assoc 'region rec)) *A2D-SOLPROF-TMP*))
+                      )
+                      (setq elevPlanarRecs (cons rec elevPlanarRecs))
+                    )
+                  )
+                )
+                (setq elevPlanarRecs (reverse elevPlanarRecs))
+              )
+              (princ "\n      [A2D-ELEV WARN] 03_B1_ElevFill_Core.lsp not loaded - run A2D-RELOAD!")
+            )
+          )
+
+          ;; Enter scratch SOLPROF viewport once & run occluded master SOLPROF
+          (setvar "CTAB" scratchLay)
+          (command "_.PSPACE")
+          (command "_.ZOOM" "_Extents")
+          (command "_.MSPACE")
+          (command "_.UCS" "_World")
+          (setvar "PERSPECTIVE" 0)
+          (command "_.-VPOINT" (list (car vdir) (cadr vdir) (caddr vdir)))
+          (command "_.ZOOM" "_Object" solidSS "")
+
+          (setq masterPairs    (run-one-solprof solidSS)
+                grpRawBlks     nil
+                curvedRawPairs nil)
+
+          ;; Multi-color assembly: run per-color-group reference SOLPROFs in same camera view
+          (if (and (not byLayerMode)
+                   (> (length colorGroups) 1)
+                   (<= (length colorGroups) (a2d:cfg 'max-color-solprof)))
+            (foreach grp colorGroups
+              (setq grpSS (ssadd))
+              (foreach s (caddr grp) (ssadd (vlax-vla-object->ename s) grpSS))
+              (setq grpPairs (run-one-solprof grpSS))
+              (foreach pair grpPairs
                 (setq *A2D-SOLPROF-TMP* (cons (car pair) *A2D-SOLPROF-TMP*))
               )
-              (setq curvedRawPairs (cons (cons (cdr (assoc 'solid rec)) cPairs) curvedRawPairs))
+              (setq grpRawBlks (cons (list (cadr grp) (caddr grp) grpPairs) grpRawBlks))
             )
-          )
-        )
-      )
-
-      (command "_.PSPACE")
-      (setvar "CTAB" "Model")
-
-      ;; Finish Tier 2 curved silhouettes & dispatch to selected algorithm (03_B2 OCCLUDED vs 03_B3 PAINTER)
-      (if (and doElevFill elevPlanarRecs (fboundp 'elev:run-elevation-fill-dispatch))
-        (progn
-          (setq elevFinalRecs nil)
-          (foreach rec elevPlanarRecs
-            (if (cdr (assoc 'has-curved rec))
-              (setq rec (elev:augment-curved-solid-region mspace rec
-                          (cdr (assoc (cdr (assoc 'solid rec)) curvedRawPairs)) tMat))
-            )
-            (if (util:live-vla-p (cdr (assoc 'region rec)))
-              (setq elevFinalRecs (cons rec elevFinalRecs))
-            )
-          )
-          (setq elevFinalRecs (reverse elevFinalRecs)
-                elevRegEnts   (elev:run-elevation-fill-dispatch
-                                doc mspace elevFinalRecs cutRegionsOrNil elevMode byLayerMode elevT0))
-          ;; Detach surviving elevRegEnts from *A2D-SOLPROF-TMP* so temp cleanup keeps them alive!
-          (foreach cObj elevRegEnts
-            (setq *A2D-SOLPROF-TMP* (vl-remove cObj *A2D-SOLPROF-TMP*))
-          )
-        )
-      )
-
-      (if (or byLayerMode (= (length colorGroups) 1))
-        ;; Fast path: ByLayer mode OR single uniform solid color across entire selection
-        (progn
-          (setq cSpec (if byLayerMode nil (cadr (car colorGroups))))
-          (foreach pair masterPairs
-            (setq vlaE (car pair) isHid (cadr pair))
-            (if (util:live-vla-p vlaE)
-              (if (and (or showHid (not isHid))
-                       (util:block-has-ents-p (vla-get-Name vlaE)))
-                (progn
-                  (draft:normalize-block-def-colored doc (vla-get-Name vlaE) cSpec)
-                  (vl-catch-all-apply 'vla-put-Layer (list vlaE (if isHid hidLay visLay)))
-                  (if byLayerMode
-                    (vl-catch-all-apply 'vla-put-Color (list vlaE acByLayer))
-                  )
-                  (vl-catch-all-apply 'vla-TransformBy (list vlaE tMat))
-                  (setq bb (geom:get-bbox vlaE))
-                  (if bb
-                    (vl-catch-all-apply 'vla-Move
-                      (list vlaE (vlax-3d-point 0.0 0.0 (caddr (car bb)))
-                                 (vlax-3d-point 0.0 0.0 0.0)))
-                  )
-                  (setq projBlks (cons vlaE projBlks))
-                )
-                (util:safe-delete vlaE)
+            (if (and (not byLayerMode) (> (length colorGroups) 1))
+              (foreach grp colorGroups
+                (setq grpRawBlks (cons (list (cadr grp) (caddr grp) nil) grpRawBlks))
               )
             )
           )
-        )
-        ;; Multi-color path: explode per-color reference SOLPROFs & match every occluded curve
-        (progn
-          (setq grpRefList nil allMinX nil)
-          (foreach grp grpRawBlks
-            (setq sBoxes nil gMinX nil curveRecs nil)
-            ;; 1. Projected 3D solid bounding boxes (with camera-depth interval W)
-            (foreach s (cadr grp)
-              (setq sb (geom:solid-proj-box s origin basis))
-              (if sb
+          (setq grpRawBlks (reverse grpRawBlks))
+
+          ;; Tier 2 (same scratch viewport): run single-solid SOLPROF ONLY for curved solids!
+          (if (and doElevFill elevPlanarRecs)
+            (foreach rec elevPlanarRecs
+              (if (cdr (assoc 'has-curved rec))
                 (progn
-                  (setq sBoxes (cons sb sBoxes))
-                  (if (null allMinX)
-                    (setq allMinX (nth 0 sb) allMaxX (nth 1 sb)
-                          allMinY (nth 2 sb) allMaxY (nth 3 sb))
-                    (setq allMinX (min allMinX (nth 0 sb)) allMaxX (max allMaxX (nth 1 sb))
-                          allMinY (min allMinY (nth 2 sb)) allMaxY (max allMaxY (nth 3 sb)))
+                  (setq cSS (ssadd (vlax-vla-object->ename (cdr (assoc 'solid rec))))
+                        cPairs (run-one-solprof cSS))
+                  (foreach pair cPairs
+                    (setq *A2D-SOLPROF-TMP* (cons (car pair) *A2D-SOLPROF-TMP*))
                   )
+                  (setq curvedRawPairs (cons (cons (cdr (assoc 'solid rec)) cPairs) curvedRawPairs))
                 )
               )
             )
-            ;; 2. Transform, flatten & explode group reference SOLPROF blocks into 2D curves
-            (foreach pair (caddr grp)
-              (setq refBlk (car pair))
-              (if (util:live-vla-p refBlk)
-                (if (util:block-has-ents-p (vla-get-Name refBlk))
-                  (progn
-                    (vl-catch-all-apply 'vla-TransformBy (list refBlk tMat))
-                    (setq bb (geom:get-bbox refBlk))
-                    (if bb
-                      (vl-catch-all-apply 'vla-Move
-                        (list refBlk (vlax-3d-point 0.0 0.0 (caddr (car bb)))
+          )
+
+          (command "_.PSPACE")
+          (setvar "CTAB" "Model")
+
+          ;; Finish Tier 2 curved silhouettes & dispatch to selected algorithm (03_B2 OCCLUDED vs 03_B3 PAINTER)
+          (if (and doElevFill elevPlanarRecs (fboundp 'elev:run-elevation-fill-dispatch))
+            (progn
+              (setq elevFinalRecs nil)
+              (foreach rec elevPlanarRecs
+                (if (cdr (assoc 'has-curved rec))
+                  (setq rec (elev:augment-curved-solid-region mspace rec
+                              (cdr (assoc (cdr (assoc 'solid rec)) curvedRawPairs)) tMat))
+                )
+                (if (util:live-vla-p (cdr (assoc 'region rec)))
+                  (setq elevFinalRecs (cons rec elevFinalRecs))
+                )
+              )
+              (setq elevFinalRecs (reverse elevFinalRecs)
+                    elevRegEnts   (elev:run-elevation-fill-dispatch
+                                    doc mspace elevFinalRecs cutRegionsOrNil elevMode byLayerMode elevT0))
+              ;; Detach surviving elevRegEnts from *A2D-SOLPROF-TMP* so temp cleanup keeps them alive!
+              (foreach cObj elevRegEnts
+                (setq *A2D-SOLPROF-TMP* (vl-remove cObj *A2D-SOLPROF-TMP*))
+              )
+            )
+          )
+
+          (if (or byLayerMode (= (length colorGroups) 1))
+            ;; Fast path: ByLayer mode OR single uniform solid color across entire selection
+            (progn
+              (setq cSpec (if byLayerMode nil (cadr (car colorGroups))))
+              (foreach pair masterPairs
+                (setq vlaE (car pair) isHid (cadr pair))
+                (if (util:live-vla-p vlaE)
+                  (if (and (or showHid (not isHid))
+                           (util:block-has-ents-p (vla-get-Name vlaE)))
+                    (progn
+                      (draft:normalize-block-def-colored doc (vla-get-Name vlaE) cSpec)
+                      (vl-catch-all-apply 'vla-put-Layer (list vlaE (if isHid hidLay visLay)))
+                      (if byLayerMode
+                        (vl-catch-all-apply 'vla-put-Color (list vlaE acByLayer))
+                      )
+                      (vl-catch-all-apply 'vla-TransformBy (list vlaE tMat))
+                      (setq bb (geom:get-bbox vlaE))
+                      (if bb
+                        (vl-catch-all-apply 'vla-Move
+                          (list vlaE (vlax-3d-point 0.0 0.0 (caddr (car bb)))
                                      (vlax-3d-point 0.0 0.0 0.0)))
+                      )
+                      (setq projBlks (cons vlaE projBlks))
                     )
-                    (setq expRes (vl-catch-all-apply 'vla-Explode (list refBlk)))
-                    (util:safe-delete refBlk)
-                    (foreach cObj (util:variant-safearray->list expRes)
-                      (if (util:live-vla-p cObj)
-                        (progn
-                          (setq *A2D-SOLPROF-TMP* (cons cObj *A2D-SOLPROF-TMP*))
-                          (setq cBB (geom:get-bbox cObj))
-                          (if cBB
-                            (progn
-                              (setq cMinX (car (car cBB))  cMinY (cadr (car cBB))
-                                    cMaxX (car (cadr cBB)) cMaxY (cadr (cadr cBB))
-                                    cRec  (geom:curve-to-2d-rec cObj cMinX cMinY cMaxX cMaxY))
-                              (if cRec
-                                (progn
-                                  (setq curveRecs (cons cRec curveRecs))
-                                  (if (null gMinX)
-                                    (setq gMinX cMinX gMinY cMinY gMaxX cMaxX gMaxY cMaxY)
-                                    (setq gMinX (min gMinX cMinX) gMinY (min gMinY cMinY)
-                                          gMaxX (max gMaxX cMaxX) gMaxY (max gMaxY cMaxY))
-                                  )
-                                )
-                              )
-                            )
-                          )
-                          ;; Delete exploded temp curve immediately after extracting pure-LISP geometry!
-                          (util:safe-delete cObj)
-                        )
+                    (util:safe-delete vlaE)
+                  )
+                )
+              )
+            )
+            ;; Multi-color path: explode per-color reference SOLPROFs & match every occluded curve
+            (progn
+              (setq grpRefList nil allMinX nil)
+              (foreach grp grpRawBlks
+                (setq sBoxes nil gMinX nil curveRecs nil)
+                ;; 1. Projected 3D solid bounding boxes (with camera-depth interval W)
+                (foreach s (cadr grp)
+                  (setq sb (geom:solid-proj-box s origin basis))
+                  (if sb
+                    (progn
+                      (setq sBoxes (cons sb sBoxes))
+                      (if (null allMinX)
+                        (setq allMinX (nth 0 sb) allMaxX (nth 1 sb)
+                              allMinY (nth 2 sb) allMaxY (nth 3 sb))
+                        (setq allMinX (min allMinX (nth 0 sb)) allMaxX (max allMaxX (nth 1 sb))
+                              allMinY (min allMinY (nth 2 sb)) allMaxY (max allMaxY (nth 3 sb)))
                       )
                     )
                   )
-                  (util:safe-delete refBlk)
                 )
-              )
-            )
-            (setq grpRefList
-              (cons (list (car grp)
-                          sBoxes
-                          (if gMinX (list gMinX gMinY gMaxX gMaxY) nil)
-                          curveRecs)
-                    grpRefList))
-          )
-          (setq grpRefList (reverse grpRefList))
-
-          (setq viewSpan (if allMinX (max 1.0 (- allMaxX allMinX) (- allMaxY allMinY)) 100.0)
-                tol      (max 1e-3 (* 2.5e-4 viewSpan)))
-
-          ;; 3. Colorize master occluded PV & PH block definitions curve-by-curve
-          (foreach pair masterPairs
-            (setq vlaE (car pair) isHid (cadr pair))
-            (if (util:live-vla-p vlaE)
-              (if (and (or showHid (not isHid))
-                       (util:block-has-ents-p (vla-get-Name vlaE)))
-                (progn
-                  (draft:colorize-solprof-block doc (vla-get-Name vlaE) isHid origin basis grpRefList tol)
-                  (vl-catch-all-apply 'vla-put-Layer (list vlaE (if isHid hidLay visLay)))
-                  (vl-catch-all-apply 'vla-TransformBy (list vlaE tMat))
-                  (setq bb (geom:get-bbox vlaE))
-                  (if bb
-                    (vl-catch-all-apply 'vla-Move
-                      (list vlaE (vlax-3d-point 0.0 0.0 (caddr (car bb)))
-                                 (vlax-3d-point 0.0 0.0 0.0)))
+                ;; 2. Transform, flatten & explode group reference SOLPROF blocks into 2D curves
+                (foreach pair (caddr grp)
+                  (setq refBlk (car pair))
+                  (if (util:live-vla-p refBlk)
+                    (if (util:block-has-ents-p (vla-get-Name refBlk))
+                      (progn
+                        (vl-catch-all-apply 'vla-TransformBy (list refBlk tMat))
+                        (setq bb (geom:get-bbox refBlk))
+                        (if bb
+                          (vl-catch-all-apply 'vla-Move
+                            (list refBlk (vlax-3d-point 0.0 0.0 (caddr (car bb)))
+                                         (vlax-3d-point 0.0 0.0 0.0)))
+                        )
+                        (setq expRes (vl-catch-all-apply 'vla-Explode (list refBlk)))
+                        (util:safe-delete refBlk)
+                        (foreach cObj (util:variant-safearray->list expRes)
+                          (if (util:live-vla-p cObj)
+                            (progn
+                              (setq *A2D-SOLPROF-TMP* (cons cObj *A2D-SOLPROF-TMP*))
+                              (setq cBB (geom:get-bbox cObj))
+                              (if cBB
+                                (progn
+                                  (setq cMinX (car (car cBB))  cMinY (cadr (car cBB))
+                                        cMaxX (car (cadr cBB)) cMaxY (cadr (cadr cBB))
+                                        cRec  (geom:curve-to-2d-rec cObj cMinX cMinY cMaxX cMaxY))
+                                  (if cRec
+                                    (progn
+                                      (setq curveRecs (cons cRec curveRecs))
+                                      (if (null gMinX)
+                                        (setq gMinX cMinX gMinY cMinY gMaxX cMaxX gMaxY cMaxY)
+                                        (setq gMinX (min gMinX cMinX) gMinY (min gMinY cMinY)
+                                              gMaxX (max gMaxX cMaxX) gMaxY (max gMaxY cMaxY))
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                              ;; Delete exploded temp curve immediately after extracting pure-LISP geometry!
+                              (util:safe-delete cObj)
+                            )
+                          )
+                        )
+                      )
+                      (util:safe-delete refBlk)
+                    )
                   )
-                  (setq projBlks (cons vlaE projBlks))
                 )
-                (util:safe-delete vlaE)
+                (setq grpRefList
+                  (cons (list (car grp)
+                              sBoxes
+                              (if gMinX (list gMinX gMinY gMaxX gMaxY) nil)
+                              curveRecs)
+                        grpRefList))
               )
+              (setq grpRefList (reverse grpRefList))
+
+              (setq viewSpan (if allMinX (max 1.0 (- allMaxX allMinX) (- allMaxY allMinY)) 100.0)
+                    tol      (max 1e-3 (* 2.5e-4 viewSpan)))
+
+              ;; 3. Colorize master occluded PV & PH block definitions curve-by-curve
+              (foreach pair masterPairs
+                (setq vlaE (car pair) isHid (cadr pair))
+                (if (util:live-vla-p vlaE)
+                  (if (and (or showHid (not isHid))
+                           (util:block-has-ents-p (vla-get-Name vlaE)))
+                    (progn
+                      (draft:colorize-solprof-block doc (vla-get-Name vlaE) isHid origin basis grpRefList tol)
+                      (vl-catch-all-apply 'vla-put-Layer (list vlaE (if isHid hidLay visLay)))
+                      (vl-catch-all-apply 'vla-TransformBy (list vlaE tMat))
+                      (setq bb (geom:get-bbox vlaE))
+                      (if bb
+                        (vl-catch-all-apply 'vla-Move
+                          (list vlaE (vlax-3d-point 0.0 0.0 (caddr (car bb)))
+                                     (vlax-3d-point 0.0 0.0 0.0)))
+                      )
+                      (setq projBlks (cons vlaE projBlks))
+                    )
+                    (util:safe-delete vlaE)
+                  )
+                )
+              )
+
+              ;; 4. Delete all temporary reference curves safely
+              (foreach cObj *A2D-SOLPROF-TMP*
+                (util:safe-delete cObj)
+              )
+              (setq *A2D-SOLPROF-TMP* nil)
             )
           )
-
-          ;; 4. Delete all temporary reference curves safely
-          (foreach cObj *A2D-SOLPROF-TMP*
-            (util:safe-delete cObj)
-          )
-          (setq *A2D-SOLPROF-TMP* nil)
         )
       )
     )
@@ -1257,9 +1472,12 @@
 
 ;; Create a new block definition at (0,0,0) OR clear an existing definition in-place
 ;; so re-runs overwrite cleanly without orphan _2/_3 duplicates and update live refs.
-(defun draft:ensure-empty-block-def (doc blkName / blocks blkDef toDel e)
-  (setq blocks (vla-get-Blocks doc)
-        blkDef nil)
+;; Temporarily unlocks any locked layer owning entities inside blkDef so R2L-locked
+;; layers never leave stale/duplicated geometry behind!
+(defun draft:ensure-empty-block-def (doc blkName / blocks blkDef toDel e layNm layObj relockList)
+  (setq blocks     (vla-get-Blocks doc)
+        blkDef     nil
+        relockList nil)
   (if (tblsearch "BLOCK" blkName)
     (progn
       (setq blkDef (vl-catch-all-apply 'vla-Item (list blocks blkName)))
@@ -1269,7 +1487,34 @@
           (vlax-for e blkDef
             (setq toDel (cons e toDel))
           )
+          ;; Unlock any locked layer referenced by entities inside this block def
+          (foreach e toDel
+            (if (util:live-vla-p e)
+              (progn
+                (setq layNm (vl-catch-all-apply 'vla-get-Layer (list e)))
+                (if (and layNm (not (vl-catch-all-error-p layNm))
+                         (not (member (strcase layNm) relockList)))
+                  (progn
+                    (setq layObj (vl-catch-all-apply 'vla-Item (list (vla-get-Layers doc) layNm)))
+                    (if (and layObj (not (vl-catch-all-error-p layObj))
+                             (= (vla-get-Lock layObj) :vlax-true))
+                      (progn
+                        (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false))
+                        (setq relockList (cons (strcase layNm) relockList))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
           (foreach e toDel (util:safe-delete e))
+          (foreach layNm relockList
+            (setq layObj (vl-catch-all-apply 'vla-Item (list (vla-get-Layers doc) layNm)))
+            (if (and layObj (not (vl-catch-all-error-p layObj)))
+              (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-true))
+            )
+          )
           (vl-catch-all-apply 'vla-put-Origin (list blkDef (vlax-3d-point 0.0 0.0 0.0)))
         )
         (setq blkDef nil)

@@ -1,8 +1,8 @@
 # Auto2DProjector V4 — Software Architecture & Phased Implementation Plan
 
 > [!IMPORTANT]
-> **Phases 1-6 Implemented:** `Auto2DProjector_V3_Native.lsp` has been archived to [Auto2DProjector_V3_Native.lsp.bak](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/_Archive/Auto2DProjector_V3_Native.lsp.bak) and decomposed into 12 numbered AutoLISP modules (`00_`..`11_`), 3 structured CSV configuration tables (`Config/*.csv`), and the static 4-zone DCL dashboard (`UI/Auto2DProjector.dcl`).
-> See [README.md](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/README.md) for the complete command and CSV reference.
+> **Phases 1-6 Implemented:** `Auto2DProjector_V3_Native.lsp` has been archived to removed (`_Archive/` cleaned up) and decomposed into 12 numbered AutoLISP modules (`00_`..`11_`), 3 structured CSV configuration tables (`Config/*.csv`), and the static 4-zone DCL dashboard (`UI/Auto2DProjector.dcl`).
+> See [README.md](README.md) for the complete command and CSV reference.
 
 ---
 
@@ -51,18 +51,18 @@ flowchart TD
 
 | Module File | Current Status | Deep Interface & Toolset Seam |
 | :--- | :--- | :--- |
-| [00_A2D_Config.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/00_A2D_Config.lsp) | Active (91 + seam lines) | `*A2D-CFG*`, `a2d:cfg`, `a2d:set-cfg`, `a2d:root-dir`, `c:A2D-RELOAD`. **Phase 2:** Two-way CSV parser/writer & named profile loader. |
-| [01_A2D_Math_Utils.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/01_A2D_Math_Utils.lsp) | Active (587 lines) | Vector/matrix algebra, `math:jacobi-3x3`, `math:kde-1d`, `math:dbscan-2d-hashed`, `color:resolve-vla`, `math:eng-scales`. |
-| [02_A2D_Decompose_Analyze.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/02_A2D_Decompose_Analyze.lsp) | Active (432 lines) | `geom:clone-and-explode-input`, `geom:extract-step-features`, `algo:analyze-shape`, `algo:detect-sections`, `algo:detect-details`, `algo:detect-cylinders`. **Phase 2/3:** Preserve `(sourceLayer, parentBlock, thickness)` per solid + add Z-axis section detection. |
-| [03_A2D_Projection_Engine.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/03_A2D_Projection_Engine.lsp) | Active (740 lines) | `draft:ensure-layers`, `native:run-solprof`, per-color curve matching, `draft:project-wireframe`. **Phase 2/3:** CSV layers, Solid-Color vs ByLayer switch, 6-ortho + Iso view selector, `c:A2D-PROJ`. |
-| [04_A2D_Section_Engine.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/04_A2D_Section_Engine.lsp) | Active (200 lines) | `native:build-section-ms-geometry`, `draft:draw-cut-line`. **Phase 3:** Add Z-plane horizontal cuts, arbitrary 2-point angled cuts, flip viewing arrow, 1:1 MS cutlines, `c:A2D-SECT`. |
-| [05_A2D_Detail_Engine.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/05_A2D_Detail_Engine.lsp) | Active (125 lines) | `native:xclip-circle`, `ms2d:create-1to1-detail-piece`. **Phase 3:** Add rectangular box `XCLIP` (`native:xclip-rect`), host details on ANY 1:1 view/section, 1:1 MS callout frame/tag, `c:A2D-DET`. |
-| [06_A2D_Dimension_Engine.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/06_A2D_Dimension_Engine.lsp) | Active (312 lines) | `dim:cluster-datums`, `dim:annotate-axis-ms`, `dim:annotate-cylinders-ms`. **Phase 4:** 0–100% density mapper, Section & Detail view dims, `ARCH-TICK` vs `ISO-ARROW`, `c:A2D-DIM`. |
-| [07_A2D_Leader_Engine.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/07_A2D_Leader_Engine.lsp) | Seam Ready | **Phase 4:** `lead:extract-targets`, `lead:solve-noncrossing-rails`, `lead:place-mleaders-ms`, optional BOM table generator, `c:A2D-LEAD`. |
-| [08_A2D_Layout_Optimizer.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/08_A2D_Layout_Optimizer.lsp) | Active (1,066 lines) | Pure-math `layout:optimize-all-sheets` & `ms2d:compute-elev-aligned-layout`. Powers **both** actual sheet generation and < 5 ms real-time DCL live sheet previews. |
-| [09_A2D_Sheet_Viewport_Builder.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/09_A2D_Sheet_Viewport_Builder.lsp) | Active (773 lines) | XRecord owner/view metadata, `sheet:create-layout`, `sheet:draw-iso-frame`, `native:create-2d-mview`, `native:create-3d-mview`. **Phase 2/4:** `"DWG To PDF.pc3"` media setup, Custom Titleblock block/DWG, `c:A2D-SHEET`, `c:A2D-3D`. |
-| [10_A2D_Orchestrator.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/10_A2D_Orchestrator.lsp) | Active (650 lines) | `a2d:process-single-job`, `c:AUTO2DNATIVE`, `c:A2D-AUTO`. **Phase 2/6:** Unify onto 1:1 MS + `_2D_VP` single source of truth & add `c:A2D-STEP` interactive stage runner. |
-| [11_A2D_UI_Controller.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/11_A2D_UI_Controller.lsp) | Seam Ready | **Phase 5:** Loads `UI/Auto2DProjector.dcl`, binds CSV profiles, renders dual dynamic vector previews, dispatches CAD pickers (`done_dialog` loop), `c:A2D` / `c:AUTO2D`. |
+| [00_A2D_Config.lsp](00_A2D_Config.lsp) | Active (91 + seam lines) | `*A2D-CFG*`, `a2d:cfg`, `a2d:set-cfg`, `a2d:root-dir`, `c:A2D-RELOAD`. **Phase 2:** Two-way CSV parser/writer & named profile loader. |
+| [01_A2D_Math_Utils.lsp](01_A2D_Math_Utils.lsp) | Active (587 lines) | Vector/matrix algebra, `math:jacobi-3x3`, `math:kde-1d`, `math:dbscan-2d-hashed`, `color:resolve-vla`, `math:eng-scales`. |
+| [02_A2D_Decompose_Analyze.lsp](02_A2D_Decompose_Analyze.lsp) | Active (432 lines) | `geom:clone-and-explode-input`, `geom:extract-step-features`, `algo:analyze-shape`, `algo:detect-sections`, `algo:detect-details`, `algo:detect-cylinders`. **Phase 2/3:** Preserve `(sourceLayer, parentBlock, thickness)` per solid + add Z-axis section detection. |
+| [03_A2D_Projection_Engine.lsp](03_A2D_Projection_Engine.lsp) | Active (740 lines) | `draft:ensure-layers`, `native:run-solprof`, per-color curve matching, `draft:project-wireframe`. **Phase 2/3:** CSV layers, Solid-Color vs ByLayer switch, 6-ortho + Iso view selector, `c:A2D-PROJ`. |
+| [04_A2D_Section_Engine.lsp](04_A2D_Section_Engine.lsp) | Active (200 lines) | `native:build-section-ms-geometry`, `draft:draw-cut-line`. **Phase 3:** Add Z-plane horizontal cuts, arbitrary 2-point angled cuts, flip viewing arrow, 1:1 MS cutlines, `c:A2D-SECT`. |
+| [05_A2D_Detail_Engine.lsp](05_A2D_Detail_Engine.lsp) | Active (125 lines) | `native:xclip-circle`, `ms2d:create-1to1-detail-piece`. **Phase 3:** Add rectangular box `XCLIP` (`native:xclip-rect`), host details on ANY 1:1 view/section, 1:1 MS callout frame/tag, `c:A2D-DET`. |
+| [06_A2D_Dimension_Engine.lsp](06_A2D_Dimension_Engine.lsp) | Active (312 lines) | `dim:cluster-datums`, `dim:annotate-axis-ms`, `dim:annotate-cylinders-ms`. **Phase 4:** 0–100% density mapper, Section & Detail view dims, `ARCH-TICK` vs `ISO-ARROW`, `c:A2D-DIM`. |
+| [07_A2D_Leader_Engine.lsp](07_A2D_Leader_Engine.lsp) | Seam Ready | **Phase 4:** `lead:extract-targets`, `lead:solve-noncrossing-rails`, `lead:place-mleaders-ms`, optional BOM table generator, `c:A2D-LEAD`. |
+| [08_A2D_Layout_Optimizer.lsp](08_A2D_Layout_Optimizer.lsp) | Active (1,066 lines) | Pure-math `layout:optimize-all-sheets` & `ms2d:compute-elev-aligned-layout`. Powers **both** actual sheet generation and < 5 ms real-time DCL live sheet previews. |
+| [09_A2D_Sheet_Viewport_Builder.lsp](09_A2D_Sheet_Viewport_Builder.lsp) | Active (773 lines) | XRecord owner/view metadata, `sheet:create-layout`, `sheet:draw-iso-frame`, `native:create-2d-mview`, `native:create-3d-mview`. **Phase 2/4:** `"DWG To PDF.pc3"` media setup, Custom Titleblock block/DWG, `c:A2D-SHEET`, `c:A2D-3D`. |
+| [10_A2D_Orchestrator.lsp](10_A2D_Orchestrator.lsp) | Active (650 lines) | `a2d:process-single-job`, `c:AUTO2DNATIVE`, `c:A2D-AUTO`. **Phase 2/6:** Unify onto 1:1 MS + `_2D_VP` single source of truth & add `c:A2D-STEP` interactive stage runner. |
+| [11_A2D_UI_Controller.lsp](11_A2D_UI_Controller.lsp) | Seam Ready | **Phase 5:** Loads `UI/Auto2DProjector.dcl`, binds CSV profiles, renders dual dynamic vector previews, dispatches CAD pickers (`done_dialog` loop), `c:A2D` / `c:AUTO2D`. |
 
 ---
 
@@ -170,7 +170,7 @@ When you run `A2D-SECT`, `A2D-DET`, `A2D-DIM`, or `A2D-LEAD` standalone and clic
 ## 4. Phased Implementation Roadmap
 
 ### Phase 2: 1:1 Model Space Unification, CSV Engine & PDF/Paper/Layer Foundation
-- **Files:** `Config/A2D_Settings.csv`, `Config/A2D_PaperSizes.csv`, `Config/A2D_Layers.csv`, [00_A2D_Config.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/00_A2D_Config.lsp), [02_A2D_Decompose_Analyze.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/02_A2D_Decompose_Analyze.lsp), [03_A2D_Projection_Engine.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/03_A2D_Projection_Engine.lsp), [09_A2D_Sheet_Viewport_Builder.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/09_A2D_Sheet_Viewport_Builder.lsp), [10_A2D_Orchestrator.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/10_A2D_Orchestrator.lsp).
+- **Files:** `Config/A2D_Settings.csv`, `Config/A2D_PaperSizes.csv`, `Config/A2D_Layers.csv`, [00_A2D_Config.lsp](00_A2D_Config.lsp), [02_A2D_Decompose_Analyze.lsp](02_A2D_Decompose_Analyze.lsp), [03_A2D_Projection_Engine.lsp](03_A2D_Projection_Engine.lsp), [09_A2D_Sheet_Viewport_Builder.lsp](09_A2D_Sheet_Viewport_Builder.lsp), [10_A2D_Orchestrator.lsp](10_A2D_Orchestrator.lsp).
 - **Deliverables:**
   1. Seed the 3 structured CSV files and build two-way CSV reader/writer + profile switcher + Excel launcher in `00_A2D_Config.lsp`.
   2. Retire the duplicate Direct-PS `_2D` geometry branch in `10_A2D_Orchestrator.lsp` so **1:1 Model Space + Viewport Layouts (`<Base>_2D` / `_2D_VP`) + `<Base>_3D`** is the single fast unified pipeline (~40% faster execution!).
@@ -178,21 +178,21 @@ When you run `A2D-SECT`, `A2D-DET`, `A2D-DIM`, or `A2D-LEAD` standalone and clic
   4. Implement CSV-driven `A2D-*` layer styling, Solid-Color vs ByLayer mode, ISO/ANSI/Custom paper sizes, Auto vs Fixed scale, `"DWG To PDF.pc3"` page setup, and Custom Titleblock support.
 
 ### Phase 3: Interactive Section Engine (`A2D-SECT`) & Popup Detail Boxes (`A2D-DET`)
-- **Files:** [03_A2D_Projection_Engine.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/03_A2D_Projection_Engine.lsp), [04_A2D_Section_Engine.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/04_A2D_Section_Engine.lsp), [05_A2D_Detail_Engine.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/05_A2D_Detail_Engine.lsp).
+- **Files:** [03_A2D_Projection_Engine.lsp](03_A2D_Projection_Engine.lsp), [04_A2D_Section_Engine.lsp](04_A2D_Section_Engine.lsp), [05_A2D_Detail_Engine.lsp](05_A2D_Detail_Engine.lsp).
 - **Deliverables:**
   1. Extend `algo:detect-sections` and `native:build-section-ms-geometry` with **Z-axis horizontal plan sections**, **arbitrary 2-point angled cuts**, viewing direction flip, and 1:1 Model Space cutlines.
   2. Add rectangular box `XCLIP` (`native:xclip-rect`) alongside circular `XCLIP`, generalize detail creation to work on **any** 1:1 view (Front, Top, Right, Left, Back, Bottom, or Section), and draw the parent callout box + tag in 1:1 Model Space.
   3. Expose standalone commands `c:A2D-PROJ`, `c:A2D-SECT`, and `c:A2D-DET` operating seamlessly via `"A2D_VIEW_META"`.
 
 ### Phase 4: Continuous Dimension Density (`A2D-DIM`) & Automated Leader Engine (`A2D-LEAD`)
-- **Files:** [06_A2D_Dimension_Engine.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/06_A2D_Dimension_Engine.lsp), [07_A2D_Leader_Engine.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/07_A2D_Leader_Engine.lsp), [09_A2D_Sheet_Viewport_Builder.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/09_A2D_Sheet_Viewport_Builder.lsp).
+- **Files:** [06_A2D_Dimension_Engine.lsp](06_A2D_Dimension_Engine.lsp), [07_A2D_Leader_Engine.lsp](07_A2D_Leader_Engine.lsp), [09_A2D_Sheet_Viewport_Builder.lsp](09_A2D_Sheet_Viewport_Builder.lsp).
 - **Deliverables:**
   1. Map 0–100% continuous `dim-density` + presets (`Off`..`Ultra`) to `dim-min-gap-mm`, `dim-max-chains`, and `dim-max-cyls`; add auto-dimensioning support for Section Views and Detail Boxes; add `ARCH-TICK` vs `ISO-ARROW` style configuration; expose `c:A2D-DIM` (can re-dimension any clicked 1:1 view cleanly by replacing its prior dims!).
   2. Build `07_A2D_Leader_Engine.lsp` (`c:A2D-LEAD`): target visible solids per 1:1 view, format callouts (`Material/Layer + Thickness` reading `Db_Layers.lsp` descriptions when present, `Nested Block/STEP Part Name`, or `BOM Balloon #`), deduplicate per view, route non-crossing Left/Right `MLEADER` rails outside dimension tiers, and optionally draw a BOM/Parts Schedule Table.
   3. Expose standalone `c:A2D-SHEET` (re-pack & rebuild `_2D` viewports from 1:1 MS) and `c:A2D-3D` (rebuild `_3D` presentation layout).
 
 ### Phase 5: Master 4-Zone DCL Command Center & Dual Dynamic Previews (`A2D`)
-- **Files:** `UI/Auto2DProjector.dcl`, [11_A2D_UI_Controller.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/11_A2D_UI_Controller.lsp).
+- **Files:** `UI/Auto2DProjector.dcl`, [11_A2D_UI_Controller.lsp](11_A2D_UI_Controller.lsp).
 - **Deliverables:**
   1. Author static pure-DCL `UI/Auto2DProjector.dcl` implementing the 4-zone wide dashboard.
   2. Build `img_asm_preview` clickable renderer (colored 3D solid silhouettes + live interactive section lines & detail popup boxes + CAD hide-and-pick loop).
@@ -200,7 +200,7 @@ When you run `A2D-SECT`, `A2D-DET`, `A2D-DIM`, or `A2D-LEAD` standalone and clic
   4. Wire CSV Profile selector, Save/Reload CSV, Open in Excel, and Import/Export Job CSV buttons.
 
 ### Phase 6: Guided Step-by-Step Runner (`A2D-STEP`), Aliases & End-to-End Polish
-- **Files:** [10_A2D_Orchestrator.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/10_Auto2DProjector/10_A2D_Orchestrator.lsp), [99_Aliases.lsp](file:///d:/HASEEB/Cad-Setup-v4/Commands/99_Aliases.lsp) (optional ergonomic shortcuts), `Commands/10_Auto2DProjector/README.md`.
+- **Files:** [10_A2D_Orchestrator.lsp](10_A2D_Orchestrator.lsp), [99_Aliases.lsp](../99_Aliases.lsp) (optional ergonomic shortcuts), `Commands/10_Auto2DProjector/README.md`.
 - **Deliverables:**
   1. Implement `c:A2D-STEP` interactive stage-by-stage mode (pausing with command-line keyword options `[Accept/Modify/Pick/Skip/Back]` between Project -> Sections -> Detail Boxes -> Dimensions -> Leaders -> Sheet Pack -> 3D Sheet, zooming smoothly to each 1:1 stage in Model Space as it builds!).
   2. Full integration verification, error/undo safety audit (`CadSetup:UndoStart` / `UndoEnd` / `UndoReset` compatibility with standalone fallback), and documentation.

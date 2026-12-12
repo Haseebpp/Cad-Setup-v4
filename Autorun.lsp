@@ -27,12 +27,72 @@
 )
 
 ;; ===========================================================================
+;; 1b. CENTRALIZED CONFIGURATION LOADER
+;; ===========================================================================
+
+;; Fallback defaults (overridden by config\settings.lsp and config\settings.local.lsp)
+(if (not (boundp '*CadSetup-DotNet-TFM*))
+  (setq *CadSetup-DotNet-TFM* "net10.0-windows")
+)
+(if (not (boundp '*CadSetup-DotNet-AutoBuild*))
+  (setq *CadSetup-DotNet-AutoBuild* T)
+)
+(if (not (boundp '*CadSetup-Ignore-Dirs*))
+  (setq *CadSetup-Ignore-Dirs*
+    '("." ".." "_ARCHIVE" "CONFIG" "LOGS" "UI" "TEMPLATES" "TESTS" ".GIT" "BIN" "OBJ"))
+)
+
+;; Loads config\settings.lsp and optional gitignored config\settings.local.lsp
+(defun CadSetup:LoadConfig ( / baseDir cfgDir cfgFile localFile res )
+  (if (and (setq baseDir (CadSetup:GetDir))
+           (vl-file-directory-p (setq cfgDir (strcat baseDir "\\config"))))
+    (progn
+      (setq cfgFile (strcat cfgDir "\\settings.lsp"))
+      (if (findfile cfgFile)
+        (progn
+          (setq res (vl-catch-all-apply 'load (list cfgFile)))
+          (if (vl-catch-all-error-p res)
+            (princ (strcat "\n[CadSetup WARN] Failed loading config\\settings.lsp: "
+                           (vl-catch-all-error-message res)))
+          )
+        )
+      )
+      (setq localFile (strcat cfgDir "\\settings.local.lsp"))
+      (if (findfile localFile)
+        (progn
+          (setq res (vl-catch-all-apply 'load (list localFile)))
+          (if (vl-catch-all-error-p res)
+            (princ (strcat "\n[CadSetup WARN] Failed loading config\\settings.local.lsp: "
+                           (vl-catch-all-error-message res)))
+          )
+        )
+      )
+    )
+  )
+  (princ)
+)
+
+;; ===========================================================================
 ;; 2. TIERED ARCHITECTURAL SUITE LOADER
 ;; ===========================================================================
 
-;; Helper: Loads all *.lsp files from a subdirectory (and nested project subfolders) sorted alphabetically
+;; Returns T if directory name should be skipped during recursive LISP loading
+(defun CadSetup:IgnoredDirP (dirName / upper ignoreList)
+  (setq upper      (strcase dirName)
+        ignoreList (if (boundp '*CadSetup-Ignore-Dirs*)
+                     *CadSetup-Ignore-Dirs*
+                     '("." ".." "_ARCHIVE" "CONFIG" "LOGS" "UI" "TEMPLATES" "TESTS" ".GIT" "BIN" "OBJ")))
+  (or (member dirName '("." ".."))
+      (= (substr dirName 1 1) ".")
+      (member upper ignoreList))
+)
+
+;; Helper: Loads all *.lsp files and non-ignored subfolders in unified alphabetical order.
+;; Merged file+folder sorting ensures e.g. 03_Blocks\ loads strictly between 02_ and 04_,
+;; and 99_Aliases.lsp always loads last.
 ;; Returns list: (successCount errorCount)
-(defun CadSetup:LoadFolder (subDirName label / baseDir folderPath files subDirs subDir subRes fName fullPath res count errCount)
+(defun CadSetup:LoadFolder (subDirName label / baseDir folderPath files subDirs entries
+                                              item kind itemName fullPath res subRes count errCount)
   (setq baseDir (CadSetup:GetDir))
   (setq count 0 errCount 0)
   (if (and baseDir (vl-file-directory-p baseDir))
@@ -41,40 +101,51 @@
       (if (and folderPath (vl-file-directory-p folderPath))
         (progn
           (setq files (vl-directory-files folderPath "*.lsp" 1))
-          (setq files (vl-sort files (function (lambda (a b) (< (strcase a) (strcase b))))))
+          (setq subDirs (vl-remove-if
+                          (function (lambda (d) (CadSetup:IgnoredDirP d)))
+                          (vl-directory-files folderPath nil -1)))
+
+          ;; Merge files and subfolders into one alphabetically sorted load list
+          (setq entries nil)
+          (foreach f files
+            (setq entries (cons (cons "FILE" f) entries))
+          )
+          (foreach d subDirs
+            (setq entries (cons (cons "DIR" d) entries))
+          )
+          (setq entries (vl-sort entries
+                          (function (lambda (a b) (< (strcase (cdr a)) (strcase (cdr b)))))))
 
           (if *CadSetup-Debug*
             (princ (strcat "\n[" label "] Loading: " folderPath))
           )
-          (while files
-            (setq fName    (car files)
-                  files    (cdr files)
-                  fullPath (strcat folderPath "\\" fName))
-            (setq res (vl-catch-all-apply 'load (list fullPath)))
-            (if (vl-catch-all-error-p res)
+          (foreach item entries
+            (setq kind     (car item)
+                  itemName (cdr item))
+            (if (= kind "FILE")
               (progn
-                (setq errCount (1+ errCount))
-                (princ (strcat "\n[CadSetup ERR] Failed loading " fName ": " (vl-catch-all-error-message res)))
-              )
-              (progn
-                (setq count (1+ count))
-                (if *CadSetup-Debug*
-                  (princ (strcat "\n  [OK] " fName))
+                (setq fullPath (strcat folderPath "\\" itemName))
+                (setq res (vl-catch-all-apply 'load (list fullPath)))
+                (if (vl-catch-all-error-p res)
+                  (progn
+                    (setq errCount (1+ errCount))
+                    (princ (strcat "\n[CadSetup ERR] Failed loading " itemName ": " (vl-catch-all-error-message res)))
+                  )
+                  (progn
+                    (setq count (1+ count))
+                    (if *CadSetup-Debug*
+                      (princ (strcat "\n  [OK] " itemName))
+                    )
+                  )
                 )
               )
+              (progn
+                (setq subRes (CadSetup:LoadFolder (strcat subDirName "\\" itemName)
+                                                  (strcat label " / " itemName)))
+                (setq count    (+ count (car subRes))
+                      errCount (+ errCount (cadr subRes)))
+              )
             )
-          )
-
-          ;; Recursively load nested command project subfolders (sorted alphabetically)
-          (setq subDirs (vl-remove-if
-                          (function (lambda (d) (or (= d ".") (= d ".."))))
-                          (vl-directory-files folderPath nil -1)))
-          (setq subDirs (vl-sort subDirs (function (lambda (a b) (< (strcase a) (strcase b))))))
-          (foreach subDir subDirs
-            (setq subRes (CadSetup:LoadFolder (strcat subDirName "\\" subDir)
-                                              (strcat label " / " subDir)))
-            (setq count    (+ count (car subRes))
-                  errCount (+ errCount (cadr subRes)))
           )
         )
         (progn
@@ -102,7 +173,7 @@
 ;;   while Autorun runs once per drawing.
 ;; - Without a .NET SDK the build step is skipped and the newest committed DLL loads.
 
-(setq *CadSetup-DotNet-TFM* "net10.0-windows")
+;; Note: *CadSetup-DotNet-TFM* is defined in config\settings.lsp (with fallback above)
 
 (defun CadSetup:DotNet-Pad (n w / s)
   (setq s (itoa n))
@@ -221,6 +292,23 @@
 )
 
 ;; Compiles one DotNet_XXXX.cs. Returns T on success.
+(defun CadSetup:DotNet-PrintLogErrors (logFile maxLines / fh line printed)
+  (setq printed 0)
+  (if (and (findfile logFile) (setq fh (open logFile "r")))
+    (progn
+      (while (and (< printed maxLines) (setq line (read-line fh)))
+        (if (wcmatch (strcase line) "*: ERROR *,*ERROR CS*,*ERROR MSB*,*ERROR NETSDK*")
+          (progn
+            (princ (strcat "\n    " line))
+            (setq printed (1+ printed))
+          )
+        )
+      )
+      (close fh)
+    )
+  )
+)
+
 (defun CadSetup:DotNet-Build (dnDir src modName modDir / stamp outDir logFile cmd rc)
   (vl-mkdir modDir)
   (setq stamp   (CadSetup:DotNet-NowStamp)
@@ -244,6 +332,7 @@
     )
     (progn
       (princ (strcat " FAILED (exit " (itoa rc) "). See: " logFile))
+      (CadSetup:DotNet-PrintLogErrors logFile 5)
       nil
     )
   )
@@ -294,8 +383,9 @@
         (setq modName (vl-filename-base f)
               src     (strcat dnDir "\\" f)
               modDir  (strcat binDir "\\" modName))
-        ;; 1. Build if changed (or forced) and the SDK is available
+        ;; 1. Build if changed (or forced) and the SDK + auto-build are active
         (if (and hasSdk
+                 (or forceAll *CadSetup-DotNet-AutoBuild*)
                  (or forceAll
                      (/= (CadSetup:DotNet-SourceStamp src)
                          (CadSetup:DotNet-ReadLine (strcat modDir "\\last.stamp")))))
@@ -357,6 +447,9 @@
 ;; Returns list: (totalLoaded totalErrors)
 (defun LOAD-COMMAND-SUITES ( / res1 res2 res3 res4 res5 res6 totalLoaded totalErrors )
   (vl-load-com)
+  ;; 0. Centralized Config Layer (settings.lsp + optional settings.local.lsp)
+  (CadSetup:LoadConfig)
+
   (if *CadSetup-Debug*
     (progn
       (princ "\n============================================================")

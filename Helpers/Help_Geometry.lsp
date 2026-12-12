@@ -226,6 +226,25 @@
   )
 )
 
+;; CadSetup:VecDot - 3D vector dot product (handles 2D points safely via 0.0 Z fallback)
+(defun CadSetup:VecDot (u v)
+  (+ (* (float (car u))  (float (car v)))
+     (* (float (cadr u)) (float (cadr v)))
+     (* (float (if (caddr u) (caddr u) 0.0))
+        (float (if (caddr v) (caddr v) 0.0))))
+)
+
+;; CadSetup:VecCross - 3D vector cross product u x v
+(defun CadSetup:VecCross (u v / uz vz)
+  (setq uz (float (if (caddr u) (caddr u) 0.0))
+        vz (float (if (caddr v) (caddr v) 0.0)))
+  (list
+    (- (* (float (cadr u)) vz)             (* uz             (float (cadr v))))
+    (- (* uz               (float (car v))) (* (float (car u)) vz))
+    (- (* (float (car u))  (float (cadr v))) (* (float (cadr u)) (float (car v))))
+  )
+)
+
 ;; ===========================================================================
 ;; ANNOTATIVE SCALE & MULTIPLIER UTILITIES
 ;; ===========================================================================

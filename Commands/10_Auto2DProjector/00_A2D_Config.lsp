@@ -613,24 +613,64 @@
   )
 )
 
+;; Recursive unified alphabetical loader for Auto2DProjector modules
+(defun a2d:load-dir-recursive (dirPath / files subDirs entries item kind itemName res subRes ok err)
+  (setq ok 0 err 0)
+  (if (and dirPath (vl-file-directory-p dirPath))
+    (progn
+      (setq files (vl-directory-files dirPath "*.lsp" 1))
+      (setq subDirs (vl-remove-if
+                      (function (lambda (d)
+                        (or (member d '("." ".."))
+                            (= (substr d 1 1) ".")
+                            (member (strcase d) '("CONFIG" "LOGS" "UI" "_ARCHIVE" "TESTS")))))
+                      (vl-directory-files dirPath nil -1)))
+      (setq entries nil)
+      (foreach f files (setq entries (cons (cons "FILE" f) entries)))
+      (foreach d subDirs (setq entries (cons (cons "DIR" d) entries)))
+      (setq entries (vl-sort entries
+                      (function (lambda (a b) (< (strcase (cdr a)) (strcase (cdr b)))))))
+      (foreach item entries
+        (setq kind     (car item)
+              itemName (cdr item))
+        (if (= kind "FILE")
+          (progn
+            (setq res (vl-catch-all-apply 'load (list (strcat dirPath "\\" itemName))))
+            (if (vl-catch-all-error-p res)
+              (progn
+                (setq err (1+ err))
+                (princ (strcat "\n[A2D ERR] " itemName ": " (vl-catch-all-error-message res)))
+              )
+              (setq ok (1+ ok))
+            )
+          )
+          (progn
+            (setq subRes (a2d:load-dir-recursive (strcat dirPath "\\" itemName)))
+            (setq ok  (+ ok (car subRes))
+                  err (+ err (cadr subRes)))
+          )
+        )
+      )
+    )
+  )
+  (list ok err)
+)
+
 ;; Standalone hot-reload command for Auto2DProjector modules + CSV configs
-(defun c:A2D-RELOAD ( / root files f res ok err )
-  (setq root (a2d:root-dir) ok 0 err 0)
+(defun c:A2D-RELOAD ( / *error* root res ok err )
+  (defun *error* (msg)
+    (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
+      (princ (strcat "\n[A2D-RELOAD ERR] " msg))
+    )
+    (princ)
+  )
+  (setq root (a2d:root-dir))
   (if (null root)
     (princ "\n[Auto2DProjector ERR]: Could not locate 10_Auto2DProjector directory.")
     (progn
-      (setq files (vl-sort (vl-directory-files root "*.lsp" 1)
-                           (function (lambda (a b) (< (strcase a) (strcase b))))))
-      (foreach f files
-        (setq res (vl-catch-all-apply 'load (list (strcat root "\\" f))))
-        (if (vl-catch-all-error-p res)
-          (progn
-            (setq err (1+ err))
-            (princ (strcat "\n[A2D ERR] " f ": " (vl-catch-all-error-message res)))
-          )
-          (setq ok (1+ ok))
-        )
-      )
+      (setq res (a2d:load-dir-recursive root)
+            ok  (car res)
+            err (cadr res))
       (a2d:load-all-csvs)
       (princ (strcat "\n[Auto2DProjector] Reloaded " (itoa ok) " module(s) & CSV configs"
                      (if (> err 0) (strcat " (" (itoa err) " error(s))") " [OK]") "."))

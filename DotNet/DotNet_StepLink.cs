@@ -605,9 +605,24 @@ public class StepLinkCommands
             if (File.Exists(candidate)) return candidate;
         }
 
-        // 3. AutoCAD 2027 default location
-        const string fallback = @"C:\Program Files\Autodesk\AutoCAD 2027\AcTranslators.exe";
-        return File.Exists(fallback) ? fallback : null;
+        // 3. Scan installed Autodesk AutoCAD 20* folders (newest first)
+        try
+        {
+            string autodeskRoot = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Autodesk");
+            if (Directory.Exists(autodeskRoot))
+            {
+                foreach (string dir in Directory.GetDirectories(autodeskRoot, "AutoCAD 20*")
+                             .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase))
+                {
+                    string candidate = Path.Combine(dir, "AcTranslators.exe");
+                    if (File.Exists(candidate)) return candidate;
+                }
+            }
+        }
+        catch { }
+
+        return null;
     }
 
     // ----------------------------------------------------------------------

@@ -283,20 +283,26 @@
   )
 )
 
-;; _A2P-VecCross - 3D cross product u x v
+;; _A2P-VecCross - 3D cross product u x v (delegates to Help_Geometry when loaded)
 (defun _A2P-VecCross (u v)
-  (list
-    (- (* (cadr u) (caddr v)) (* (caddr u) (cadr v)))
-    (- (* (caddr u) (car v))  (* (car u)   (caddr v)))
-    (- (* (car u)   (cadr v)) (* (cadr u)  (car v)))
+  (if (fboundp 'CadSetup:VecCross)
+    (CadSetup:VecCross u v)
+    (list
+      (- (* (cadr u) (caddr v)) (* (caddr u) (cadr v)))
+      (- (* (caddr u) (car v))  (* (car u)   (caddr v)))
+      (- (* (car u)   (cadr v)) (* (cadr u)  (car v)))
+    )
   )
 )
 
-;; _A2P-VecDot - 3D dot product u . v
+;; _A2P-VecDot - 3D dot product u . v (delegates to Help_Geometry when loaded)
 (defun _A2P-VecDot (u v)
-  (+ (* (car u) (car v))
-     (* (cadr u) (cadr v))
-     (* (caddr u) (caddr v)))
+  (if (fboundp 'CadSetup:VecDot)
+    (CadSetup:VecDot u v)
+    (+ (* (car u) (car v))
+       (* (cadr u) (cadr v))
+       (* (caddr u) (caddr v)))
+  )
 )
 
 ;; _A2P-FindCoplanarNormal - Determines the OCS normal for a list of 3D WCS points.

@@ -460,7 +460,15 @@
 ;;; --------------------------------------------------------------------------
 ;;; HLMODE COMMAND & SHORTCUTS (HLMODE / HLM / 1M)
 ;;; --------------------------------------------------------------------------
-(defun c:HLMODE ( / curMode input newMode lay desc )
+(defun c:HLMODE ( / *error* curMode input newMode lay desc )
+  (defun *error* (msg)
+    (if (fboundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
+      (princ (strcat "\n[HLMODE] Error: " msg))
+    )
+    (princ)
+  )
+
   (if (null *HLMODE*) (setq *HLMODE* 1))
   (setq curMode *HLMODE*
         lay     (if *WF-LAYER-HL* *WF-LAYER-HL* "01-HELP-LINE"))

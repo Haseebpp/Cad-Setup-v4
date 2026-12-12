@@ -8,14 +8,19 @@
   the command line by Autorun.lsp), because props are evaluated too early to
   override the file-based app defaults.
 
-  AutoCAD location:
-    Default : C:\Program Files\Autodesk\AutoCAD 2027
-    Override: set the environment variable CADSETUP_ACAD_DIR
+  AutoCAD location resolution order:
+    1. Explicit MSBuild property $(AcadDir) or env var CADSETUP_ACAD_DIR
+    2. Auto-detect newest installed AutoCAD (2028..2025) under Program Files\Autodesk
+    3. Final fallback: C:\Program Files\Autodesk\AutoCAD 2027
 -->
 <Project>
 
   <PropertyGroup>
     <AcadDir Condition="'$(AcadDir)' == '' and '$(CADSETUP_ACAD_DIR)' != ''">$(CADSETUP_ACAD_DIR)</AcadDir>
+    <AcadDir Condition="'$(AcadDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2028\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2028</AcadDir>
+    <AcadDir Condition="'$(AcadDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2027\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2027</AcadDir>
+    <AcadDir Condition="'$(AcadDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2026\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2026</AcadDir>
+    <AcadDir Condition="'$(AcadDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2025\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2025</AcadDir>
     <AcadDir Condition="'$(AcadDir)' == ''">C:\Program Files\Autodesk\AutoCAD 2027</AcadDir>
   </PropertyGroup>
 

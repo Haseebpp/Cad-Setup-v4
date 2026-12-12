@@ -2,27 +2,26 @@
 #:property OutputType=Library
 #:property PublishAot=false
 // ==========================================================================
-// DotNet_HelloCad.cs - Sample CadSetup .NET command module (template)
+// DotNet_Template.cs - Template for CadSetup .NET 10 single-file modules
 // Layer   : DotNet (Level 5)
-// Build   : Automatic via Autorun.lsp -> "dotnet build DotNet_HelloCad.cs"
-//           (.NET 10 single-file build, no .csproj. AutoCAD references come
-//            from Directory.Build.props; the #:property lines above must stay
-//            at the very top of every DotNet_*.cs file)
-// Commands: HELLO-NET
+// Usage   : Copy to DotNet\DotNet_<ModuleName>.cs, rename class/commands,
+//           and run DNB (DOTNET-BUILD) in AutoCAD (or RCS to reload).
+//           Keep the #:property directives at the very top of the file;
+//           AutoCAD managed references come from DotNet\Directory.Build.props.
 // ==========================================================================
 
 using Autodesk.AutoCAD.ApplicationServices.Core;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Runtime;
 
-[assembly: CommandClass(typeof(CadSetup.DotNet.HelloCad))]
+[assembly: CommandClass(typeof(CadSetup.DotNet.TemplateCommandModule))]
 
 namespace CadSetup.DotNet;
 
-public class HelloCad
+public class TemplateCommandModule
 {
-    [CommandMethod("CADSETUP", "HELLO-NET", CommandFlags.Modal)]
-    public void HelloNet()
+    [CommandMethod("CADSETUP", "MY-NET-CMD", CommandFlags.Modal)]
+    public void MyNetCommand()
     {
         var doc = Application.DocumentManager.MdiActiveDocument;
         if (doc is null) return;
@@ -38,8 +37,12 @@ public class HelloCad
             tr.Commit();
         }
 
-        var asm = typeof(HelloCad).Assembly.GetName().Name;
+        var asm = typeof(TemplateCommandModule).Assembly.GetName().Name;
         doc.Editor.WriteMessage(
-            $"\n[CadSetup .NET] Hello from {asm} - Model space contains {count} object(s).");
+            $"\n[CadSetup .NET] {asm}: Model space contains {count} object(s).");
     }
+
+    // Optional AutoLISP-callable bridge:
+    // [LispFunction("CadSetup:MyLispBridge")]
+    // public ResultBuffer MyLispBridge(ResultBuffer args) { ... }
 }

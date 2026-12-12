@@ -461,15 +461,18 @@
 )
 
 (defun _Canno-Join (sep items / out)
-  (if items
-    (progn
-      (setq out (car items))
-      (foreach it (cdr items)
-        (setq out (strcat out sep it))
+  (if (fboundp 'CadSetup:JoinStrings)
+    (CadSetup:JoinStrings sep items)
+    (if items
+      (progn
+        (setq out (car items))
+        (foreach it (cdr items)
+          (setq out (strcat out sep it))
+        )
+        out
       )
-      out
+      ""
     )
-    ""
   )
 )
 

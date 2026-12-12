@@ -11,10 +11,10 @@
     Run from an elevated (Administrator) PowerShell prompt, then restart AutoCAD.
 
 .EXAMPLE
-    .\scripts\Register-MButtonOrbit.ps1
+    .\setup\Register-MButtonOrbit.ps1
 
 .EXAMPLE
-    .\scripts\Register-MButtonOrbit.ps1 -Unregister
+    .\setup\Register-MButtonOrbit.ps1 -Unregister
 #>
 [CmdletBinding()]
 param(

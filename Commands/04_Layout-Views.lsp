@@ -12,7 +12,14 @@
 ;;; --------------------------------------------------------------------------
 
 ;; TS : Toggle Layout between Dark Mode and Presentation White Paper (with Plot Styles)
-(defun c:TS ( / acadApp doc prefObj dispPref layouts actLay isPlotStyleOn darkColor whiteColor )
+(defun c:TS ( / *error* acadApp doc prefObj dispPref layouts actLay isPlotStyleOn darkColor whiteColor )
+  (defun *error* (msg)
+    (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
+      (princ (strcat "\n[TS] Error: " msg))
+    )
+    (princ)
+  )
+
   (setq acadApp    (CadSetup:GetAcad)
         doc        (CadSetup:GetDoc)
         prefObj    (if acadApp (vla-get-preferences acadApp))

@@ -20,7 +20,9 @@ A complete, pure-native AutoCAD 3D-to-2D/3D engineering drafting system featurin
 | **`A2CFG`** | Assembly Settings Card | `A2D-CFG` (`A2CFG`) creates or resets a staged assembly's editable Assembly Drawing Settings MText from `Config/A2D_Settings.csv` (per-assembly `A2B` overrides for 2D visuals, sheet/scale, 3D presentation, and spacing). |
 | **`A2R2L`** / **`R2L`** | RGB-to-Layer Sync | `A2D-R2L` (`A2R2L`) adds or replaces a staged assembly's editable RGB-to-Layer MText (`[ R2L SETTINGS ]` + 12-col table); `RGB2LAYER` (`R2L`) runs the standalone tool with adjustable Hatch Scale Multiplier, Hatch Transparency, Hatch Color, and Entity Props. |
 | **`A2D-RECOVER`** / **`A2REC`** | Crash & Debris Recovery | Restores true pre-build sysvars from the blackboard, restores locked layers, flushes config stacks, and sweeps any leaked `_A2D_TEMP_WORK` / `A2D_TEMP_DEBRIS` / `PV-*` / `PH-*` / `_A2D_SCRATCH_*` debris (also runs automatically at the start of `A2S` / `A2B` / `A2BR`). |
-| **`A2D-RELOAD`** | Hot Reloader | Reloads all `00_`..`14_` modules and CSV files (`Config/*.csv`) without restarting AutoCAD. |
+| **`A2D-CLEAN`** / **`A2CLEAN`** | Client Delivery Cleaner | Strips staging gizmos, XRecords, XData, and `A2D-` prefixes, clears sensitive `DWGPROPS`, purges/audits, and leaves clean client deliverables (`15_A2D_Client_Clean.lsp`). |
+| **`HATCH2LAYER`** / **`H2L`** | Hatch Collector | Standalone utility to collect all explicit color-8 hatches onto layer `Hatch` (`15_A2D_Client_Clean.lsp`). |
+| **`A2D-RELOAD`** | Hot Reloader | Recursively reloads all `00_`..`15_` modules (including `12_Stage/` and `13_RGBToLayer/`) and CSV files (`Config/*.csv`) without restarting AutoCAD. |
 
 ## CSV Configuration Files (`Config/`)
 

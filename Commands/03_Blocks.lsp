@@ -3081,7 +3081,7 @@
 ;;; --------------------------------------------------------------------------
 
 ;; CadSetup:EnsureStandardBlock - Generates standard block on layer "0" with BYBLOCK properties
-(defun CadSetup:EnsureStandardBlock (blkName / acadApp doc blocks blkObj bData geom entStr p1 p2 pList closed ptArr polyObj lObj cObj dbPath)
+(defun CadSetup:EnsureStandardBlock (blkName / acadApp doc blocks blkObj bData geom entStr p1 p2 r pList closed ptArr polyObj lObj cObj dbPath)
   ;; Ensure Database/Db_Blocks.lsp is loaded in memory
   (if (or (not (boundp 'CadSetup:GetBlockData)) (null *CadSetup-Standard-Blocks-Data*))
     (if (setq dbPath (if (fboundp 'CadSetup:ResolveRepoFile)

@@ -40,9 +40,13 @@
 (if (not (boundp '*R2L-HatchTransp*))     (setq *R2L-HatchTransp*     "50"))
 (if (not (boundp '*R2L-HatchColor*))      (setq *R2L-HatchColor*      "8"))
 (if (not (boundp '*R2L-EntityProps*))       (setq *R2L-EntityProps*       "BYBLOCK"))
+(if (not (boundp '*R2L-AutoFillMissing*))   (setq *R2L-AutoFillMissing*   nil))
+(if (not (boundp '*R2L-RgbTolerance*))      (setq *R2L-RgbTolerance*      0))
 (if (not (boundp '*R2L-ActiveTempFiles*))   (setq *R2L-ActiveTempFiles*   nil))
 (if (not (boundp '*R2L-LayersAllUnlocked*)) (setq *R2L-LayersAllUnlocked* nil))
 (if (not (boundp '*R2L-XDataAppsReady*))    (setq *R2L-XDataAppsReady*    nil))
+(if (not (boundp '*R2L-AciRgbCache*))       (setq *R2L-AciRgbCache*       nil))
+(if (not (boundp '*R2L-RealisticCache*))    (setq *R2L-RealisticCache*    nil))
 
 ;; Standard AutoCAD AcLineWeight enum values (in 0.01 mm)
 (setq *R2L-ValidLineweights*
@@ -63,7 +67,9 @@
     ("CREATE_HATCHES"    "Create Hatches"    "Create hatches from Section & Elevation regions (T | nil)")
     ("AUTO_ALIGN_ANSI31" "Auto-Align ANSI31" "ANSI31: tall=V(+45), wide=H(-45), square=ANSI37 (T | nil)")
     ("OVERWRITE_LAYERS"  "Overwrite Layers"  "Overwrite existing layer properties (T | nil)")
-    ("ENTITY_PROPS"      "Entity Props"      "Relayered entity Ltype/Lwt/Transp (BYBLOCK | BYLAYER)"))
+    ("ENTITY_PROPS"      "Entity Props"      "Relayered entity Ltype/Lwt/Transp (BYBLOCK | BYLAYER)")
+    ("AUTO_FILL_MISSING" "Auto-Fill Missing" "Auto-create missing RGBs from Realistic DB (T | nil)")
+    ("RGB_TOLERANCE"     "RGB Tolerance"     "Perceptual Lab merge & snap tolerance (0=exact .. 60)"))
 )
 
 ;;; --------------------------------------------------------------------------
@@ -517,6 +523,19 @@
   )
 )
 
+;; _R2L:ParseRgbTolerance - Validates integer tolerance 0..60 (CIE Lab delta-E), or returns nil
+(defun _R2L:ParseRgbTolerance (rawVal / n)
+  (cond
+    ((and (numberp rawVal) (>= (fix rawVal) 0) (<= (fix rawVal) 60))
+     (fix rawVal))
+    ((and (= (type rawVal) 'STR)
+          (setq n (_R2L:ParseNonNegIntStrict rawVal))
+          (<= n 60))
+     n)
+    (T nil)
+  )
+)
+
 ;; _R2L:DefaultSettings - Returns fresh settings alist seeded from session defaults
 (defun _R2L:DefaultSettings ()
   (list
@@ -527,6 +546,8 @@
     (cons "AUTO_ALIGN_ANSI31" (not (null *R2L-AutoAlignAnsi31*)))
     (cons "OVERWRITE_LAYERS"  (not (null *R2L-OverwriteLayers*)))
     (cons "ENTITY_PROPS"      (if (_R2L:ParseEntityProps *R2L-EntityProps*) (_R2L:ParseEntityProps *R2L-EntityProps*) "BYBLOCK"))
+    (cons "AUTO_FILL_MISSING" (not (null *R2L-AutoFillMissing*)))
+    (cons "RGB_TOLERANCE"     (if (_R2L:ParseRgbTolerance *R2L-RgbTolerance*) (_R2L:ParseRgbTolerance *R2L-RgbTolerance*) 0))
   )
 )
 
@@ -564,7 +585,9 @@
         *R2L-CreateHatches*   (_R2L:SettingGet settings "CREATE_HATCHES"    T)
         *R2L-AutoAlignAnsi31* (_R2L:SettingGet settings "AUTO_ALIGN_ANSI31" T)
         *R2L-OverwriteLayers* (_R2L:SettingGet settings "OVERWRITE_LAYERS"  nil)
-        *R2L-EntityProps*     (_R2L:SettingGet settings "ENTITY_PROPS"      "BYBLOCK"))
+        *R2L-EntityProps*     (_R2L:SettingGet settings "ENTITY_PROPS"      "BYBLOCK")
+        *R2L-AutoFillMissing* (_R2L:SettingGet settings "AUTO_FILL_MISSING" nil)
+        *R2L-RgbTolerance*    (_R2L:SettingGet settings "RGB_TOLERANCE"     0))
 )
 
 ;; _R2L:NormalizeSettingPair - Validates (keyStr, rawValStr) against *R2L-SETTINGS-SCHEMA*.
@@ -601,6 +624,14 @@
        (cons 'INVALID k)))
     ((= k "ENTITY_PROPS")
      (if (setq v (_R2L:ParseEntityProps rawValStr))
+       (cons 'OK (cons k v))
+       (cons 'INVALID k)))
+    ((= k "AUTO_FILL_MISSING")
+     (if (setq bRes (_R2L:ParseBoolStrict rawValStr))
+       (cons 'OK (cons k (cadr bRes)))
+       (cons 'INVALID k)))
+    ((= k "RGB_TOLERANCE")
+     (if (setq v (_R2L:ParseRgbTolerance rawValStr))
        (cons 'OK (cons k v))
        (cons 'INVALID k)))
     (T nil)
@@ -1232,7 +1263,7 @@
                               colLtCont colLtSpec colLwHi colLwMid colLwLo
                               colPlotY colPlotN colHatchOn colHatchOff colHatchSol
                               colNumOn colNumOff colTrOn colLockOn colDesc
-                              settings effMult effTr effCol effConv effAlign effOver effEp
+                              settings effMult effTr effCol effConv effAlign effOver effEp effAutoFill effRgbTol
                               titleStr lines prevKind hTxt sSpec sKey sHint sValStr sValCode
                               aciCode rgbCode ltU ltCode lwVal lwCode plotCode
                               hatchU hatchCode numCode trCode lockCode styledCols rowStr
@@ -1246,6 +1277,8 @@
         effAlign   (_R2L:SettingGet settings "AUTO_ALIGN_ANSI31" T)
         effOver    (_R2L:SettingGet settings "OVERWRITE_LAYERS"  nil)
         effEp      (_R2L:SettingGet settings "ENTITY_PROPS"      "BYBLOCK")
+        effAutoFill (_R2L:SettingGet settings "AUTO_FILL_MISSING" nil)
+        effRgbTol  (_R2L:SettingGet settings "RGB_TOLERANCE"     0)
         hdrCols    '("; Layer" "ACI" "RGB" "Ltype" "Lwt" "Plot" "Hatch" "HScale" "HRot" "Transp" "Lock" "Description")
         maxLens    (list 18 4 11 10 4 5 10 6 5 6 5)
         rowCount   0
@@ -1392,6 +1425,12 @@
       ((= sKey "ENTITY_PROPS")
        (setq sValStr  effEp
              sValCode (if (= effEp "BYBLOCK") colValEp colLtSpec)))
+      ((= sKey "AUTO_FILL_MISSING")
+       (setq sValStr  (if effAutoFill "T" "nil")
+             sValCode (if effAutoFill colPlotY colPlotN)))
+      ((= sKey "RGB_TOLERANCE")
+       (setq sValStr  (itoa (if (numberp effRgbTol) (fix effRgbTol) 0))
+             sValCode (if (and (numberp effRgbTol) (> effRgbTol 0)) colValNum colNumOff)))
       (T
        (setq sValStr  ""
              sValCode colDesc))
@@ -1682,6 +1721,10 @@
       (if (_R2L:SettingGet r2lSettings "AUTO_ALIGN_ANSI31" T) "1" "0")
       (if (_R2L:SettingGet r2lSettings "OVERWRITE_LAYERS" nil) "1" "0")
       (strcase (vl-princ-to-string (_R2L:SettingGet r2lSettings "ENTITY_PROPS" "BYBLOCK")))
+      (if (_R2L:SettingGet r2lSettings "AUTO_FILL_MISSING" nil) "1" "0")
+      (itoa (if (numberp (_R2L:SettingGet r2lSettings "RGB_TOLERANCE" 0))
+              (fix (_R2L:SettingGet r2lSettings "RGB_TOLERANCE" 0))
+              0))
       (itoa (length uniqueRows))
     )
   )
@@ -1704,6 +1747,1554 @@
   )
   (strcat "V1|" (itoa (length uniqueRows)) "|"
           (_R2L:HashString (_R2L:JoinStrings "\n" (reverse parts))))
+)
+
+;;; --------------------------------------------------------------------------
+;;; 2e. REALISTIC MATERIAL DB, EFFECTIVE RGB/ACI RESOLVER & ADAPTIVE MATCHER
+;;; --------------------------------------------------------------------------
+
+;; _R2L:FallbackRealisticRows - Compact standalone fallback if Db_RealisticLayers.lsp
+;; is not loaded via Autorun.lsp (mirrors Db_Layers.lsp ACI/hatch specs with realistic RGBs).
+(defun _R2L:FallbackRealisticRows ()
+  '(
+    ("R-MAT-WALL"         104 "255,255,255" "CONTINUOUS" 25 T "ANSI32"   2.0  0.0  0  nil "Color 104 (Green): Architectural Walls - White drywall / plaster")
+    ("R-MAT-WALL"         104 "240,238,234" "CONTINUOUS" 25 T "ANSI32"   2.0  0.0  0  nil "Color 104 (Green): Architectural Walls - Off-white plaster wall")
+    ("R-MAT-WOOD-SOLID"   30  "92,56,34"    "CONTINUOUS" 25 T "ANSI38"   6.0  0.0  0  nil "Color 30 (Orange): Solid Wood - Dark walnut timber")
+    ("R-MAT-WOOD-SOLID"   30  "154,94,46"   "CONTINUOUS" 25 T "ANSI38"   6.0  0.0  0  nil "Color 30 (Orange): Solid Wood - Warm hardwood timber")
+    ("R-MAT-WOOD-PANEL"   32  "168,124,78"  "CONTINUOUS" 25 T "ANSI31"   5.0  0.0  0  nil "Color 32 (Brown): Wood Panel - MDF / plywood substrate")
+    ("R-MAT-WOOD-VENEER"  40  "186,144,96"  "CONTINUOUS" 15 T "TRANS"    5.0  0.0  0  nil "Color 40 (Light Brown): Wood Veneer - Natural oak veneer")
+    ("R-MAT-LAMI-MELM"    42  "214,200,178" "CONTINUOUS" 18 T "ANSI31"   3.0  0.0  0  nil "Color 42 (Ochre): Laminate / Melamine - Beige / cashmere HPL")
+    ("R-MAT-METAL"        90  "28,28,30"    "CONTINUOUS" 25 T "ANSI34"   3.0  0.0  0  nil "Color 90 (Light Green): Metal Structure - Matte black steel")
+    ("R-MAT-METAL"        90  "96,100,106"  "CONTINUOUS" 25 T "ANSI34"   3.0  0.0  0  nil "Color 90 (Light Green): Metal Structure - Dark grey steel")
+    ("R-MAT-METAL"        90  "165,170,176" "CONTINUOUS" 25 T "ANSI34"   3.0  0.0  0  nil "Color 90 (Light Green): Metal Structure - Brushed stainless steel")
+    ("R-MAT-METAL"        90  "200,170,96"  "CONTINUOUS" 25 T "ANSI34"   3.0  0.0  0  nil "Color 90 (Light Green): Metal Structure - Brushed brass trim")
+    ("R-MAT-GLASS"        140 "180,218,230" "CONTINUOUS" 18 T "NONE"     1.0  0.0  20 nil "Color 140 (Light Cyan): Glass - Clear / tempered glass")
+    ("R-MAT-MIRROR"       142 "208,224,234" "CONTINUOUS" 18 T "AR-RROOF" 2.0 45.0  0  nil "Color 142 (Ice Blue): Mirror - Silvered glass mirror")
+    ("R-MAT-CORIAN"       51  "245,242,235" "CONTINUOUS" 25 T "AR-SAND"  0.5  0.0  0  nil "Color 51 (Ivory/Alabaster): Corian / Solid Surface")
+    ("R-MAT-STONE-MARBLE" 152 "226,225,222" "CONTINUOUS" 25 T "MARBLE2"  1.0  0.0  0  nil "Color 152 (Cool Slate Gray): Marble - Veined marble")
+    ("R-MAT-STONE-QUARTZ" 162 "196,195,192" "CONTINUOUS" 25 T "NET"      4.0  0.0  0  nil "Color 162 (Medium Slate): Quartz - Composite stone")
+    ("R-MAT-STONE-SOLID"  150 "116,114,112" "CONTINUOUS" 25 T "AR-CONC"  1.0  0.0  0  nil "Color 150 (Slate Gray): Solid Stone - Granite / basalt")
+    ("R-MAT-FABRIC"       211 "168,158,146" "CONTINUOUS" 15 T "ANSI37"   3.0  0.0  0  nil "Color 211 (Pink): Fabric - Acoustic textile panel")
+    ("R-MAT-UPHL"         213 "142,88,58"   "CONTINUOUS" 18 T "HOUND"    4.0  0.0  0  nil "Color 213 (Plum): Upholstery & Leather")
+    ("R-MAT-PNT-COAT"     11  "196,82,64"   "CONTINUOUS" 13 T "DOTS"     8.0  0.0  0  nil "Color 11 (Salmon): Paint / Coating - PU lacquer")
+    ("R-MAT-PLNT"         72  "70,128,56"   "CONTINUOUS" 18 T "NONE"     1.0  0.0  0  nil "Color 72 (Green): Plants & Biophilia")
+    ("R-MAT-LIGHTING"     5   "255,240,180" "CONTINUOUS" 25 T "NONE"     1.0  0.0  0  nil "Color 5 (Blue): Lighting - LED profile / diffuser")
+  )
+)
+
+;; _R2L:FallbackRealisticHints - Minimal fallback keyword table when standalone
+(defun _R2L:FallbackRealisticHints ()
+  '(
+    ("R-MAT-WALL"         0.0 ("WALL" "DRYWALL" "GYPSUM" "PLASTER" "PARTITION"))
+    ("R-MAT-WOOD-SOLID"   0.0 ("WALNUT" "OAK" "TEAK" "TIMBER" "WOOD" "HARDWOOD"))
+    ("R-MAT-WOOD-PANEL"   1.0 ("MDF" "PLYWOOD" "PLY" "BOARD" "CARCASS"))
+    ("R-MAT-WOOD-VENEER"  1.5 ("VENEER" "SLAT"))
+    ("R-MAT-LAMI-MELM"    2.0 ("LAMINATE" "MELAMINE" "HPL" "MFC"))
+    ("R-MAT-METAL"        0.0 ("METAL" "STEEL" "ALUM" "BRASS" "BRONZE" "IRON" "CHROME" "STAINLESS" "FRAME"))
+    ("R-MAT-GLASS"        0.0 ("GLASS" "GLAZING" "VITRINE"))
+    ("R-MAT-MIRROR"       4.0 ("MIRROR"))
+    ("R-MAT-CORIAN"       5.0 ("CORIAN" "SOLID-SURFACE" "COUNTERTOP"))
+    ("R-MAT-STONE-MARBLE" 2.5 ("MARBLE" "CALACATTA" "CARRARA" "TRAVERTINE"))
+    ("R-MAT-STONE-QUARTZ" 3.0 ("QUARTZ" "SILESTONE" "DEKTON" "PORCELAIN"))
+    ("R-MAT-STONE-SOLID"  3.0 ("STONE" "GRANITE" "BASALT" "SLATE" "CONCRETE"))
+    ("R-MAT-FABRIC"       2.0 ("FABRIC" "TEXTILE" "LINEN" "FELT" "ACOUSTIC"))
+    ("R-MAT-UPHL"         3.5 ("LEATHER" "UPHOLSTERY" "VELVET" "CUSHION"))
+    ("R-MAT-PNT-COAT"     2.5 ("PAINT" "LACQUER" "COAT" "ENAMEL"))
+    ("R-MAT-PLNT"         0.0 ("PLANT" "FOLIAGE" "MOSS" "GREEN" "TREE"))
+    ("R-MAT-LIGHTING"     1.5 ("LIGHT" "LED" "LAMP" "DIFFUSER"))
+  )
+)
+
+;; _R2L:EnsureRealisticDbLoaded - Returns *CadSetup-Realistic-Layers-Data* (auto-loading
+;; Database\Db_RealisticLayers.lsp if available) or standalone fallback.
+(defun _R2L:EnsureRealisticDbLoaded ( / baseDir cand)
+  (if (not (and (boundp '*CadSetup-Realistic-Layers-Data*) *CadSetup-Realistic-Layers-Data*))
+    (progn
+      (setq cand (findfile "Db_RealisticLayers.lsp"))
+      (if (and (null cand) (fboundp 'CadSetup:GetDir) (setq baseDir (CadSetup:GetDir)))
+        (setq cand (findfile (strcat baseDir "\\Database\\Db_RealisticLayers.lsp")))
+      )
+      (if cand
+        (vl-catch-all-apply 'load (list cand))
+      )
+    )
+  )
+  (if (and (boundp '*CadSetup-Realistic-Layers-Data*) *CadSetup-Realistic-Layers-Data*)
+    *CadSetup-Realistic-Layers-Data*
+    (_R2L:FallbackRealisticRows)
+  )
+)
+
+;; _R2L:GetRealisticHints - Returns material keyword hints & default priority penalties
+(defun _R2L:GetRealisticHints ()
+  (_R2L:EnsureRealisticDbLoaded)
+  (if (and (boundp '*CadSetup-Realistic-Material-Hints*) *CadSetup-Realistic-Material-Hints*)
+    *CadSetup-Realistic-Material-Hints*
+    (_R2L:FallbackRealisticHints)
+  )
+)
+
+;; _R2L:SrgbLinear - sRGB [0..255] -> linear [0..1]
+(defun _R2L:SrgbLinear (c / v)
+  (setq v (/ (float c) 255.0))
+  (if (<= v 0.04045)
+    (/ v 12.92)
+    (expt (/ (+ v 0.055) 1.055) 2.4)
+  )
+)
+
+;; _R2L:LabF - CIE Lab transfer function
+(defun _R2L:LabF (tVal)
+  (if (> tVal 0.008856)
+    (expt tVal (/ 1.0 3.0))
+    (+ (* 7.787 tVal) (/ 16.0 116.0))
+  )
+)
+
+;; _R2L:RgbToLab - Converts (r g b) [0..255] to CIE Lab + Chroma: (list L a b C)
+(defun _R2L:RgbToLab (r g b / rl gl bl x y z fx fy fz lVal aVal bVal cVal)
+  (setq rl (_R2L:SrgbLinear r)
+        gl (_R2L:SrgbLinear g)
+        bl (_R2L:SrgbLinear b)
+        x  (/ (+ (* rl 0.4124564) (* gl 0.3575761) (* bl 0.1804375)) 0.95047)
+        y  (/ (+ (* rl 0.2126729) (* gl 0.7151522) (* bl 0.0721750)) 1.00000)
+        z  (/ (+ (* rl 0.0193339) (* gl 0.1191920) (* bl 0.9503041)) 1.08883)
+        fx (_R2L:LabF x)
+        fy (_R2L:LabF y)
+        fz (_R2L:LabF z)
+        lVal (- (* 116.0 fy) 16.0)
+        aVal (* 500.0 (- fx fy))
+        bVal (* 200.0 (- fy fz))
+        cVal (sqrt (+ (* aVal aVal) (* bVal bVal))))
+  (list lVal aVal bVal cVal)
+)
+
+;; _R2L:RgbToHsv - Converts (r g b) [0..255] to (list H S V) where H in [0..360), S,V in [0..1]
+(defun _R2L:RgbToHsv (r g b / rf gf bf cmax cmin delta h s v)
+  (setq rf    (/ (float r) 255.0)
+        gf    (/ (float g) 255.0)
+        bf    (/ (float b) 255.0)
+        cmax  (max rf gf bf)
+        cmin  (min rf gf bf)
+        delta (- cmax cmin)
+        v     cmax
+        s     (if (> cmax 1e-6) (/ delta cmax) 0.0)
+        h     (cond
+                ((<= delta 1e-6) 0.0)
+                ((= cmax rf) (* 60.0 (rem (+ (/ (- gf bf) delta) 6.0) 6.0)))
+                ((= cmax gf) (* 60.0 (+ (/ (- bf rf) delta) 2.0)))
+                (T           (* 60.0 (+ (/ (- rf gf) delta) 4.0)))))
+  (list h s v)
+)
+
+;; _R2L:PerceptualColorDist - Weighted CIE Lab + chroma/hue distance so warm wood browns
+;; stay cleanly separated from neutral greys/blacks, whites, cool glass, and greens.
+(defun _R2L:PerceptualColorDist (lab1 hsv1 lab2 hsv2 / dl da db de c1 c2 hDiff chromaPen huePen)
+  (setq dl    (- (nth 0 lab1) (nth 0 lab2))
+        da    (- (nth 1 lab1) (nth 1 lab2))
+        db    (- (nth 2 lab1) (nth 2 lab2))
+        de    (sqrt (+ (* dl dl) (* da da) (* db db)))
+        c1    (nth 3 lab1)
+        c2    (nth 3 lab2)
+        chromaPen 0.0
+        huePen    0.0)
+  ;; Penalize crossing the achromatic <-> chromatic boundary (e.g. dark brown vs dark grey metal)
+  (if (or (and (> c1 14.0) (< c2 5.0))
+          (and (> c2 14.0) (< c1 5.0)))
+    (setq chromaPen 14.0)
+  )
+  ;; Gentle hue separation when both colors are clearly chromatic
+  (if (and (> c1 10.0) (> c2 10.0))
+    (progn
+      (setq hDiff (abs (- (nth 0 hsv1) (nth 0 hsv2))))
+      (if (> hDiff 180.0) (setq hDiff (- 360.0 hDiff)))
+      (setq huePen (* 0.14 hDiff))
+    )
+  )
+  (+ de chromaPen huePen)
+)
+
+;; _R2L:GetRealisticSwatches - Returns cached list of precomputed swatches:
+;;   (list (list normRow lab hsv baseNameU) ...)
+(defun _R2L:GetRealisticSwatches ( / rawRows swatches item norm comps lab hsv)
+  (setq rawRows (_R2L:EnsureRealisticDbLoaded))
+  (if (and *R2L-RealisticCache* (eq (car *R2L-RealisticCache*) rawRows))
+    (cdr *R2L-RealisticCache*)
+    (progn
+      (setq swatches nil)
+      (foreach item rawRows
+        (if (setq norm (_R2L:NormalizeLayerRow item))
+          (progn
+            (setq comps    (_R2L:RgbIntToComponents (nth 3 norm))
+                  lab      (_R2L:RgbToLab (nth 0 comps) (nth 1 comps) (nth 2 comps))
+                  hsv      (_R2L:RgbToHsv (nth 0 comps) (nth 1 comps) (nth 2 comps))
+                  swatches (cons (list norm lab hsv (strcase (nth 0 norm))) swatches))
+          )
+        )
+      )
+      (setq swatches (reverse swatches)
+            *R2L-RealisticCache* (cons rawRows swatches))
+      swatches
+    )
+  )
+)
+
+;; _R2L:AciToRgbComponents - Converts AutoCAD ACI (1..255) to exact AutoCAD (r g b rgbInt)
+;; using AutoCAD's own AcCmColor palette (cached per session, never mutates any layer).
+(defun _R2L:AciToRgbComponents (doc aci / hit lay0 tc r g b rgbInt res fromCom)
+  (setq aci (if (numberp aci) (min 255 (max 1 (fix (abs aci)))) nil))
+  (if (null aci)
+    nil
+    (if (setq hit (assoc aci *R2L-AciRgbCache*))
+      (cdr hit)
+      (progn
+        (setq res nil fromCom nil)
+        (if (and doc (not (vl-catch-all-error-p doc)))
+          (progn
+            (setq lay0 (vl-catch-all-apply 'vla-Item (list (vla-get-Layers doc) "0")))
+            (if (and lay0 (not (vl-catch-all-error-p lay0)))
+              (progn
+                (setq tc (vl-catch-all-apply 'vla-get-TrueColor (list lay0)))
+                (if (and tc (not (vl-catch-all-error-p tc)))
+                  (progn
+                    (vl-catch-all-apply 'vla-put-ColorIndex (list tc aci))
+                    (setq r (vl-catch-all-apply 'vla-get-Red   (list tc))
+                          g (vl-catch-all-apply 'vla-get-Green (list tc))
+                          b (vl-catch-all-apply 'vla-get-Blue  (list tc)))
+                    (vl-catch-all-apply 'vlax-release-object (list tc))
+                    (if (and (numberp r) (numberp g) (numberp b))
+                      (progn
+                        (setq r       (min 255 (max 0 (fix r)))
+                              g       (min 255 (max 0 (fix g)))
+                              b       (min 255 (max 0 (fix b)))
+                              rgbInt  (+ (* r 65536) (* g 256) b)
+                              res     (list r g b rgbInt)
+                              fromCom T)
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+        ;; Safe fallback for core standard ACI indices if COM unavailable
+        (if (null res)
+          (setq res
+            (cond
+              ((= aci 1)   (list 255 0   0   16711680))
+              ((= aci 2)   (list 255 255 0   16776960))
+              ((= aci 3)   (list 0   255 0   65280))
+              ((= aci 4)   (list 0   255 255 65535))
+              ((= aci 5)   (list 0   0   255 255))
+              ((= aci 6)   (list 255 0   255 16711935))
+              ((= aci 7)   (list 255 255 255 16777215))
+              ((= aci 8)   (list 128 128 128 8421504))
+              ((= aci 9)   (list 192 192 192 12632256))
+              ((= aci 250) (list 51  51  51  3355443))
+              ((= aci 251) (list 91  91  91  5987163))
+              ((= aci 252) (list 132 132 132 8684676))
+              ((= aci 253) (list 173 173 173 11382189))
+              ((= aci 254) (list 214 214 214 14079702))
+              ((= aci 255) (list 255 255 255 16777215))
+              (T           (list 180 180 180 11842740))))
+        )
+        ;; Cache exact COM lookups and hardcoded standard ACI indices only (never poison cache with generic fallback)
+        (if (or fromCom (member aci '(1 2 3 4 5 6 7 8 9 250 251 252 253 254 255)))
+          (setq *R2L-AciRgbCache* (cons (cons aci res) *R2L-AciRgbCache*))
+        )
+        res
+      )
+    )
+  )
+)
+
+;; _R2L:AciToRgbInt - Returns 24-bit RGB integer for AutoCAD ACI (1..255)
+(defun _R2L:AciToRgbInt (doc aci / comps)
+  (if (setq comps (_R2L:AciToRgbComponents doc aci))
+    (nth 3 comps)
+    nil
+  )
+)
+
+;; _R2L:IsIgnoredDraftingLayerP - Returns T if layName is a drafting/annotation/staging layer
+;; that should never be treated as a 3D/material entity source during auto-fill.
+(defun _R2L:IsIgnoredDraftingLayerP (layName skipA2dViewsP / u)
+  (setq u (strcase (vl-string-trim " \t" (if layName layName ""))))
+  (or (= u "")
+      (wcmatch u "R-ANNO-*,01-HELP-LINE,02-VIEW-PORT,03-GRID-LINE,DEFPOINTS")
+      (if skipA2dViewsP
+        (wcmatch u "A2D-*")
+        (wcmatch u "A2D-STAGE,A2D-DIMS,A2D-TEXT,A2D-HATCH,A2D-HIDDEN,A2D-CENTER,A2D-TITLE,A2D-VPORT,A2D-BREAK")
+      )
+  )
+)
+
+;; _R2L:GetLayerEffectiveColor - Resolves a layer's concrete color:
+;;   Checks DXF 420 -> ActiveX TrueColor/ColorBook (194/197) -> DXF 62 ACI -> ACI 7 fallback.
+;;   Returns (list colSpec newLayCache) where colSpec = (list kind rgbInt aciOrNil).
+(defun _R2L:GetLayerEffectiveColor (doc layName layCache / key hit layEnt layEd c420 c62
+                                                          layObj tc cm r g b aci rgbInt res)
+  (setq key (strcase (if (and layName (= (type layName) 'STR) (> (strlen layName) 0)) layName "0")))
+  (if (and layCache (setq hit (assoc key layCache)))
+    (list (cdr hit) layCache)
+    (progn
+      (setq res    nil
+            layEnt (tblobjname "LAYER" (if (and layName (= (type layName) 'STR)) layName "0"))
+            layEd  (if layEnt (entget layEnt) nil))
+      (if layEd
+        (cond
+          ((setq c420 (assoc 420 layEd))
+           (setq res (list 'RGB (logand (cdr c420) 16777215) nil)))
+          ;; ColorBook (DXF 430) or ActiveX TrueColor fallback on Layer
+          ((assoc 430 layEd)
+           (setq layObj (vl-catch-all-apply 'vlax-ename->vla-object (list layEnt)))
+           (if (and layObj (not (vl-catch-all-error-p layObj)))
+             (progn
+               (setq tc (vl-catch-all-apply 'vla-get-TrueColor (list layObj)))
+               (if (and tc (not (vl-catch-all-error-p tc)))
+                 (progn
+                   (setq cm (vl-catch-all-apply 'vla-get-ColorMethod (list tc))
+                         r  (vl-catch-all-apply 'vla-get-Red   (list tc))
+                         g  (vl-catch-all-apply 'vla-get-Green (list tc))
+                         b  (vl-catch-all-apply 'vla-get-Blue  (list tc)))
+                   (vl-catch-all-apply 'vlax-release-object (list tc))
+                   (if (and (numberp r) (numberp g) (numberp b))
+                     (setq res (list 'RGB (+ (* (fix r) 65536) (* (fix g) 256) (fix b)) nil))
+                   )
+                 )
+               )
+             )
+           ))
+        )
+      )
+      (if (and (null res) layEd (setq c62 (assoc 62 layEd)))
+        (progn
+          (setq aci    (abs (cdr c62))
+                rgbInt (_R2L:AciToRgbInt doc aci))
+          (if rgbInt
+            (setq res (list 'ACI rgbInt aci))
+          )
+        )
+      )
+      ;; Never-nil fallback (ACI 7 white) so no drawable entity can ever be left uncolored
+      (if (null res)
+        (setq res (list 'ACI (if (_R2L:AciToRgbInt doc 7) (_R2L:AciToRgbInt doc 7) 16777215) 7))
+      )
+      (list res (cons (cons key res) layCache))
+    )
+  )
+)
+
+;; _R2L:CleanMaterialHint - Returns nil for generic AutoCAD material names (ByLayer/ByBlock/Global)
+(defun _R2L:CleanMaterialHint (matStr / tr u)
+  (if (and matStr (= (type matStr) 'STR))
+    (progn
+      (setq tr (vl-string-trim " \t" matStr)
+            u  (strcase tr))
+      (if (or (= u "") (member u '("BYLAYER" "BYBLOCK" "GLOBAL" "STANDARD" "DEFAULT")))
+        nil
+        tr
+      )
+    )
+    nil
+  )
+)
+
+;; _R2L:GetEntityMaterialHint - Reads AutoCAD Render Material name from an entity (or its layer)
+;; for extra keyword classification on uncolored solids / STEP / Revit / SketchUp imports.
+(defun _R2L:GetEntityMaterialHint (ent layName matLayCache / obj rawMat cleanMat layKey hit layEnt layObj)
+  (setq cleanMat nil)
+  (if (and ent (= (type ent) 'ENAME))
+    (progn
+      (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+      (if (and obj (not (vl-catch-all-error-p obj)) (vlax-property-available-p obj 'Material))
+        (progn
+          (setq rawMat (vl-catch-all-apply 'vla-get-Material (list obj)))
+          (if (not (vl-catch-all-error-p rawMat))
+            (setq cleanMat (_R2L:CleanMaterialHint rawMat))
+          )
+        )
+      )
+    )
+  )
+  ;; Fallback to layer material (cached per layer name)
+  (if (and (null cleanMat) layName (= (type layName) 'STR) (> (strlen layName) 0))
+    (progn
+      (setq layKey (strcase layName))
+      (if (and matLayCache (setq hit (assoc layKey matLayCache)))
+        (setq cleanMat (cdr hit))
+        (progn
+          (setq layEnt (tblobjname "LAYER" layName))
+          (if layEnt
+            (progn
+              (setq layObj (vl-catch-all-apply 'vlax-ename->vla-object (list layEnt)))
+              (if (and layObj (not (vl-catch-all-error-p layObj)) (vlax-property-available-p layObj 'Material))
+                (progn
+                  (setq rawMat (vl-catch-all-apply 'vla-get-Material (list layObj)))
+                  (if (not (vl-catch-all-error-p rawMat))
+                    (setq cleanMat (_R2L:CleanMaterialHint rawMat))
+                  )
+                )
+              )
+            )
+          )
+          (setq matLayCache (cons (cons layKey cleanMat) matLayCache))
+        )
+      )
+    )
+  )
+  (list cleanMat matLayCache)
+)
+
+;; _R2L:ResolveEntityEffectiveColor - Full effective color resolver for an entity:
+;;   Priority: XData ORIG_RGB -> DXF 420 -> ColorBook (DXF 430) -> ByBlock parent ->
+;;             Explicit ACI -> Layer-"0" parent -> Layer color -> ACI 7 fallback (never nil).
+;;   Returns (list colSpec newLayCache) where colSpec = (list kind rgbInt aciOrNil inheritedP).
+;;   kind is one of: 'XDATA_RGB | 'RGB | 'ACI
+(defun _R2L:ResolveEntityEffectiveColor (doc ent parentColSpec parentLayColSpec layCache /
+                                         ed xdRgb c420 c430 c62 curLay aci rgbInt layRes colSpec
+                                         obj tc r g b)
+  (setq colSpec nil)
+  (if (and ent (= (type ent) 'ENAME) (setq ed (entget ent)))
+    (progn
+      (setq xdRgb  (_R2L:GetOrigRgbXData ent)
+            c420   (assoc 420 ed)
+            c430   (assoc 430 ed)
+            c62    (cdr (assoc 62 ed))
+            curLay (if (cdr (assoc 8 ed)) (cdr (assoc 8 ed)) "0"))
+      (cond
+        (xdRgb
+         (setq colSpec (list 'XDATA_RGB xdRgb nil nil)))
+        (c420
+         (setq colSpec (list 'RGB (logand (cdr c420) 16777215) nil nil)))
+        (c430
+         (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+         (if (and obj (not (vl-catch-all-error-p obj)))
+           (progn
+             (setq tc (vl-catch-all-apply 'vla-get-TrueColor (list obj)))
+             (if (and tc (not (vl-catch-all-error-p tc)))
+               (progn
+                 (setq r (vl-catch-all-apply 'vla-get-Red   (list tc))
+                       g (vl-catch-all-apply 'vla-get-Green (list tc))
+                       b (vl-catch-all-apply 'vla-get-Blue  (list tc)))
+                 (vl-catch-all-apply 'vlax-release-object (list tc))
+                 (if (and (numberp r) (numberp g) (numberp b))
+                   (setq colSpec (list 'RGB (+ (* (fix r) 65536) (* (fix g) 256) (fix b)) nil nil))
+                 )
+               )
+             )
+           )
+         ))
+        ((and (numberp c62) (= c62 0)) ;; ByBlock
+         (if parentColSpec
+           (setq colSpec (list (nth 0 parentColSpec) (nth 1 parentColSpec) (nth 2 parentColSpec) T))
+           (progn
+             (setq layRes   (_R2L:GetLayerEffectiveColor doc curLay layCache)
+                   colSpec  (nth 0 layRes)
+                   layCache (nth 1 layRes))
+             (if colSpec
+               (setq colSpec (list (nth 0 colSpec) (nth 1 colSpec) (nth 2 colSpec) T))
+             )
+           )
+         ))
+        ((and (numberp c62) (>= c62 1) (<= c62 255)) ;; Explicit ACI
+         (setq aci    (fix c62)
+               rgbInt (_R2L:AciToRgbInt doc aci))
+         (if rgbInt
+           (setq colSpec (list 'ACI rgbInt aci nil))
+         ))
+        (T ;; ByLayer (c62 nil or 256)
+         (if (and (= (strcase curLay) "0") parentLayColSpec)
+           (setq colSpec (list (nth 0 parentLayColSpec) (nth 1 parentLayColSpec) (nth 2 parentLayColSpec) T))
+           (progn
+             (setq layRes   (_R2L:GetLayerEffectiveColor doc curLay layCache)
+                   colSpec  (nth 0 layRes)
+                   layCache (nth 1 layRes))
+             (if colSpec
+               (setq colSpec (list (nth 0 colSpec) (nth 1 colSpec) (nth 2 colSpec) nil))
+             )
+           )
+         ))
+      )
+      ;; Never-nil fallback (ACI 7 white) for any drawable entity
+      (if (null colSpec)
+        (setq colSpec (list 'ACI (if (_R2L:AciToRgbInt doc 7) (_R2L:AciToRgbInt doc 7) 16777215) 7 nil))
+      )
+    )
+  )
+  (list colSpec layCache)
+)
+
+;; _R2L:TokenizeHintString - Uppercases s and splits on separators into word tokens
+(defun _R2L:TokenizeHintString (s / norm pos tok toks)
+  (if (and s (= (type s) 'STR) (> (strlen s) 0))
+    (progn
+      (setq norm (strcase (vl-string-translate "_-./\\()[],:;|" "             " s))
+            norm (vl-string-trim " \t" norm)
+            toks nil)
+      (while (> (strlen norm) 0)
+        (if (setq pos (vl-string-search " " norm))
+          (progn
+            (setq tok  (substr norm 1 pos)
+                  norm (vl-string-left-trim " \t" (substr norm (+ pos 2))))
+            (if (> (strlen tok) 0) (setq toks (cons tok toks)))
+          )
+          (progn
+            (setq toks (cons norm toks)
+                  norm "")
+          )
+        )
+      )
+      (reverse toks)
+    )
+    nil
+  )
+)
+
+;; _R2L:ScoreHintNameList - Scores a list of context strings against a material's keyword list.
+;; Returns (list bestScore bestKeyword) where exact whole-word match = 100, substring (len>=4) = 70.
+(defun _R2L:ScoreHintNameList (names keywords weight / bestSc bestKw nm nmU nmNorm toks kw kwU kwNorm sc)
+  (setq bestSc 0.0 bestKw nil)
+  (foreach nm names
+    (if (and nm (= (type nm) 'STR) (> (strlen nm) 0))
+      (progn
+        (setq nmU    (strcase nm)
+              nmNorm (vl-string-translate "_-" "  " nmU)
+              toks   (_R2L:TokenizeHintString nmU))
+        (foreach kw keywords
+          (setq kwU    (strcase kw)
+                kwNorm (vl-string-translate "_-" "  " kwU)
+                sc     0.0)
+          (cond
+            ;; Multi-word or hyphenated compound keyword
+            ((vl-string-search " " kwNorm)
+             (if (or (vl-string-search kwNorm nmNorm) (vl-string-search kwU nmU))
+               (setq sc (* 110.0 weight))
+             ))
+            ;; Exact token match (required for short <= 3 char tokens like MDF, PLY, OAK, ASH, LED)
+            ((member kwU toks)
+             (setq sc (* 100.0 weight)))
+            ;; Substring match only for descriptive keywords (>= 4 chars)
+            ((and (>= (strlen kwU) 4) (vl-string-search kwU nmU))
+             (setq sc (* 70.0 weight)))
+          )
+          (if (> sc bestSc)
+            (setq bestSc sc bestKw kwU)
+          )
+        )
+      )
+    )
+  )
+  (list bestSc bestKw)
+)
+
+;; _R2L:ScoreMaterialHints - Evaluates render materials (highest priority), root block names,
+;; nested block names, and entity layer names for a given R-MAT-* target layer.
+;; Returns (list totalBoost matchedKw sourceKind)
+(defun _R2L:ScoreMaterialHints (keywords matNames rootBlks subBlks layNames /
+                                mRes rRes sRes lRes bestSc bestKw srcKind)
+  (setq mRes    (_R2L:ScoreHintNameList matNames keywords 1.45)
+        rRes    (_R2L:ScoreHintNameList rootBlks keywords 1.35)
+        sRes    (_R2L:ScoreHintNameList subBlks  keywords 1.00)
+        lRes    (_R2L:ScoreHintNameList layNames keywords 0.85)
+        bestSc  0.0
+        bestKw  nil
+        srcKind nil)
+  (if (> (nth 0 mRes) bestSc)
+    (setq bestSc (nth 0 mRes) bestKw (nth 1 mRes) srcKind "Mat")
+  )
+  (if (> (nth 0 rRes) bestSc)
+    (setq bestSc (nth 0 rRes) bestKw (nth 1 rRes) srcKind "Block")
+  )
+  (if (> (nth 0 sRes) bestSc)
+    (setq bestSc (nth 0 sRes) bestKw (nth 1 sRes) srcKind "Block")
+  )
+  (if (> (nth 0 lRes) bestSc)
+    (setq bestSc (nth 0 lRes) bestKw (nth 1 lRes) srcKind "Layer")
+  )
+  (list bestSc bestKw srcKind)
+)
+
+;; _R2L:MatchRgbToRealisticDb - Hybrid adaptive matcher comparing rgbInt + render materials +
+;; root/nested block and layer hints against Db_RealisticLayers.lsp ONLY.
+;; Returns (list matchedSwatchNormRow effectiveScore colorDist matchTag)
+(defun _R2L:MatchRgbToRealisticDb (rgbInt rootBlks subBlks layNames matNames /
+                                   swatches hints comps lab hsv
+                                   bestRow bestScore bestColorDist bestTag
+                                   hintCache hRow hKey hPen hKws hEval
+                                   sw swRow swLab swHsv swNameU hEntry pen
+                                   cDist boost effScore confPct tag)
+  (setq swatches (_R2L:GetRealisticSwatches)
+        hints    (_R2L:GetRealisticHints)
+        comps    (_R2L:RgbIntToComponents rgbInt)
+        lab      (_R2L:RgbToLab (nth 0 comps) (nth 1 comps) (nth 2 comps))
+        hsv      (_R2L:RgbToHsv (nth 0 comps) (nth 1 comps) (nth 2 comps))
+        hintCache nil
+        bestRow   nil
+        bestScore 1e9
+        bestColorDist 1e9
+        bestTag   "[Auto: RGB]")
+
+  ;; Pre-evaluate hint scores once per material family
+  (foreach hRow hints
+    (setq hKey  (strcase (nth 0 hRow))
+          hPen  (float (nth 1 hRow))
+          hKws  (nth 2 hRow)
+          hEval (_R2L:ScoreMaterialHints hKws matNames rootBlks subBlks layNames)
+          hintCache (cons (list hKey hPen (nth 0 hEval) (nth 1 hEval) (nth 2 hEval)) hintCache))
+  )
+
+  (foreach sw swatches
+    (setq swRow   (nth 0 sw)
+          swLab   (nth 1 sw)
+          swHsv   (nth 2 sw)
+          swNameU (nth 3 sw)
+          cDist   (_R2L:PerceptualColorDist lab hsv swLab swHsv)
+          hEntry  (assoc swNameU hintCache)
+          pen     (if hEntry (nth 1 hEntry) 3.0)
+          boost   (if (and hEntry (> (nth 2 hEntry) 0.0))
+                    (if (and (< (nth 3 lab) 5.0) (> (nth 0 lab) 92.0))
+                      ;; Uncolored default white (e.g. ACI 7): let explicit material block name guide it strongly
+                      (min 85.0 (* 0.65 (nth 2 hEntry)))
+                      ;; Colored entity: break material ties cleanly without overriding incompatible colors in multi-material assemblies
+                      (min 30.0 (* 0.25 (nth 2 hEntry)))
+                    )
+                    0.0))
+    ;; Exact existing R-MAT-* layer name lock-in (prevents ACI Db_Layers layers from drifting by color)
+    (if (vl-some '(lambda (ln) (wcmatch (strcase ln) (strcat swNameU "*"))) layNames)
+      (setq boost (max boost 90.0))
+    )
+    ;; When block/layer explicitly names the material, remove niche tie-break penalty and apply boost
+    (setq effScore (if (> boost 0.0) (- cDist boost) (+ cDist pen)))
+    (if (< effScore bestScore)
+      (progn
+        (setq bestScore     effScore
+              bestColorDist cDist
+              bestRow       swRow)
+        (if (> boost 0.0)
+          (setq bestTag
+            (if (and hEntry (> (nth 2 hEntry) 0.0))
+              (strcat "[Auto: " (nth 4 hEntry) " '" (nth 3 hEntry) "' + RGB]")
+              (strcat "[Auto: Layer '" swNameU "' + RGB]")))
+          (progn
+            (setq confPct (min 99 (max 15 (fix (- 100.0 (* 1.1 cDist)))))
+                  bestTag (strcat "[Auto: RGB ~" (itoa confPct) "%]"))
+          )
+        )
+      )
+    )
+  )
+  (list bestRow bestScore bestColorDist bestTag)
+)
+
+;; _R2L:AllocateAdaptiveLayerName - Returns exact Db_Layers.lsp baseName if unused,
+;; else baseName-02, baseName-03, ... (guaranteed unique against usedNamesU).
+(defun _R2L:AllocateAdaptiveLayerName (baseName usedNamesU / baseU idx cand)
+  (setq baseU (strcase baseName))
+  (if (not (member baseU usedNamesU))
+    baseName
+    (progn
+      (setq idx 2 cand nil)
+      (while (null cand)
+        (setq cand (strcat baseName "-" (if (< idx 10) (strcat "0" (itoa idx)) (itoa idx))))
+        (if (member (strcase cand) usedNamesU)
+          (setq cand nil idx (1+ idx))
+        )
+      )
+      cand
+    )
+  )
+)
+
+;; _R2L:EscapeLispString - Escapes backslashes and quotes for clean LISP row text output
+(defun _R2L:EscapeLispString (s / i len ch out)
+  (if (not (and s (= (type s) 'STR)))
+    ""
+    (progn
+      (setq i 1 len (strlen s) out "")
+      (while (<= i len)
+        (setq ch (substr s i 1))
+        (cond
+          ((= ch "\\") (setq out (strcat out "\\\\")))
+          ((= ch "\"") (setq out (strcat out "\\\"")))
+          (T           (setq out (strcat out ch)))
+        )
+        (setq i (1+ i))
+      )
+      out
+    )
+  )
+)
+
+;; _R2L:RowToLispLine - Formats a normalized 13-element row spec into a clean 12-col LISP row
+(defun _R2L:RowToLispLine (row / lName lAci rgbStr lType lWt lPlot lHatch lHScale lHRot lTrans lLocked lDesc)
+  (setq lName   (nth 0 row)
+        lAci    (nth 1 row)
+        rgbStr  (nth 2 row)
+        lType   (nth 4 row)
+        lWt     (nth 5 row)
+        lPlot   (nth 6 row)
+        lHatch  (nth 7 row)
+        lHScale (nth 8 row)
+        lHRot   (nth 9 row)
+        lTrans  (nth 10 row)
+        lLocked (nth 11 row)
+        lDesc   (if (nth 12 row) (nth 12 row) ""))
+  (strcat "  ("
+          (_R2L:PadRight (strcat "\"" (_R2L:EscapeLispString lName) "\"") 24) " "
+          (_R2L:PadRight (itoa lAci) 3) " "
+          (_R2L:PadRight (strcat "\"" rgbStr "\"") 14) " "
+          (_R2L:PadRight (strcat "\"" (_R2L:EscapeLispString lType) "\"") 13) " "
+          (_R2L:PadRight (itoa lWt) 3) " "
+          (_R2L:PadRight (if lPlot "T" "nil") 4) " "
+          (_R2L:PadRight (strcat "\"" (_R2L:EscapeLispString lHatch) "\"") 11) " "
+          (_R2L:PadRight (_R2L:FormatNumCompact lHScale 2) 4) " "
+          (_R2L:PadRight (_R2L:FormatNumCompact lHRot 1) 4) " "
+          (_R2L:PadRight (itoa lTrans) 3) " "
+          (_R2L:PadRight (if lLocked "T" "nil") 4) " "
+          "\"" (_R2L:EscapeLispString lDesc) "\")")
+)
+
+;; _R2L:AppendRowsToRawText - Appends generated rows cleanly to rawText under
+;; ";; Auto-Matched Realistic Materials", preserving all existing lines & settings.
+(defun _R2L:AppendRowsToRawText (rawText genRows / baseTrim hasHdr outLines r)
+  (if (null genRows)
+    (if rawText rawText "")
+    (progn
+      (setq baseTrim (vl-string-right-trim " \t\r\n" (if (and rawText (= (type rawText) 'STR)) rawText ""))
+            hasHdr   (and (> (strlen baseTrim) 0)
+                          (vl-string-search "AUTO-MATCHED REALISTIC MATERIALS" (strcase baseTrim)))
+            outLines nil)
+      (if (not hasHdr)
+        (setq outLines (cons ";; Auto-Matched Realistic Materials" outLines))
+      )
+      (foreach r genRows
+        (setq outLines (cons (_R2L:RowToLispLine r) outLines))
+      )
+      (setq outLines (reverse outLines))
+      (if (> (strlen baseTrim) 0)
+        (strcat baseTrim "\n\n" (_R2L:JoinStrings "\n" outLines))
+        (_R2L:JoinStrings "\n" outLines)
+      )
+    )
+  )
+)
+
+;; _R2L:AppendRowsToEntries - Appends generated rows to an existing parsed entries list
+;; under a single "Auto-Matched Realistic Materials" heading.
+(defun _R2L:AppendRowsToEntries (entries genRows / hasHdr res r)
+  (if (null genRows)
+    entries
+    (progn
+      (setq hasHdr nil)
+      (foreach item entries
+        (if (and (eq (car item) 'HEADING)
+                 (= (strcase (cdr item)) "AUTO-MATCHED REALISTIC MATERIALS"))
+          (setq hasHdr T)
+        )
+      )
+      (setq res (if entries entries nil))
+      (if (not hasHdr)
+        (setq res (append res (list (cons 'HEADING "Auto-Matched Realistic Materials"))))
+      )
+      (foreach r genRows
+        (setq res (append res (list (cons 'ROW r))))
+      )
+      res
+    )
+  )
+)
+
+;; _R2L:AddUniqueStr - Prepends s to lst (case-insensitive dedup, skips generic names)
+(defun _R2L:AddUniqueHintStr (s lst / tr u)
+  (if (and s (= (type s) 'STR) (> (strlen (setq tr (vl-string-trim " \t" s))) 0))
+    (progn
+      (setq u (strcase tr))
+      (if (or (= u "0") (= u "DEFPOINTS") (wcmatch u "`*U*,`*D*,`*X*,A2D_V_*,A2D-*")
+              (vl-some '(lambda (x) (= (strcase x) u)) lst))
+        lst
+        (cons tr lst)
+      )
+    )
+    lst
+  )
+)
+
+;; _R2L:BaseMaterialKey - Strips trailing numeric collision suffix (-02, -03, -12, ...)
+;; so R-MAT-WOOD-SOLID-02 and R-MAT-WOOD-SOLID share the same base material family.
+(defun _R2L:BaseMaterialKey (layName / s len i dashPos suffix allDigits j ch)
+  (setq s (vl-string-trim " \t" (if (and layName (= (type layName) 'STR)) layName "")))
+  (setq len (strlen s) dashPos nil i len)
+  (while (and (> i 1) (null dashPos))
+    (if (= (substr s i 1) "-")
+      (setq dashPos i)
+    )
+    (setq i (1- i))
+  )
+  (if (and dashPos (> dashPos 1) (>= (- len dashPos) 2))
+    (progn
+      (setq suffix    (substr s (1+ dashPos))
+            allDigits T
+            j         1)
+      (while (and allDigits (<= j (strlen suffix)))
+        (setq ch (ascii (substr suffix j 1)))
+        (if (or (< ch 48) (> ch 57)) (setq allDigits nil))
+        (setq j (1+ j))
+      )
+      (if allDigits (substr s 1 (1- dashPos)) s)
+    )
+    s
+  )
+)
+
+;; _R2L:PrecomputeLookupLabs - Builds precomputed CIE Lab/HSV table for fast fuzzy lookup:
+;;   (list (list rgbInt row lab hsv) ...)
+(defun _R2L:PrecomputeLookupLabs (uniqueRows / out r rgbInt comps lab hsv)
+  (setq out nil)
+  (foreach r uniqueRows
+    (setq rgbInt (nth 3 r)
+          comps  (_R2L:RgbIntToComponents rgbInt)
+          lab    (_R2L:RgbToLab (nth 0 comps) (nth 1 comps) (nth 2 comps))
+          hsv    (_R2L:RgbToHsv (nth 0 comps) (nth 1 comps) (nth 2 comps))
+          out    (cons (list rgbInt r lab hsv) out))
+  )
+  (reverse out)
+)
+
+;; _R2L:LookupRowWithTolerance - Fast exact RGB match first, then perceptual CIE Lab snap
+;; within rgbTol (0 = exact only). Returns matched normalized row spec or nil.
+(defun _R2L:LookupRowWithTolerance (origRgb exactLookup labLookup rgbTol /
+                                    hit comps lab hsv bestRow bestDist entry d)
+  (if (null origRgb)
+    nil
+    (if (setq hit (assoc origRgb exactLookup))
+      (cdr hit)
+      (if (and (numberp rgbTol) (> rgbTol 0) labLookup)
+        (progn
+          (setq comps    (_R2L:RgbIntToComponents origRgb)
+                lab      (_R2L:RgbToLab (nth 0 comps) (nth 1 comps) (nth 2 comps))
+                hsv      (_R2L:RgbToHsv (nth 0 comps) (nth 1 comps) (nth 2 comps))
+                bestRow  nil
+                bestDist (+ (float rgbTol) 1e-6))
+          (foreach entry labLookup
+            (setq d (_R2L:PerceptualColorDist lab hsv (nth 2 entry) (nth 3 entry)))
+            (if (< d bestDist)
+              (setq bestDist d bestRow (nth 1 entry))
+            )
+          )
+          bestRow
+        )
+        nil
+      )
+    )
+  )
+)
+
+;; _R2L:StripMergedSuffix - Removes any prior "(+N merged)" tag from a description string
+(defun _R2L:StripMergedSuffix (desc / pos)
+  (if (and desc (= (type desc) 'STR))
+    (progn
+      (setq pos (vl-string-search " (+" desc))
+      (if (and pos (vl-string-search " merged)" desc pos))
+        (vl-string-right-trim " \t" (substr desc 1 pos))
+        desc
+      )
+    )
+    ""
+  )
+)
+
+;; _R2L:MergeEntriesByTolerance - Material-safe perceptual RGB merger for R2L/A2R2L/A2B.
+;; Merges closest RGB rows ONLY within the same base material family (_R2L:BaseMaterialKey)
+;; when CIE Lab perceptual distance <= rgbTol, re-numbers surviving collision suffixes cleanly
+;; (-02, -03, ...), and drops emptied category headings.
+;; Returns (list mergedEntries mergedCount)
+(defun _R2L:MergeEntriesByTolerance (entries rgbTol /
+                                     tolF familyClusters keptOrder mergedCount nextRepId repId
+                                     item row lName baseName baseKey rgbInt comps lab hsv
+                                     famHit reps bestIdx bestDist idx rep d
+                                     updatedReps newRep
+                                     usedNamesU finalEntries outItems
+                                     repRow mCnt newName baseDesc newDesc newRow
+                                     pendingHdr)
+  (if (or (null entries) (null rgbTol) (not (numberp rgbTol)) (<= rgbTol 0))
+    (list entries 0)
+    (progn
+      (setq tolF           (float rgbTol)
+            familyClusters nil   ;; alist: (baseKey . ((repId row lab hsv mergedCnt baseName) ...))
+            keptOrder      nil   ;; ordered stream of ('HEADING . str) or ('REP . (baseKey . repId))
+            mergedCount    0
+            nextRepId      0)
+
+      ;; Pass 1: greedy representative clustering within each base material family
+      (foreach item entries
+        (if (eq (car item) 'HEADING)
+          (setq keptOrder (cons item keptOrder))
+          (progn
+            (setq row      (if (eq (car item) 'ROW) (cdr item) item)
+                  lName    (nth 0 row)
+                  baseName (_R2L:BaseMaterialKey lName)
+                  baseKey  (strcase baseName)
+                  rgbInt   (nth 3 row)
+                  comps    (_R2L:RgbIntToComponents rgbInt)
+                  lab      (_R2L:RgbToLab (nth 0 comps) (nth 1 comps) (nth 2 comps))
+                  hsv      (_R2L:RgbToHsv (nth 0 comps) (nth 1 comps) (nth 2 comps))
+                  famHit   (assoc baseKey familyClusters)
+                  reps     (if famHit (cdr famHit) nil)
+                  bestIdx  nil
+                  bestDist (+ tolF 1e-6)
+                  idx      0)
+            (foreach rep reps
+              (setq d (_R2L:PerceptualColorDist lab hsv (nth 2 rep) (nth 3 rep)))
+              (if (< d bestDist)
+                (setq bestDist d bestIdx idx)
+              )
+              (setq idx (1+ idx))
+            )
+            (if bestIdx
+              (progn
+                ;; Absorb into closest representative in this material family
+                (setq mergedCount (1+ mergedCount)
+                      idx         0
+                      updatedReps nil)
+                (foreach rep reps
+                  (if (= idx bestIdx)
+                    (setq updatedReps
+                      (cons (list (nth 0 rep) (nth 1 rep) (nth 2 rep) (nth 3 rep)
+                                  (1+ (nth 4 rep)) (nth 5 rep))
+                            updatedReps))
+                    (setq updatedReps (cons rep updatedReps))
+                  )
+                  (setq idx (1+ idx))
+                )
+                (setq familyClusters
+                  (subst (cons baseKey (reverse updatedReps)) famHit familyClusters))
+              )
+              (progn
+                ;; Start a new representative cluster in this material family
+                (setq nextRepId (1+ nextRepId)
+                      newRep    (list nextRepId row lab hsv 0 baseName))
+                (if famHit
+                  (setq familyClusters
+                    (subst (cons baseKey (append reps (list newRep))) famHit familyClusters))
+                  (setq familyClusters
+                    (cons (cons baseKey (list newRep)) familyClusters))
+                )
+                (setq keptOrder (cons (cons 'REP (cons baseKey nextRepId)) keptOrder))
+              )
+            )
+          )
+        )
+      )
+
+      ;; Pass 2: rebuild entries with clean sequential re-numbering & "(+N merged)" tags
+      (setq keptOrder  (reverse keptOrder)
+            usedNamesU nil
+            outItems   nil)
+      (foreach item keptOrder
+        (if (eq (car item) 'HEADING)
+          (setq outItems (cons item outItems))
+          (progn
+            (setq baseKey (car (cdr item))
+                  repId   (cdr (cdr item))
+                  famHit  (assoc baseKey familyClusters)
+                  rep     (if famHit (assoc repId (cdr famHit)) nil))
+            (if rep
+              (progn
+                (setq repRow   (nth 1 rep)
+                      mCnt     (nth 4 rep)
+                      baseName (nth 5 rep)
+                      newName  (if (= (strcase (nth 0 repRow)) (strcase baseName))
+                                 (if (not (member (strcase baseName) usedNamesU))
+                                   baseName
+                                   (_R2L:AllocateAdaptiveLayerName baseName usedNamesU))
+                                 (_R2L:AllocateAdaptiveLayerName baseName usedNamesU))
+                      usedNamesU (cons (strcase newName) usedNamesU)
+                      baseDesc (_R2L:StripMergedSuffix (nth 12 repRow))
+                      newDesc  (if (> mCnt 0)
+                                 (strcat baseDesc (if (> (strlen baseDesc) 0) " " "")
+                                         "(+" (itoa mCnt) " merged)")
+                                 baseDesc)
+                      newRow   (list newName
+                                     (nth 1 repRow) (nth 2 repRow) (nth 3 repRow)
+                                     (nth 4 repRow) (nth 5 repRow) (nth 6 repRow)
+                                     (nth 7 repRow) (nth 8 repRow) (nth 9 repRow)
+                                     (nth 10 repRow) (nth 11 repRow) newDesc)
+                      outItems (cons (cons 'ROW newRow) outItems))
+              )
+            )
+          )
+        )
+      )
+      (setq outItems (reverse outItems))
+
+      ;; Pass 3: drop any heading that has no rows immediately following it
+      (setq finalEntries nil pendingHdr nil)
+      (foreach item outItems
+        (if (eq (car item) 'HEADING)
+          (setq pendingHdr item)
+          (progn
+            (if pendingHdr
+              (setq finalEntries (cons pendingHdr finalEntries)
+                    pendingHdr   nil)
+            )
+            (setq finalEntries (cons item finalEntries))
+          )
+        )
+      )
+      (list (reverse finalEntries) mergedCount)
+    )
+  )
+)
+
+;; _R2L:EntriesToRawText - Serializes ordered entries (headings + rows) into clean LISP text
+(defun _R2L:EntriesToRawText (entries / lines prevKind item)
+  (setq lines nil prevKind nil)
+  (foreach item entries
+    (if (eq (car item) 'HEADING)
+      (progn
+        (if (eq prevKind 'ROW) (setq lines (cons "" lines)))
+        (setq lines    (cons (strcat ";; " (cdr item)) lines)
+              prevKind 'HEADING)
+      )
+      (setq lines    (cons (_R2L:RowToLispLine (if (eq (car item) 'ROW) (cdr item) item)) lines)
+            prevKind 'ROW)
+    )
+  )
+  (_R2L:JoinStrings "\n" (reverse lines))
+)
+
+;; _R2L:Collect3DHintMap - Lightweight read-only walk of 3D assembly entities returning:
+;;   ((rgbInt . (list rootBlks subBlks layNames matNames)) ...)
+;; Handles reused sub-blocks with distinct parent ByBlock / Layer-"0" colors + Render Materials!
+(defun _R2L:Collect3DHintMap (doc entList / layCache matLayCache visited hintMap
+                                            _RecordHint _WalkEnt _WalkBlk item en)
+  (setq layCache nil matLayCache nil visited nil hintMap nil)
+
+  (defun _RecordHint (rgbInt rootBlk subBlks layName matName / hit prev rL sL lL mL)
+    (if (and rgbInt (numberp rgbInt))
+      (progn
+        (setq hit (assoc rgbInt hintMap))
+        (if hit
+          (progn
+            (setq prev (cdr hit)
+                  rL   (if rootBlk (_R2L:AddUniqueHintStr rootBlk (nth 0 prev)) (nth 0 prev))
+                  sL   (nth 1 prev)
+                  lL   (_R2L:AddUniqueHintStr layName (nth 2 prev))
+                  mL   (if matName (_R2L:AddUniqueHintStr matName (nth 3 prev)) (nth 3 prev)))
+            (foreach sb subBlks (setq sL (_R2L:AddUniqueHintStr sb sL)))
+            (setq hintMap (subst (cons rgbInt (list rL sL lL mL)) hit hintMap))
+          )
+          (progn
+            (setq rL (if rootBlk (_R2L:AddUniqueHintStr rootBlk nil) nil)
+                  sL nil
+                  lL (_R2L:AddUniqueHintStr layName nil)
+                  mL (if matName (_R2L:AddUniqueHintStr matName nil) nil))
+            (foreach sb subBlks (setq sL (_R2L:AddUniqueHintStr sb sL)))
+            (setq hintMap (cons (cons rgbInt (list rL sL lL mL)) hintMap))
+          )
+        )
+      )
+    )
+  )
+
+  (defun _WalkEnt (e rootBlk subBlks parentCol parentLayCol parentMat blkStack /
+                   ed tp layName bNm vObj effNm useNm insColRes insCol insLayRes insLay
+                   matRes entMat effMat colRes colSpec)
+    (if (and e (= (type e) 'ENAME) (setq ed (entget e)))
+      (progn
+        (setq tp      (cdr (assoc 0 ed))
+              layName (if (cdr (assoc 8 ed)) (cdr (assoc 8 ed)) "0"))
+        (cond
+          ((= tp "INSERT")
+           (setq insColRes   (_R2L:ResolveEntityEffectiveColor doc e parentCol parentLayCol layCache)
+                 insCol      (nth 0 insColRes)
+                 layCache    (nth 1 insColRes)
+                 insLayRes   (_R2L:GetLayerEffectiveColor doc layName layCache)
+                 insLay      (nth 0 insLayRes)
+                 layCache    (nth 1 insLayRes)
+                 matRes      (_R2L:GetEntityMaterialHint e layName matLayCache)
+                 entMat      (nth 0 matRes)
+                 matLayCache (nth 1 matRes)
+                 effMat      (if entMat entMat parentMat)
+                 bNm         (cdr (assoc 2 ed))
+                 effNm       nil
+                 vObj        (vl-catch-all-apply 'vlax-ename->vla-object (list e)))
+           (if (and vObj (not (vl-catch-all-error-p vObj))
+                    (vlax-property-available-p vObj 'EffectiveName))
+             (progn
+               (setq effNm (vl-catch-all-apply 'vla-get-EffectiveName (list vObj)))
+               (if (vl-catch-all-error-p effNm) (setq effNm nil))
+             )
+           )
+           (setq useNm (if (and effNm (> (strlen effNm) 0)) effNm bNm))
+           (if useNm
+             (_WalkBlk useNm
+                       (if rootBlk rootBlk useNm)
+                       (if rootBlk (cons useNm subBlks) subBlks)
+                       insCol
+                       (if (= (strcase layName) "0") parentLayCol insLay)
+                       effMat
+                       blkStack)
+           )
+           (if (and bNm useNm (/= (strcase bNm) (strcase useNm)))
+             (_WalkBlk bNm
+                       (if rootBlk rootBlk useNm)
+                       (if rootBlk (cons bNm subBlks) subBlks)
+                       insCol
+                       (if (= (strcase layName) "0") parentLayCol insLay)
+                       effMat
+                       blkStack)
+           ))
+          ((and (not (member tp '("VERTEX" "SEQEND" "ENDBLK" "ATTDEF" "ATTRIB")))
+                (not (_R2L:IsIgnoredDraftingLayerP layName T)))
+           (setq colRes      (_R2L:ResolveEntityEffectiveColor doc e parentCol parentLayCol layCache)
+                 colSpec     (nth 0 colRes)
+                 layCache    (nth 1 colRes)
+                 matRes      (_R2L:GetEntityMaterialHint e layName matLayCache)
+                 entMat      (nth 0 matRes)
+                 matLayCache (nth 1 matRes)
+                 effMat      (if entMat entMat parentMat))
+           (if (and colSpec (nth 1 colSpec))
+             (_RecordHint (nth 1 colSpec) rootBlk subBlks layName effMat)
+           ))
+        )
+      )
+    )
+  )
+
+  (defun _WalkBlk (bName rootBlk subBlks parentCol parentLayCol parentMat blkStack /
+                   bU key bEnt subEnt)
+    (if (and bName (= (type bName) 'STR) (> (strlen bName) 0))
+      (progn
+        (setq bU (strcase bName))
+        (if (not (member bU blkStack))
+          (progn
+            (setq key (strcat bU "|" (strcase (if rootBlk rootBlk "")) "|"
+                              (if (and parentCol (nth 1 parentCol)) (itoa (nth 1 parentCol)) "-") "|"
+                              (if (and parentLayCol (nth 1 parentLayCol)) (itoa (nth 1 parentLayCol)) "-") "|"
+                              (strcase (if parentMat parentMat ""))))
+            (if (not (member key visited))
+              (progn
+                (setq visited (cons key visited)
+                      bEnt    (tblobjname "BLOCK" bName))
+                (if bEnt
+                  (progn
+                    (setq subEnt (entnext bEnt))
+                    (while subEnt
+                      (_WalkEnt subEnt rootBlk subBlks parentCol parentLayCol parentMat (cons bU blkStack))
+                      (setq subEnt (entnext subEnt))
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+
+  (foreach item entList
+    (cond
+      ((= (type item) 'ENAME)
+       (_WalkEnt item nil nil nil nil nil nil))
+      ((and (= (type item) 'VLA-OBJECT) (not (vl-catch-all-error-p item)))
+       (setq en (vl-catch-all-apply 'vlax-vla-object->ename (list item)))
+       (if (and en (not (vl-catch-all-error-p en)))
+         (_WalkEnt en nil nil nil nil nil nil)
+       ))
+    )
+  )
+  hintMap
+)
+
+;; _R2L:ScanEntitiesForMissingRgbs - Scans selection set OR list of ENAMEs/VLA-OBJECTs
+;; for ANY effective RGB (including ByBlock, ByLayer TrueColor, ColorBook, and ACI->RGB)
+;; not yet matched by existingLookup (optionally within rgbTol), adaptively matches each
+;; against Db_RealisticLayers.lsp using CIE Lab/HSV + Render Material + root/nested block
+;; & layer name hints, safely stamps ACI solids/INSERTs with their resolved TrueColor RGB,
+;; and returns: (list generatedRows aciStampedCount scannedCount)
+(defun _R2L:ScanEntitiesForMissingRgbs (doc entsOrSS existingLookup existingNamesU
+                                        includeBlocksP stampAciSolidsP skipA2dViewsP extraHintMap /
+                                        blocks layCache matLayCache visited unmappedMap aciStampQueue
+                                        scannedCount aciStampedCount entList idx item en
+                                        usedNamesU candidates generatedRows rec rgbInt
+                                        rBlks sBlks lNms mNms exH matchRes swRow tag baseName
+                                        allocName newDesc rgbStr newRow
+                                        stampLocked qPair qEnt qRgb qEd qLay qObj
+                                        _RecordUnmapped _WalkEnt _WalkBlk)
+  (setq blocks          (if (and doc (not (vl-catch-all-error-p doc)))
+                          (vl-catch-all-apply 'vla-get-Blocks (list doc)))
+        layCache        nil
+        matLayCache     nil
+        visited         nil
+        unmappedMap     nil
+        aciStampQueue   nil
+        scannedCount    0
+        aciStampedCount 0
+        entList         nil)
+
+  ;; Normalize selection set or list into entList of ENAMEs
+  (cond
+    ((= (type entsOrSS) 'PICKSET)
+     (setq idx 0)
+     (while (< idx (sslength entsOrSS))
+       (setq entList (cons (ssname entsOrSS idx) entList)
+             idx     (1+ idx))
+     )
+     (setq entList (reverse entList)))
+    ((listp entsOrSS)
+     (foreach item entsOrSS
+       (cond
+         ((= (type item) 'ENAME)
+          (setq entList (cons item entList)))
+         ((and (= (type item) 'VLA-OBJECT) (not (vl-catch-all-error-p item)))
+          (setq en (vl-catch-all-apply 'vlax-vla-object->ename (list item)))
+          (if (and en (not (vl-catch-all-error-p en)))
+            (setq entList (cons en entList))
+          ))
+       )
+     )
+     (setq entList (reverse entList)))
+  )
+
+  (defun _RecordUnmapped (rgbInt rootBlk subBlks layName matName / hit prev cnt rL sL lL mL)
+    (if (and rgbInt (numberp rgbInt) (not (assoc rgbInt existingLookup)))
+      (progn
+        (setq hit (assoc rgbInt unmappedMap))
+        (if hit
+          (progn
+            (setq prev (cdr hit)
+                  cnt  (1+ (nth 0 prev))
+                  rL   (if rootBlk (_R2L:AddUniqueHintStr rootBlk (nth 1 prev)) (nth 1 prev))
+                  sL   (nth 2 prev)
+                  lL   (_R2L:AddUniqueHintStr layName (nth 3 prev))
+                  mL   (if matName (_R2L:AddUniqueHintStr matName (nth 4 prev)) (nth 4 prev)))
+            (foreach sb subBlks (setq sL (_R2L:AddUniqueHintStr sb sL)))
+            (setq unmappedMap (subst (cons rgbInt (list cnt rL sL lL mL)) hit unmappedMap))
+          )
+          (progn
+            (setq rL (if rootBlk (_R2L:AddUniqueHintStr rootBlk nil) nil)
+                  sL nil
+                  lL (_R2L:AddUniqueHintStr layName nil)
+                  mL (if matName (_R2L:AddUniqueHintStr matName nil) nil))
+            (foreach sb subBlks (setq sL (_R2L:AddUniqueHintStr sb sL)))
+            (setq unmappedMap (cons (cons rgbInt (list 1 rL sL lL mL)) unmappedMap))
+          )
+        )
+      )
+    )
+  )
+
+  (defun _WalkEnt (e rootBlk subBlks parentCol parentLayCol parentMat parentInsEnt
+                   inEditableBlkP blkStack /
+                   ed tp layName bNm vObj effNm useNm insColRes insCol insLayRes insLay
+                   matRes entMat effMat colRes colSpec colKind rgbInt inheritedP stampTarget)
+    (if (and e (= (type e) 'ENAME) (setq ed (entget e)))
+      (progn
+        (setq tp      (cdr (assoc 0 ed))
+              layName (if (cdr (assoc 8 ed)) (cdr (assoc 8 ed)) "0"))
+        (cond
+          ((= tp "INSERT")
+           (if includeBlocksP
+             (progn
+               (setq insColRes   (_R2L:ResolveEntityEffectiveColor doc e parentCol parentLayCol layCache)
+                     insCol      (nth 0 insColRes)
+                     layCache    (nth 1 insColRes)
+                     insLayRes   (_R2L:GetLayerEffectiveColor doc layName layCache)
+                     insLay      (nth 0 insLayRes)
+                     layCache    (nth 1 insLayRes)
+                     matRes      (_R2L:GetEntityMaterialHint e layName matLayCache)
+                     entMat      (nth 0 matRes)
+                     matLayCache (nth 1 matRes)
+                     effMat      (if entMat entMat parentMat)
+                     bNm         (cdr (assoc 2 ed))
+                     effNm       nil
+                     vObj        (vl-catch-all-apply 'vlax-ename->vla-object (list e)))
+               (if (and vObj (not (vl-catch-all-error-p vObj))
+                        (vlax-property-available-p vObj 'EffectiveName))
+                 (progn
+                   (setq effNm (vl-catch-all-apply 'vla-get-EffectiveName (list vObj)))
+                   (if (vl-catch-all-error-p effNm) (setq effNm nil))
+                 )
+               )
+               (setq useNm (if (and effNm (> (strlen effNm) 0)) effNm bNm))
+               (if useNm
+                 (_WalkBlk useNm
+                           (if rootBlk rootBlk useNm)
+                           (if rootBlk (cons useNm subBlks) subBlks)
+                           insCol
+                           (if (= (strcase layName) "0") parentLayCol insLay)
+                           effMat
+                           e
+                           blkStack)
+               )
+               (if (and bNm useNm (/= (strcase bNm) (strcase useNm)))
+                 (_WalkBlk bNm
+                           (if rootBlk rootBlk useNm)
+                           (if rootBlk (cons bNm subBlks) subBlks)
+                           insCol
+                           (if (= (strcase layName) "0") parentLayCol insLay)
+                           effMat
+                           e
+                           blkStack)
+               )
+             )
+           ))
+          ((and (not (member tp '("VERTEX" "SEQEND" "ENDBLK" "ATTDEF" "ATTRIB")))
+                (not (and (= tp "HATCH") (_R2L:GetGenHatchXData e)))
+                (not (_R2L:IsIgnoredDraftingLayerP layName skipA2dViewsP)))
+           (setq scannedCount (1+ scannedCount)
+                 colRes       (_R2L:ResolveEntityEffectiveColor doc e parentCol parentLayCol layCache)
+                 colSpec      (nth 0 colRes)
+                 layCache     (nth 1 colRes)
+                 matRes       (_R2L:GetEntityMaterialHint e layName matLayCache)
+                 entMat       (nth 0 matRes)
+                 matLayCache  (nth 1 matRes)
+                 effMat       (if entMat entMat parentMat))
+           (if colSpec
+             (progn
+               (setq colKind    (nth 0 colSpec)
+                     rgbInt     (nth 1 colSpec)
+                     inheritedP (nth 3 colSpec))
+               (if (and stampAciSolidsP (eq colKind 'ACI) rgbInt)
+                 (progn
+                   ;; If inherited via ByBlock / Layer-0 from a parent INSERT, stamp the parent INSERT
+                   ;; so shared block definitions keep their multi-instance color independence!
+                   (setq stampTarget (if (and inheritedP parentInsEnt) parentInsEnt (if inEditableBlkP e nil)))
+                   (if (and stampTarget (not (assoc stampTarget aciStampQueue)))
+                     (setq aciStampQueue (cons (cons stampTarget rgbInt) aciStampQueue))
+                   )
+                 )
+               )
+               (_RecordUnmapped rgbInt rootBlk subBlks layName effMat)
+             )
+           ))
+        )
+      )
+    )
+  )
+
+  (defun _WalkBlk (bName rootBlk subBlks parentCol parentLayCol parentMat parentInsEnt blkStack /
+                   bU key blkDef bEnt subEnt editableP)
+    (if (and bName (= (type bName) 'STR) (> (strlen bName) 0))
+      (progn
+        (setq bU (strcase bName))
+        (if (not (member bU blkStack))
+          (progn
+            (setq key (strcat bU "|" (strcase (if rootBlk rootBlk "")) "|"
+                              (if (and parentCol (nth 1 parentCol)) (itoa (nth 1 parentCol)) "-") "|"
+                              (if (and parentLayCol (nth 1 parentLayCol)) (itoa (nth 1 parentLayCol)) "-") "|"
+                              (strcase (if parentMat parentMat ""))))
+            (if (not (member key visited))
+              (progn
+                (setq visited   (cons key visited)
+                      blkDef    (if (and blocks (not (vl-catch-all-error-p blocks)))
+                                  (vl-catch-all-apply 'vla-Item (list blocks bName)))
+                      editableP (_R2L:IsEditableBlockDefP blkDef)
+                      bEnt      (tblobjname "BLOCK" bName))
+                (if bEnt
+                  (progn
+                    (setq subEnt (entnext bEnt))
+                    (while subEnt
+                      (_WalkEnt subEnt rootBlk subBlks parentCol parentLayCol parentMat
+                                parentInsEnt editableP (cons bU blkStack))
+                      (setq subEnt (entnext subEnt))
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+
+  (foreach en entList
+    (_WalkEnt en nil nil nil nil nil nil T nil)
+  )
+
+  ;; Stamp ACI entities/solids (or parent INSERTs for ByBlock) with their resolved AutoCAD TrueColor RGB
+  (if (and stampAciSolidsP aciStampQueue doc (not (vl-catch-all-error-p doc)))
+    (progn
+      (setq stampLocked nil)
+      (if (fboundp 'a2d:undo-start)
+        (a2d:undo-start doc)
+        (vl-catch-all-apply 'vla-StartUndoMark (list doc))
+      )
+      (foreach qPair (reverse aciStampQueue)
+        (setq qEnt (car qPair)
+              qRgb (cdr qPair)
+              qEd  (if qEnt (entget qEnt) nil)
+              qLay (if qEd (cdr (assoc 8 qEd)) nil))
+        (if (and qEd (null (assoc 420 qEd)))
+          (progn
+            (if (and qLay (_R2L:EnsureLayerUnlocked doc qLay)
+                     (not (member (strcase qLay) (mapcar 'strcase stampLocked))))
+              (setq stampLocked (cons qLay stampLocked))
+            )
+            (setq qObj (vl-catch-all-apply 'vlax-ename->vla-object (list qEnt)))
+            (if (and qObj (not (vl-catch-all-error-p qObj))
+                     (_R2L:SetEntityColorRgb qObj qRgb))
+              (setq aciStampedCount (1+ aciStampedCount))
+            )
+          )
+        )
+      )
+      (if stampLocked
+        (_R2L:SetLayersLocked doc stampLocked)
+      )
+      (if (fboundp 'a2d:undo-end)
+        (a2d:undo-end doc)
+        (vl-catch-all-apply 'vla-EndUndoMark (list doc))
+      )
+    )
+  )
+
+  ;; Match every unmapped RGB against Db_RealisticLayers.lsp
+  (setq candidates nil)
+  (foreach rec unmappedMap
+    (setq rgbInt (car rec)
+          rBlks  (nth 1 (cdr rec))
+          sBlks  (nth 2 (cdr rec))
+          lNms   (nth 3 (cdr rec))
+          mNms   (nth 4 (cdr rec)))
+    ;; Merge any 3D assembly source hints (used by A2B on flattened 2D views)
+    (if (and extraHintMap (setq exH (assoc rgbInt extraHintMap)))
+      (progn
+        (foreach x (nth 0 (cdr exH)) (setq rBlks (_R2L:AddUniqueHintStr x rBlks)))
+        (foreach x (nth 1 (cdr exH)) (setq sBlks (_R2L:AddUniqueHintStr x sBlks)))
+        (foreach x (nth 2 (cdr exH)) (setq lNms  (_R2L:AddUniqueHintStr x lNms)))
+        (foreach x (nth 3 (cdr exH)) (setq mNms  (_R2L:AddUniqueHintStr x mNms)))
+      )
+    )
+    (setq matchRes (_R2L:MatchRgbToRealisticDb rgbInt rBlks sBlks lNms mNms)
+          swRow    (nth 0 matchRes)
+          tag      (nth 3 matchRes))
+    (if swRow
+      (setq candidates
+        (cons (list (nth 0 swRow) rgbInt swRow tag (nth 0 (cdr rec))) candidates))
+    )
+  )
+
+  ;; Sort deterministically by matched base Db_Layers name, then highest entity count, then RGB
+  (setq candidates
+    (vl-sort candidates
+      '(lambda (a b)
+         (cond
+           ((/= (strcase (nth 0 a)) (strcase (nth 0 b)))
+            (< (strcase (nth 0 a)) (strcase (nth 0 b))))
+           ((/= (nth 4 a) (nth 4 b))
+            (> (nth 4 a) (nth 4 b)))
+           (T (< (nth 1 a) (nth 1 b)))))))
+
+  ;; Allocate collision-free R-MAT-* / R-MAT-*-02 names and construct normalized 13-elem rows
+  (setq usedNamesU    (mapcar 'strcase existingNamesU)
+        generatedRows nil)
+  (foreach rec candidates
+    (setq baseName  (nth 0 rec)
+          rgbInt    (nth 1 rec)
+          swRow     (nth 2 rec)
+          tag       (nth 3 rec)
+          allocName (_R2L:AllocateAdaptiveLayerName baseName usedNamesU)
+          usedNamesU (cons (strcase allocName) usedNamesU)
+          rgbStr    (_R2L:RgbIntToString rgbInt)
+          newDesc   (strcat (if (and (nth 12 swRow) (> (strlen (nth 12 swRow)) 0))
+                              (strcat (nth 12 swRow) " ")
+                              "")
+                            tag)
+          newRow    (list allocName
+                          (nth 1 swRow)   ;; AutoCAD ACI from Db_RealisticLayers / Db_Layers
+                          rgbStr          ;; Exact scanned entity RGB
+                          rgbInt          ;; Exact 24-bit RGB integer
+                          (nth 4 swRow)   ;; Linetype
+                          (nth 5 swRow)   ;; Lineweight
+                          (nth 6 swRow)   ;; Plot
+                          (nth 7 swRow)   ;; Hatch pattern
+                          (nth 8 swRow)   ;; Hatch scale
+                          (nth 9 swRow)   ;; Hatch rotation
+                          (nth 10 swRow)  ;; Transparency
+                          (nth 11 swRow)  ;; Locked
+                          newDesc))
+    (setq generatedRows (cons newRow generatedRows))
+  )
+
+  (list (reverse generatedRows) aciStampedCount scannedCount)
+)
+
+;; _R2L:FilterRowsBeyondTol - Drops generated rows whose RGB is already snapped within rgbTol
+;; of an existing table row (avoids creating duplicate rows when RGB_TOLERANCE > 0).
+(defun _R2L:FilterRowsBeyondTol (genRows existingLookup existingRows rgbTol / labLookup out r)
+  (if (or (null genRows) (null rgbTol) (<= rgbTol 0) (null existingRows))
+    genRows
+    (progn
+      (setq labLookup (_R2L:PrecomputeLookupLabs existingRows)
+            out       nil)
+      (foreach r genRows
+        (if (null (_R2L:LookupRowWithTolerance (nth 3 r) existingLookup labLookup rgbTol))
+          (setq out (cons r out))
+        )
+      )
+      (reverse out)
+    )
+  )
+)
+
+;; _R2L:RunAutoFillScan - Unified Auto-Fill helper supporting PICKSET, flat entity list, or
+;; ('DUAL ents3d ents2d) (used by A2R2L so BOTH 3D source + existing 2D views are scanned!).
+;; Returns (list genRows aciStampedCount scannedCount)
+(defun _R2L:RunAutoFillScan (doc scanTarget existingLookup existingRows existingNamesU
+                             includeBlocksP stampAciSolidsP isStageP rgbTol /
+                             ents3d ents2d res1 gen1 aci1 cnt1
+                             combLookup combNamesU hint3d res2 gen2 cnt2 allGen)
+  (cond
+    ((and (listp scanTarget) (eq (car scanTarget) 'DUAL))
+     (setq ents3d (nth 1 scanTarget)
+           ents2d (nth 2 scanTarget)
+           res1   (if ents3d
+                    (_R2L:ScanEntitiesForMissingRgbs
+                      doc ents3d existingLookup existingNamesU T stampAciSolidsP T nil)
+                    (list nil 0 0))
+           gen1   (nth 0 res1)
+           aci1   (nth 1 res1)
+           cnt1   (nth 2 res1)
+           allGen gen1)
+     (if ents2d
+       (progn
+         (setq combLookup existingLookup
+               combNamesU existingNamesU)
+         (foreach r gen1
+           (setq combLookup (cons (cons (nth 3 r) r) combLookup)
+                 combNamesU (cons (strcase (nth 0 r)) combNamesU))
+         )
+         (setq hint3d (if ents3d (_R2L:Collect3DHintMap doc ents3d) nil)
+               res2   (_R2L:ScanEntitiesForMissingRgbs
+                        doc ents2d combLookup combNamesU T nil nil hint3d)
+               gen2   (nth 0 res2)
+               cnt2   (nth 2 res2))
+         (if gen2
+           (setq allGen (append allGen gen2))
+         )
+         (setq cnt1 (+ cnt1 cnt2))
+       )
+     )
+     (if (and rgbTol (> rgbTol 0))
+       (setq allGen (_R2L:FilterRowsBeyondTol allGen existingLookup existingRows rgbTol))
+     )
+     (list allGen aci1 cnt1))
+    (T
+     (setq res1   (_R2L:ScanEntitiesForMissingRgbs
+                    doc scanTarget existingLookup existingNamesU
+                    includeBlocksP stampAciSolidsP isStageP nil)
+           allGen (nth 0 res1))
+     (if (and rgbTol (> rgbTol 0))
+       (setq allGen (_R2L:FilterRowsBeyondTol allGen existingLookup existingRows rgbTol))
+     )
+     (list allGen (nth 1 res1) (nth 2 res1)))
+  )
 )
 
 ;;; --------------------------------------------------------------------------
@@ -1787,17 +3378,22 @@
             "      : button {"
             "        key = \"btn_paste\";"
             "        label = \"Paste from Clipboard\";"
-            "        width = 24;"
+            "        width = 22;"
             "      }"
             "      : button {"
             "        key = \"btn_notepad\";"
             "        label = \"Edit in Notepad...\";"
-            "        width = 24;"
+            "        width = 20;"
+            "      }"
+            "      : button {"
+            "        key = \"btn_autofill\";"
+            "        label = \"Auto-Fill Missing\";"
+            "        width = 22;"
             "      }"
             "      : button {"
             "        key = \"btn_clear\";"
             "        label = \"Clear\";"
-            "        width = 14;"
+            "        width = 12;"
             "      }"
             "      spacer_1;"
             "    }"
@@ -1823,6 +3419,37 @@
             "      : toggle {"
             "        key = \"chk_overwrite\";"
             "        label = \"Overwrite existing layer properties (unchecked = create missing layers only)\";"
+            "      }"
+            "    }"
+            "    : row {"
+            "      : toggle {"
+            "        key = \"chk_autofill\";"
+            "        label = \"Auto-fill missing RGBs from Realistic DB on Run/Apply/A2B (works even on empty list)\";"
+            "      }"
+            "    }"
+            "    : row {"
+            "      : text {"
+            "        label = \"RGB Merge Tolerance (0=Exact .. 60):\";"
+            "        width = 36;"
+            "        fixed_width = true;"
+            "      }"
+            "      : edit_box {"
+            "        key = \"edt_rtol\";"
+            "        edit_width = 4;"
+            "        fixed_width = true;"
+            "      }"
+            "      : slider {"
+            "        key = \"sld_rtol\";"
+            "        min_value = 0;"
+            "        max_value = 60;"
+            "        small_increment = 1;"
+            "        big_increment = 5;"
+            "        width = 28;"
+            "        fixed_width = true;"
+            "      }"
+            "      : text {"
+            "        key = \"lbl_rtol_info\";"
+            "        width = 32;"
             "      }"
             "    }"
             "    : row {"
@@ -1917,25 +3544,34 @@
           status)
 )
 
-;; _R2L:ShowDialogEx - Displays the interactive preview/paste/settings DCL dialog.
+;; _R2L:ShowDialogCore - Displays the interactive preview/paste/settings DCL dialog.
 ;;   mode             : 'STANDALONE or 'STAGE
 ;;   initialTextOrNil : optional existing plain text (e.g., from existing MText)
 ;;   preferInitialP   : if T, prefer initialTextOrNil over Clipboard on open (used by A2R2L)
+;;   scanTargetOrNil  : optional PICKSET or ENAME/VLA list for instant Auto-Fill Missing scanning
 ;; Returns:
-;;   On Run/Apply : (list uniqueRows lookup includeBlocks createHatches rawText entries r2lSettings)
+;;   On Run/Apply : (list uniqueRows lookup includeBlocks createHatches rawText entries r2lSettings scanTarget)
 ;;   On Skip      : 'SKIP (only in 'STAGE mode)
 ;;   On Cancel    : nil
-(defun _R2L:ShowDialogEx (mode initialTextOrNil preferInitialP /
-                          isStage dclPath dclId rawText sourceTag rows entries built
-                          uniqueRows lookup dupRgb dupName annotated
-                          includeBlocks createHatches autoAlignAnsi31 overwriteLayers hScaleStr hTranspStr hColorStr ePropsStr
-                          loopDone dlgRc result edited clipTxt curSpec defAci pickedAci
-                          finalSettings _SyncSettingsFromParsed _UpdateHatchInfo _RefreshUi)
+(defun _R2L:ShowDialogCore (mode initialTextOrNil preferInitialP scanTargetOrNil /
+                            isStage dclPath dclId rawText sourceTag rows entries rawEntries built
+                            uniqueRows lookup dupRgb dupName annotated mergedCount unmergedCount
+                            includeBlocks createHatches autoAlignAnsi31 overwriteLayers autoFillMissing
+                            rgbTolInt rgbTolStr hScaleStr hTranspStr hColorStr ePropsStr
+                            loopDone dlgRc result edited clipTxt curSpec defAci pickedAci
+                            scanTarget activeDoc scanRes genRows aciStamped scannedCnt existingNamesU
+                            finalSettings outRawText _SyncSettingsFromParsed _UpdateHatchInfo _RefreshUi)
   (setq isStage         (eq mode 'STAGE)
         includeBlocks   (if isStage T *R2L-IncludeBlocks*)
         createHatches   *R2L-CreateHatches*
         autoAlignAnsi31 *R2L-AutoAlignAnsi31*
         overwriteLayers *R2L-OverwriteLayers*
+        autoFillMissing *R2L-AutoFillMissing*
+        rgbTolInt       (if (_R2L:ParseRgbTolerance *R2L-RgbTolerance*) (_R2L:ParseRgbTolerance *R2L-RgbTolerance*) 0)
+        rgbTolStr       (itoa rgbTolInt)
+        scanTarget      scanTargetOrNil
+        mergedCount     0
+        unmergedCount   0
         hScaleStr      (_R2L:FormatNumCompact
                          (if (and (numberp *R2L-HatchScaleMult*) (> *R2L-HatchScaleMult* 0.0))
                            *R2L-HatchScaleMult* 0.2)
@@ -1946,7 +3582,8 @@
         loopDone       nil
         result         nil
         dclId          -1
-        entries        nil)
+        entries        nil
+        rawEntries     nil)
 
   ;; Initial load priority:
   ;;   preferInitialP=T (A2R2L): Existing MText -> Clipboard -> Last session
@@ -1996,20 +3633,29 @@
         (if (setq pair (assoc "ENTITY_PROPS" pSet))
           (setq ePropsStr (cdr pair))
         )
+        (if (setq pair (assoc "AUTO_FILL_MISSING" pSet))
+          (setq autoFillMissing (not (null (cdr pair))))
+        )
+        (if (setq pair (assoc "RGB_TOLERANCE" pSet))
+          (setq rgbTolInt (if (_R2L:ParseRgbTolerance (cdr pair)) (_R2L:ParseRgbTolerance (cdr pair)) 0)
+                rgbTolStr (itoa rgbTolInt))
+        )
       )
     )
   )
 
-  ;; Validate live hatch control inputs & update summary banner + Run/Apply button state
-  (defun _UpdateHatchInfo ( / vSc vTr vCol errs colDisp trDisp canAccept)
+  ;; Validate live hatch & tolerance control inputs & update summary banner + Run/Apply button state
+  (defun _UpdateHatchInfo ( / vSc vTr vCol vTol errs colDisp trDisp canAccept)
     (setq vSc  (_R2L:ParseHatchScaleMult hScaleStr)
           vTr  (_R2L:ParseHatchTransp    hTranspStr)
           vCol (_R2L:ParseHatchColorSpec hColorStr)
+          vTol (_R2L:ParseRgbTolerance   rgbTolStr)
           errs nil)
     (mode_tile "edt_hscale"  (if createHatches 0 1))
     (mode_tile "edt_htransp" (if createHatches 0 1))
     (mode_tile "edt_hcolor"  (if createHatches 0 1))
     (mode_tile "btn_hcolor"  (if createHatches 0 1))
+    (if (null vTol) (setq errs (cons "RGB Tolerance must be 0..60" errs)))
     (if createHatches
       (progn
         (if (null vSc)  (setq errs (cons "Scale Mult must be > 0" errs)))
@@ -2038,39 +3684,53 @@
                   " | Relayered entity props = " ePropsStr " (Color ByLayer)"))
       )
     )
-    (setq canAccept (and (> (length uniqueRows) 0) (null errs)))
+    (setq canAccept (and (or (> (length uniqueRows) 0) autoFillMissing) (null errs)))
     (mode_tile "accept" (if canAccept 0 1))
   )
 
   ;; Repopulate list_box, status banner, and sync parsed settings if applyParsedSettingsP=T
-  (defun _RefreshUi (srcLabel applyParsedSettingsP / parsedEx invalidCount pSet
+  (defun _RefreshUi (srcLabel applyParsedSettingsP / parsedEx invalidCount pSet mergeRes effTol
                                                      layerCount rgbCount warnStr prevKind item)
     (setq parsedEx     (_R2L:ParseLayerTextEx rawText)
           rows         (nth 0 parsedEx)
-          entries      (nth 1 parsedEx)
+          rawEntries   (nth 1 parsedEx)
           invalidCount (nth 2 parsedEx)
-          pSet         (nth 3 parsedEx)
-          built        (_R2L:BuildTables entries)
-          uniqueRows   (nth 0 built)
-          lookup       (nth 1 built)
-          dupRgb       (nth 2 built)
-          dupName      (nth 3 built)
-          annotated    (nth 4 built)
-          layerCount   (length uniqueRows)
-          rgbCount     (length lookup)
-          warnStr      "")
+          pSet         (nth 3 parsedEx))
     (if (and applyParsedSettingsP pSet)
       (progn
         (_SyncSettingsFromParsed pSet)
         (set_tile "chk_hatches"   (if createHatches   "1" "0"))
         (set_tile "chk_ansi31"    (if autoAlignAnsi31 "1" "0"))
         (set_tile "chk_overwrite" (if overwriteLayers "1" "0"))
+        (set_tile "chk_autofill"  (if autoFillMissing "1" "0"))
+        (set_tile "edt_rtol"      rgbTolStr)
+        (set_tile "sld_rtol"      (itoa rgbTolInt))
         (set_tile "edt_hscale"    hScaleStr)
         (set_tile "edt_htransp"   hTranspStr)
         (set_tile "edt_hcolor"    hColorStr)
         (set_tile "pop_eprops"    (if (= ePropsStr "BYLAYER") "1" "0"))
       )
     )
+    (setq effTol        (if (_R2L:ParseRgbTolerance rgbTolStr) (_R2L:ParseRgbTolerance rgbTolStr) 0)
+          unmergedCount (length (nth 0 (_R2L:BuildTables rawEntries)))
+          mergeRes      (_R2L:MergeEntriesByTolerance rawEntries effTol)
+          entries       (nth 0 mergeRes)
+          mergedCount   (nth 1 mergeRes)
+          built         (_R2L:BuildTables entries)
+          uniqueRows    (nth 0 built)
+          lookup        (nth 1 built)
+          dupRgb        (nth 2 built)
+          dupName       (nth 3 built)
+          annotated     (nth 4 built)
+          layerCount    (length uniqueRows)
+          rgbCount      (length lookup)
+          warnStr       "")
+    (set_tile "lbl_rtol_info"
+      (cond
+        ((<= effTol 0) "Exact RGB match (no merge)")
+        ((> mergedCount 0)
+         (strcat (itoa unmergedCount) " -> " (itoa layerCount) " layers (" (itoa mergedCount) " merged)"))
+        (T (strcat "Tol " (itoa effTol) " (0 merged)"))))
     (if (> invalidCount 0)
       (setq warnStr (strcat warnStr " [" (itoa invalidCount) " invalid line(s) skipped]"))
     )
@@ -2079,6 +3739,9 @@
     )
     (if (> dupRgb 0)
       (setq warnStr (strcat warnStr " [" (itoa dupRgb) " dup RGB: first wins]"))
+    )
+    (if (> mergedCount 0)
+      (setq warnStr (strcat warnStr " [" (itoa mergedCount) " close RGB(s) merged @ tol " (itoa effTol) "]"))
     )
     (start_list "lst_layers")
     (if annotated
@@ -2102,11 +3765,11 @@
         (if (= layerCount 0)
           (progn
             (add_list "")
-            (add_list "(No valid layer rows parsed. Copy your layer rows and click 'Paste from Clipboard' or 'Edit in Notepad...'.)")
+            (add_list "(No valid layer rows parsed. Paste rows, click 'Auto-Fill Missing', or enable Auto-fill toggle.)")
           )
         )
       )
-      (add_list "(No valid layer rows parsed. Copy your layer rows and click 'Paste from Clipboard' or 'Edit in Notepad...'.)")
+      (add_list "(No valid layer rows parsed. Paste rows, click 'Auto-Fill Missing', or enable Auto-fill toggle.)")
     )
     (end_list)
     (if (> layerCount 0)
@@ -2114,8 +3777,10 @@
         (strcat "Source: " srcLabel " | Ready: " (itoa layerCount) " layer(s), "
                 (itoa rgbCount) " unique RGB(s)" warnStr))
       (set_tile "lbl_status"
-        (strcat "Source: " srcLabel " | No valid layer rows found." warnStr
-                " Paste rows or use Edit in Notepad."))
+        (strcat "Source: " srcLabel " | No layer rows yet." warnStr
+                (if autoFillMissing
+                  " Auto-Fill ON: click Run/Apply or Auto-Fill Missing to build from Realistic DB."
+                  " Paste rows, click Auto-Fill Missing, or enable Auto-fill toggle.")))
     )
     (_UpdateHatchInfo)
   )
@@ -2149,6 +3814,9 @@
             (set_tile "chk_hatches"   (if createHatches   "1" "0"))
             (set_tile "chk_ansi31"    (if autoAlignAnsi31 "1" "0"))
             (set_tile "chk_overwrite" (if overwriteLayers "1" "0"))
+            (set_tile "chk_autofill"  (if autoFillMissing "1" "0"))
+            (set_tile "edt_rtol"      rgbTolStr)
+            (set_tile "sld_rtol"      (itoa rgbTolInt))
             (set_tile "edt_hscale"    hScaleStr)
             (set_tile "edt_htransp"   hTranspStr)
             (set_tile "edt_hcolor"    hColorStr)
@@ -2158,6 +3826,26 @@
             (action_tile "chk_hatches"   "(progn (setq createHatches (= $value \"1\")) (_UpdateHatchInfo))")
             (action_tile "chk_ansi31"    "(progn (setq autoAlignAnsi31 (= $value \"1\")) (_UpdateHatchInfo))")
             (action_tile "chk_overwrite" "(progn (setq overwriteLayers (= $value \"1\")) (_RefreshUi sourceTag nil))")
+            (action_tile "chk_autofill"  "(progn (setq autoFillMissing (= $value \"1\")) (_RefreshUi sourceTag nil))")
+            (action_tile "sld_rtol"
+              "(progn
+                 (setq rgbTolInt (min 60 (max 0 (atoi $value)))
+                       rgbTolStr (itoa rgbTolInt))
+                 (set_tile \"edt_rtol\" rgbTolStr)
+                 (_RefreshUi sourceTag nil)
+               )")
+            (action_tile "edt_rtol"
+              "(progn
+                 (setq rgbTolStr $value)
+                 (if (_R2L:ParseRgbTolerance rgbTolStr)
+                   (progn
+                     (setq rgbTolInt (_R2L:ParseRgbTolerance rgbTolStr))
+                     (set_tile \"sld_rtol\" (itoa rgbTolInt))
+                     (_RefreshUi sourceTag nil)
+                   )
+                   (_UpdateHatchInfo)
+                 )
+               )")
             (action_tile "pop_eprops"    "(progn (setq ePropsStr (if (= $value \"1\") \"BYLAYER\" \"BYBLOCK\")) (_UpdateHatchInfo))")
             (action_tile "edt_hscale"  "(progn (setq hScaleStr  $value) (_UpdateHatchInfo))")
             (action_tile "edt_htransp" "(progn (setq hTranspStr $value) (_UpdateHatchInfo))")
@@ -2173,6 +3861,7 @@
                )")
             (action_tile "btn_clear"
               "(progn (setq rawText \"\" sourceTag \"Cleared\") (_RefreshUi sourceTag nil))")
+            (action_tile "btn_autofill" "(done_dialog 5)")
             (action_tile "btn_notepad" "(done_dialog 2)")
             (if isStage
               (action_tile "btn_skip" "(done_dialog 3)")
@@ -2195,12 +3884,17 @@
                    (cons "CREATE_HATCHES"    createHatches)
                    (cons "AUTO_ALIGN_ANSI31" autoAlignAnsi31)
                    (cons "OVERWRITE_LAYERS"  overwriteLayers)
-                   (cons "ENTITY_PROPS"      ePropsStr)))
+                   (cons "ENTITY_PROPS"      ePropsStr)
+                   (cons "AUTO_FILL_MISSING" autoFillMissing)
+                   (cons "RGB_TOLERANCE"     (if (_R2L:ParseRgbTolerance rgbTolStr) (_R2L:ParseRgbTolerance rgbTolStr) 0))))
                (if (not isStage) (setq *R2L-IncludeBlocks* includeBlocks))
                (_R2L:SaveSettingsToSession finalSettings)
-               (if (> (length uniqueRows) 0)
-                 (setq *R2L-LastRawText* rawText
-                       result            (list uniqueRows lookup includeBlocks createHatches rawText entries finalSettings))
+               (if (or (> (length uniqueRows) 0) autoFillMissing)
+                 (progn
+                   (setq outRawText (if (> mergedCount 0) (_R2L:EntriesToRawText entries) rawText))
+                   (if (> (length uniqueRows) 0) (setq *R2L-LastRawText* outRawText))
+                   (setq result (list uniqueRows lookup includeBlocks createHatches outRawText entries finalSettings scanTarget))
+                 )
                )
                (setq loopDone T)
               )
@@ -2235,6 +3929,45 @@
                      (T (itoa pickedAci))))
                )
               )
+              ;; 5 = Auto-Fill Missing RGBs from Realistic DB, then reopen dialog
+              ((= dlgRc 5)
+               (setq activeDoc (vl-catch-all-apply 'vla-get-ActiveDocument (list (vlax-get-acad-object))))
+               (if (and (not isStage) (null scanTarget))
+                 (progn
+                   (princ "\n[R2L] Select objects to scan & auto-fill missing RGBs: ")
+                   (setq scanTarget (ssget))
+                 )
+               )
+               (cond
+                 ((null scanTarget)
+                  (setq sourceTag "Auto-Fill cancelled (no objects selected)"))
+                 ((or (null activeDoc) (vl-catch-all-error-p activeDoc))
+                  (setq sourceTag "Auto-Fill error (no active document)"))
+                 (T
+                  ;; Scan against unmerged rawEntries so dragging tolerance slider 0..60 remains 100% lossless!
+                  (setq built          (_R2L:BuildTables rawEntries)
+                        existingNamesU (mapcar '(lambda (r) (strcase (nth 0 r))) (nth 0 built))
+                        scanRes        (_R2L:RunAutoFillScan
+                                         activeDoc scanTarget (nth 1 built) (nth 0 built) existingNamesU
+                                         includeBlocks T isStage 0)
+                        genRows        (nth 0 scanRes)
+                        aciStamped     (nth 1 scanRes)
+                        scannedCnt     (nth 2 scanRes))
+                  (if genRows
+                    (setq rawText   (_R2L:AppendRowsToRawText rawText genRows)
+                          sourceTag (strcat "Auto-Filled +" (itoa (length genRows)) " layer(s)"
+                                            (if (> aciStamped 0)
+                                              (strcat " (" (itoa aciStamped) " ACI->RGB)")
+                                              "")))
+                    (setq sourceTag (strcat "Auto-Fill: 0 missing (" (itoa scannedCnt) " scanned"
+                                            (if (> aciStamped 0)
+                                              (strcat ", " (itoa aciStamped) " ACI->RGB")
+                                              "")
+                                            ")"))
+                  )
+                 )
+               )
+              )
               ;; 0 = Cancel
               (T
                (setq result nil loopDone T)
@@ -2249,9 +3982,19 @@
   )
 )
 
+;; _R2L:ShowDialogForEnts - Dialog launcher accepting an optional scan target (PICKSET or ENAME/VLA list)
+(defun _R2L:ShowDialogForEnts (mode initialTextOrNil preferInitialP scanTargetOrNil)
+  (_R2L:ShowDialogCore mode initialTextOrNil preferInitialP scanTargetOrNil)
+)
+
+;; _R2L:ShowDialogEx - Backward-compatible 3-arg wrapper
+(defun _R2L:ShowDialogEx (mode initialTextOrNil preferInitialP)
+  (_R2L:ShowDialogCore mode initialTextOrNil preferInitialP nil)
+)
+
 ;; _R2L:ShowDialog - Backward-compatible wrapper for standalone RGB2LAYER / R2L
 (defun _R2L:ShowDialog ()
-  (_R2L:ShowDialogEx 'STANDALONE nil nil)
+  (_R2L:ShowDialogCore 'STANDALONE nil nil nil)
 )
 
 ;;; --------------------------------------------------------------------------
@@ -2406,7 +4149,9 @@
 
 ;; Fast O(1) short-circuit when batch UnlockAllLayers is active; otherwise checks DXF 70 lock bit
 ;; BEFORE invoking COM vla-get-Layers / vla-Item so unlocked layers incur zero COM overhead.
-(defun _R2L:EnsureLayerUnlocked (doc layName / layRec flags layers layObj)
+;; Returns T if this call actually unlocked a previously locked layer, nil otherwise.
+(defun _R2L:EnsureLayerUnlocked (doc layName / layRec flags layers layObj putRes unlockedP)
+  (setq unlockedP nil)
   (if (and (not *R2L-LayersAllUnlocked*)
            doc layName (= (type layName) 'STR)
            (setq layRec (tblsearch "LAYER" layName)))
@@ -2420,7 +4165,12 @@
               (setq layObj (vl-catch-all-apply 'vla-Item (list layers layName)))
               (if (and layObj (not (vl-catch-all-error-p layObj))
                        (= (vla-get-Lock layObj) :vlax-true))
-                (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false))
+                (progn
+                  (setq putRes (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false)))
+                  (if (not (vl-catch-all-error-p putRes))
+                    (setq unlockedP T)
+                  )
+                )
               )
             )
           )
@@ -2428,6 +4178,7 @@
       )
     )
   )
+  unlockedP
 )
 
 (defun _R2L:SetLayersLocked (doc layerNames / layers layObj)
@@ -2549,20 +4300,29 @@
 )
 
 ;; _R2L:SetEntityColorRgb - Pure ActiveX Color = 24-bit RGB TrueColor (ZERO entmod on HATCH)
-(defun _R2L:SetEntityColorRgb (obj rgbInt / comps tcObj)
+;; Returns T on success, nil on failure.
+(defun _R2L:SetEntityColorRgb (obj rgbInt / comps tcObj r1 r2 r3 ok)
+  (setq ok nil)
   (if (and obj (not (vl-catch-all-error-p obj)) (= (type obj) 'VLA-OBJECT) (numberp rgbInt))
     (progn
       (setq comps (_R2L:RgbIntToComponents rgbInt)
             tcObj (vl-catch-all-apply 'vla-get-TrueColor (list obj)))
       (if (and tcObj (not (vl-catch-all-error-p tcObj)))
         (progn
-          (vl-catch-all-apply 'vla-put-ColorMethod (list tcObj 194)) ;; acColorMethodByRGB = 194
-          (vl-catch-all-apply 'vla-SetRGB (list tcObj (nth 0 comps) (nth 1 comps) (nth 2 comps)))
-          (vl-catch-all-apply 'vla-put-TrueColor (list obj tcObj))
+          (setq r1 (vl-catch-all-apply 'vla-put-ColorMethod (list tcObj 194)) ;; acColorMethodByRGB = 194
+                r2 (vl-catch-all-apply 'vla-SetRGB (list tcObj (nth 0 comps) (nth 1 comps) (nth 2 comps)))
+                r3 (vl-catch-all-apply 'vla-put-TrueColor (list obj tcObj)))
+          (vl-catch-all-apply 'vlax-release-object (list tcObj))
+          (if (and (not (vl-catch-all-error-p r1))
+                   (not (vl-catch-all-error-p r2))
+                   (not (vl-catch-all-error-p r3)))
+            (setq ok T)
+          )
         )
       )
     )
   )
+  ok
 )
 
 ;; _R2L:ApplyHatchColorSpec - Applies parsed HATCH_COLOR spec via Pure ActiveX (ZERO entmod on HATCH)
@@ -3519,12 +5279,13 @@
 ;;   - When R2L MText changed or forceFullP=T (A2BR): syncs layers + all views & re-beautifies MText.
 (defun a2d:r2l-apply-to-assembly-ex (doc ownerHandle viewCodes targetScale forceFullP /
                                      mtRec mtObj mtMeta mtRawName mtCurH parsed
-                                     uniqueRows lookup r2lSettings createHatches overwriteLayers propsMode
+                                     uniqueRows lookup labLookup r2lSettings createHatches overwriteLayers propsMode autoFillMissing rgbTol
                                      scaleMult transpStr colorStr
                                      invalidCount dupRgb dupName entries blocks
                                      r2lSig prevMtSig mtChangedP missingLayerP needLayerSync
-                                     vc viewEnts vObj vEnt vEd vSig vcDirty dirtyViewObjs
+                                     vc viewEnts allViewObjs vObj vEnt vEd vSig vcDirty dirtyViewObjs
                                      syncedViewCount cachedViewCount
+                                     autoFilledCount src3dEnts hintMap3D afScanObjs afNamesU afRes afGenRows afMergeRes builtAf
                                      previouslyLocked syncedLayerKeys
                                      newLayerCount overwroteLayerCount keptLayerCount failedLayerCount layerWarnings
                                      rowSpec layName syncRes statusTag warnMsg
@@ -3533,7 +5294,7 @@
                                      secHatchesCreated elevHatchesCreated
                                      hatchesFallbackSolid hatchesFailed hatchWarnings
                                      unmatchedCounts processedBlocks modifiedBlockNames
-                                     blkLayU blkName effName
+                                     layColorCache blkLayU blkName effName vColRes vCol vLayRes vLay
                                      stItem rItem rEnt rRow rBlk rRole ownerObj patLookup patType
                                      hRes hOk hOutcome hWarn warnKey
                                      finalLockList lName newBody prevNomutt
@@ -3542,24 +5303,27 @@
   (if (null mtRec)
     nil
     (progn
-      (setq mtObj          (cdr (assoc 'obj mtRec))
-            mtMeta         (cdr (assoc 'meta mtRec))
-            mtRawName      (if mtMeta (cdr (assoc 'raw-name mtMeta)) "")
-            parsed         (a2d:r2l-read-mtext mtObj)
-            uniqueRows     (nth 0 parsed)
-            lookup         (nth 1 parsed)
-            r2lSettings    (nth 2 parsed)
-            invalidCount   (nth 4 parsed)
-            dupRgb         (nth 5 parsed)
-            dupName        (nth 6 parsed)
-            entries        (nth 7 parsed)
-            createHatches   (_R2L:SettingGet r2lSettings "CREATE_HATCHES"   T)
-            overwriteLayers (_R2L:SettingGet r2lSettings "OVERWRITE_LAYERS" nil)
-            propsMode       (_R2L:SettingGet r2lSettings "ENTITY_PROPS"     "BYBLOCK")
-            scaleMult      (_R2L:SettingGet r2lSettings "HATCH_SCALE_MULT" 0.2)
-            transpStr      (_R2L:SettingGet r2lSettings "HATCH_TRANSP"     "50")
-            colorStr       (_R2L:SettingGet r2lSettings "HATCH_COLOR"      "8"))
-      (if (null uniqueRows)
+      (setq mtObj           (cdr (assoc 'obj mtRec))
+            mtMeta          (cdr (assoc 'meta mtRec))
+            mtRawName       (if mtMeta (cdr (assoc 'raw-name mtMeta)) "")
+            parsed          (a2d:r2l-read-mtext mtObj)
+            uniqueRows      (nth 0 parsed)
+            lookup          (nth 1 parsed)
+            r2lSettings     (nth 2 parsed)
+            invalidCount    (nth 4 parsed)
+            dupRgb          (nth 5 parsed)
+            dupName         (nth 6 parsed)
+            entries         (nth 7 parsed)
+            createHatches   (_R2L:SettingGet r2lSettings "CREATE_HATCHES"    T)
+            overwriteLayers (_R2L:SettingGet r2lSettings "OVERWRITE_LAYERS"  nil)
+            propsMode       (_R2L:SettingGet r2lSettings "ENTITY_PROPS"      "BYBLOCK")
+            autoFillMissing (_R2L:SettingGet r2lSettings "AUTO_FILL_MISSING" nil)
+            rgbTol          (_R2L:SettingGet r2lSettings "RGB_TOLERANCE"     0)
+            scaleMult       (_R2L:SettingGet r2lSettings "HATCH_SCALE_MULT"  0.2)
+            transpStr       (_R2L:SettingGet r2lSettings "HATCH_TRANSP"      "50")
+            colorStr        (_R2L:SettingGet r2lSettings "HATCH_COLOR"       "8")
+            autoFilledCount 0)
+      (if (and (null uniqueRows) (not autoFillMissing))
         (progn
           (princ (strcat "\n[A2D-R2L WARN] Editable R2L MText has no valid layer rows"
                          (if (> invalidCount 0) (strcat " (" (itoa invalidCount) " invalid line(s))") "")
@@ -3573,6 +5337,7 @@
                 mtChangedP      (or forceFullP (null prevMtSig) (/= prevMtSig r2lSig))
                 missingLayerP   (not (vl-every '(lambda (r) (tblsearch "LAYER" (nth 0 r))) uniqueRows))
                 needLayerSync   (or mtChangedP missingLayerP)
+                allViewObjs     nil
                 dirtyViewObjs   nil
                 syncedViewCount 0
                 cachedViewCount 0)
@@ -3583,8 +5348,9 @@
             (foreach vObj viewEnts
               (if (util:live-vla-p vObj)
                 (progn
-                  (setq vSig (if mtChangedP nil (_R2L:GetSyncSigXData vObj)))
-                  (if (or mtChangedP (null vSig) (/= vSig r2lSig))
+                  (setq allViewObjs (cons vObj allViewObjs)
+                        vSig        (if mtChangedP nil (_R2L:GetSyncSigXData vObj)))
+                  (if (or mtChangedP (null vSig) (/= vSig r2lSig) (and autoFillMissing (null uniqueRows)))
                     (setq dirtyViewObjs (cons vObj dirtyViewObjs)
                           vcDirty       T)
                   )
@@ -3598,8 +5364,62 @@
               )
             )
           )
-          (setq dirtyViewObjs (reverse dirtyViewObjs))
+          (setq allViewObjs   (reverse allViewObjs)
+                dirtyViewObjs (reverse dirtyViewObjs))
 
+          ;; When AUTO_FILL_MISSING = T and views are dirty (or table empty), scan for unmapped RGBs
+          ;; using 3D source root-block hints + Db_RealisticLayers.lsp and update the R2L table & MText!
+          (if (and autoFillMissing (or dirtyViewObjs (null uniqueRows)))
+            (progn
+              (setq afScanObjs (if dirtyViewObjs dirtyViewObjs allViewObjs)
+                    hintMap3D  nil)
+              (if (and mtMeta (fboundp 'stage:resolve-assembly-ents))
+                (progn
+                  (setq src3dEnts (stage:resolve-assembly-ents ownerHandle (cdr (assoc 'members-csv mtMeta))))
+                  (if src3dEnts
+                    (setq hintMap3D (_R2L:Collect3DHintMap doc src3dEnts))
+                  )
+                )
+              )
+              (if afScanObjs
+                (progn
+                  (setq afNamesU  (mapcar '(lambda (r) (strcase (nth 0 r))) uniqueRows)
+                        afRes     (_R2L:ScanEntitiesForMissingRgbs
+                                    doc afScanObjs lookup afNamesU T nil nil hintMap3D)
+                        afGenRows (_R2L:FilterRowsBeyondTol (nth 0 afRes) lookup uniqueRows rgbTol))
+                  (if afGenRows
+                    (progn
+                      (setq entries    (_R2L:AppendRowsToEntries entries afGenRows)
+                            afMergeRes (if (> rgbTol 0)
+                                         (_R2L:MergeEntriesByTolerance entries rgbTol)
+                                         (list entries 0))
+                            entries    (nth 0 afMergeRes)
+                            builtAf    (_R2L:BuildTables entries)
+                            uniqueRows (nth 0 builtAf)
+                            lookup     (nth 1 builtAf)
+                            dupRgb     (nth 2 builtAf)
+                            dupName    (nth 3 builtAf)
+                            autoFilledCount (length afGenRows)
+                            r2lSig     (_R2L:ComputeR2LSig r2lSettings uniqueRows)
+                            mtChangedP T
+                            needLayerSync T
+                            dirtyViewObjs allViewObjs
+                            syncedViewCount (length viewCodes)
+                            cachedViewCount 0)
+                    )
+                  )
+                )
+              )
+            )
+          )
+
+          ;; If still no valid rows after optional Auto-Fill, skip cleanly
+          (if (null uniqueRows)
+            (progn
+              (princ "\n  [A2D-R2L] Auto-Fill found 0 mappable RGBs in views — skipping.")
+              nil
+            )
+            (progn
           ;; FAST PATH: 100% Cache Hit — zero layer unlock, zero scan, zero hatch recreate, zero Regen!
           (if (and (not needLayerSync) (null dirtyViewObjs))
             (progn
@@ -3688,11 +5508,13 @@
                     hatchWarnings        nil
                     unmatchedCounts      nil
                     processedBlocks      nil
-                    modifiedBlockNames   nil)
+                    modifiedBlockNames   nil
+                    layColorCache        nil
+                    labLookup            (if (> rgbTol 0) (_R2L:PrecomputeLookupLabs uniqueRows) nil))
 
-              (defun _ProcessViewSubEntity (e inBlkName blkLayU /
-                                            eEd eType curLay liveRgb xdRgb origRgb
-                                            hit row targetLay regRole ok)
+              (defun _ProcessViewSubEntity (e inBlkName blkLayU parentCol parentLayCol /
+                                            eEd eType curLay liveRgb xdRgb colRes colSpec origRgb
+                                            row targetLay regRole ok)
                 (if (and e (= (type e) 'ENAME) (setq eEd (entget e)))
                   (progn
                     (setq eType (cdr (assoc 0 eEd)))
@@ -3705,17 +5527,24 @@
                               xdRgb        (_R2L:GetOrigRgbXData e)
                               liveRgb      (_R2L:GetEntityRgbInt e)
                               origRgb      (if xdRgb xdRgb liveRgb))
+                        (if (and (null origRgb) (not (_R2L:IsIgnoredDraftingLayerP curLay nil)))
+                          (progn
+                            (setq colRes        (_R2L:ResolveEntityEffectiveColor doc e parentCol parentLayCol layColorCache)
+                                  colSpec       (nth 0 colRes)
+                                  layColorCache (nth 1 colRes)
+                                  origRgb       (if colSpec (nth 1 colSpec) nil))
+                          )
+                        )
                         (if origRgb
                           (progn
                             (if (null xdRgb)
                               (_R2L:SetOrigRgbXData e origRgb)
                             )
-                            (if (setq hit (assoc origRgb lookup))
+                            (if (setq row (_R2L:LookupRowWithTolerance origRgb lookup labLookup rgbTol))
                               (progn
                                 (setq regRole   (if (= eType "REGION")
                                                   (_R2L:DetectRegionRole e inBlkName blkLayU)
                                                   nil)
-                                      row       (cdr hit)
                                       targetLay (nth 0 row)
                                       ok        (vl-catch-all-apply
                                                   '_R2L:AssignLayerAndColorByLayer
@@ -3761,8 +5590,10 @@
                 )
               )
 
-              (defun _ProcessViewBlockDef (bName blkLayU / key blkDef blkEnt subEnt subEd subType
-                                                           subObj subName effName)
+              (defun _ProcessViewBlockDef (bName blkLayU parentCol parentLayCol /
+                                           key blkDef blkEnt subEnt subEd subType subLay
+                                           subColRes subCol subLayRes subLayCol
+                                           subObj subName effName)
                 (if (and bName (= (type bName) 'STR) (> (strlen bName) 0)
                          blocks (not (vl-catch-all-error-p blocks)))
                   (progn
@@ -3784,25 +5615,32 @@
                                     (progn
                                       (if (= subType "INSERT")
                                         (progn
-                                          (setq subObj (vl-catch-all-apply 'vlax-ename->vla-object (list subEnt)))
+                                          (setq subLay    (if (cdr (assoc 8 subEd)) (cdr (assoc 8 subEd)) "0")
+                                                subColRes (_R2L:ResolveEntityEffectiveColor doc subEnt parentCol parentLayCol layColorCache)
+                                                subCol    (nth 0 subColRes)
+                                                layColorCache (nth 1 subColRes)
+                                                subLayRes (_R2L:GetLayerEffectiveColor doc subLay layColorCache)
+                                                subLayCol (nth 0 subLayRes)
+                                                layColorCache (nth 1 subLayRes)
+                                                subObj    (vl-catch-all-apply 'vlax-ename->vla-object (list subEnt)))
                                           (if (and subObj (not (vl-catch-all-error-p subObj)))
                                             (progn
                                               (if (vlax-property-available-p subObj 'EffectiveName)
                                                 (progn
                                                   (setq effName (vl-catch-all-apply 'vla-get-EffectiveName (list subObj)))
                                                   (if (and effName (not (vl-catch-all-error-p effName)))
-                                                    (_ProcessViewBlockDef effName blkLayU)
+                                                    (_ProcessViewBlockDef effName blkLayU subCol (if (= (strcase subLay) "0") parentLayCol subLayCol))
                                                   )
                                                 )
                                               )
                                               (setq subName (vl-catch-all-apply 'vla-get-Name (list subObj)))
                                               (if (and subName (not (vl-catch-all-error-p subName)))
-                                                (_ProcessViewBlockDef subName blkLayU)
+                                                (_ProcessViewBlockDef subName blkLayU subCol (if (= (strcase subLay) "0") parentLayCol subLayCol))
                                               )
                                             )
                                           )
                                         )
-                                        (_ProcessViewSubEntity subEnt bName blkLayU)
+                                        (_ProcessViewSubEntity subEnt bName blkLayU parentCol parentLayCol)
                                       )
                                     )
                                   )
@@ -3827,18 +5665,24 @@
                     (if vEd
                       (if (= (cdr (assoc 0 vEd)) "INSERT")
                         (progn
-                          (setq blkName (cdr (assoc 2 vEd)))
-                          (_ProcessViewBlockDef blkName blkLayU)
+                          (setq vColRes       (_R2L:ResolveEntityEffectiveColor doc vEnt nil nil layColorCache)
+                                vCol          (nth 0 vColRes)
+                                layColorCache (nth 1 vColRes)
+                                vLayRes       (_R2L:GetLayerEffectiveColor doc (vla-get-Layer vObj) layColorCache)
+                                vLay          (nth 0 vLayRes)
+                                layColorCache (nth 1 vLayRes)
+                                blkName       (cdr (assoc 2 vEd)))
+                          (_ProcessViewBlockDef blkName blkLayU vCol vLay)
                           (if (vlax-property-available-p vObj 'EffectiveName)
                             (progn
                               (setq effName (vl-catch-all-apply 'vla-get-EffectiveName (list vObj)))
                               (if (and effName (not (vl-catch-all-error-p effName)))
-                                (_ProcessViewBlockDef effName blkLayU)
+                                (_ProcessViewBlockDef effName blkLayU vCol vLay)
                               )
                             )
                           )
                         )
-                        (_ProcessViewSubEntity vEnt nil blkLayU)
+                        (_ProcessViewSubEntity vEnt nil blkLayU nil nil)
                       )
                     )
                   )
@@ -3965,6 +5809,12 @@
               (setq prevNomutt (getvar "NOMUTT"))
               (if (= prevNomutt 1) (vl-catch-all-apply 'setvar (list "NOMUTT" 0)))
               (princ (strcat "\n  [A2D-R2L] "
+                             (if (> autoFilledCount 0)
+                               (strcat "Auto-Fill: +" (itoa autoFilledCount) " realistic layer(s) (MText updated) | ")
+                               "")
+                             (if (> rgbTol 0)
+                               (strcat "Tol=" (itoa rgbTol) " | ")
+                               "")
                              (if needLayerSync
                                (strcat "Layers: " (itoa newLayerCount) " new, "
                                        (itoa overwroteLayerCount) " overwritten"
@@ -4010,6 +5860,8 @@
               )
               (if (= prevNomutt 1) (vl-catch-all-apply 'setvar (list "NOMUTT" 1)))
               T
+            )
+          )
             )
           )
         )
@@ -4063,26 +5915,40 @@
 ;; and returns a list of unique "R,G,B" strings for any true-color RGBs not yet mapped
 ;; in the assembly's existing R2L MText card. Returns nil if no R2L card exists or all match.
 (defun a2d:r2l-scan-unmapped-rgbs (doc ownerHandle entVlaList /
-                                   mtRec mtObj parsed lookup visited unmapped
-                                   obj en ed _WalkEnt _WalkBlk)
+                                   mtRec mtObj parsed uniqueRows lookup r2lSettings rgbTol labLookup
+                                   layCache visited unmapped
+                                   obj en _WalkEnt _WalkBlk)
   (setq mtRec (a2d:r2l-find-owner-mtext ownerHandle))
   (if (null mtRec)
     nil
     (progn
-      (setq mtObj    (cdr (assoc 'obj mtRec))
-            parsed   (a2d:r2l-read-mtext mtObj)
-            lookup   (nth 1 parsed)
-            visited  nil
-            unmapped nil)
+      (setq mtObj       (cdr (assoc 'obj mtRec))
+            parsed      (a2d:r2l-read-mtext mtObj)
+            uniqueRows  (nth 0 parsed)
+            lookup      (nth 1 parsed)
+            r2lSettings (nth 2 parsed)
+            rgbTol      (_R2L:SettingGet r2lSettings "RGB_TOLERANCE" 0)
+            labLookup   (if (> rgbTol 0) (_R2L:PrecomputeLookupLabs uniqueRows) nil)
+            layCache    nil
+            visited     nil
+            unmapped    nil)
 
-      (defun _WalkEnt (e / d tp rgb rgbStr bNm vObj effNm)
+      (defun _WalkEnt (e parentCol parentLayCol blkStack /
+                       d tp layNm colRes colSpec rgb rgbStr bNm vObj effNm insColRes insCol insLayRes insLay)
         (if (and e (setq d (entget e)))
           (progn
-            (setq tp (cdr (assoc 0 d)))
+            (setq tp    (cdr (assoc 0 d))
+                  layNm (if (cdr (assoc 8 d)) (cdr (assoc 8 d)) "0"))
             (if (= tp "INSERT")
               (progn
-                (setq bNm (cdr (assoc 2 d)))
-                (if bNm (_WalkBlk bNm))
+                (setq insColRes (_R2L:ResolveEntityEffectiveColor doc e parentCol parentLayCol layCache)
+                      insCol    (nth 0 insColRes)
+                      layCache  (nth 1 insColRes)
+                      insLayRes (_R2L:GetLayerEffectiveColor doc layNm layCache)
+                      insLay    (nth 0 insLayRes)
+                      layCache  (nth 1 insLayRes)
+                      bNm       (cdr (assoc 2 d)))
+                (if bNm (_WalkBlk bNm insCol (if (= (strcase layNm) "0") parentLayCol insLay) blkStack))
                 (setq vObj (vl-catch-all-apply 'vlax-ename->vla-object (list e)))
                 (if (and vObj (not (vl-catch-all-error-p vObj))
                          (vlax-property-available-p vObj 'EffectiveName))
@@ -4090,15 +5956,19 @@
                     (setq effNm (vl-catch-all-apply 'vla-get-EffectiveName (list vObj)))
                     (if (and effNm (not (vl-catch-all-error-p effNm))
                              (/= (strcase effNm) (strcase (if bNm bNm ""))))
-                      (_WalkBlk effNm)
+                      (_WalkBlk effNm insCol (if (= (strcase layNm) "0") parentLayCol insLay) blkStack)
                     )
                   )
                 )
               )
-              (if (not (member tp '("VERTEX" "SEQEND" "ENDBLK" "ATTDEF" "ATTRIB")))
+              (if (and (not (member tp '("VERTEX" "SEQEND" "ENDBLK" "ATTDEF" "ATTRIB")))
+                       (not (_R2L:IsIgnoredDraftingLayerP layNm T)))
                 (progn
-                  (setq rgb (_R2L:GetEntityRgbInt e))
-                  (if (and rgb (not (assoc rgb lookup)))
+                  (setq colRes   (_R2L:ResolveEntityEffectiveColor doc e parentCol parentLayCol layCache)
+                        colSpec  (nth 0 colRes)
+                        layCache (nth 1 colRes)
+                        rgb      (if colSpec (nth 1 colSpec) nil))
+                  (if (and rgb (null (_R2L:LookupRowWithTolerance rgb lookup labLookup rgbTol)))
                     (progn
                       (setq rgbStr (_R2L:RgbIntToString rgb))
                       (if (not (member rgbStr unmapped))
@@ -4113,20 +5983,27 @@
         )
       )
 
-      (defun _WalkBlk (bName / key bEnt subEnt)
+      (defun _WalkBlk (bName parentCol parentLayCol blkStack / bU key bEnt subEnt)
         (if (and bName (= (type bName) 'STR) (> (strlen bName) 0))
           (progn
-            (setq key (strcase bName))
-            (if (not (member key visited))
+            (setq bU (strcase bName))
+            (if (not (member bU blkStack))
               (progn
-                (setq visited (cons key visited)
-                      bEnt    (tblobjname "BLOCK" bName))
-                (if bEnt
+                (setq key (strcat bU "|"
+                                  (if (and parentCol (nth 1 parentCol)) (itoa (nth 1 parentCol)) "-") "|"
+                                  (if (and parentLayCol (nth 1 parentLayCol)) (itoa (nth 1 parentLayCol)) "-")))
+                (if (not (member key visited))
                   (progn
-                    (setq subEnt (entnext bEnt))
-                    (while subEnt
-                      (_WalkEnt subEnt)
-                      (setq subEnt (entnext subEnt))
+                    (setq visited (cons key visited)
+                          bEnt    (tblobjname "BLOCK" bName))
+                    (if bEnt
+                      (progn
+                        (setq subEnt (entnext bEnt))
+                        (while subEnt
+                          (_WalkEnt subEnt parentCol parentLayCol (cons bU blkStack))
+                          (setq subEnt (entnext subEnt))
+                        )
+                      )
                     )
                   )
                 )
@@ -4141,7 +6018,7 @@
           (progn
             (setq en (vl-catch-all-apply 'vlax-vla-object->ename (list obj)))
             (if (and en (not (vl-catch-all-error-p en)))
-              (_WalkEnt en)
+              (_WalkEnt en nil nil nil)
             )
           )
         )
@@ -4160,7 +6037,10 @@
                      allGizmos ownerMap g meta own
                      selOwner selMeta rawName membersCsv es vlaObj
                      existRec existPlain existPos existH dlgRes
-                     ents asmBB minP maxP center3d cfgBottomPt)
+                     ents view2dEnts ownGizmos gz gMeta gCode vEnts ve scanPair
+                     asmBB minP maxP center3d cfgBottomPt
+                     finRows finLookup finEntries finSettings finTol
+                     afRes afGenRows afMergeRes afBuilt afAdded afAci)
   (setq doc    (vla-get-ActiveDocument (vlax-get-acad-object))
         mspace (vla-get-ModelSpace doc)
         oldCmd (getvar "CMDECHO")
@@ -4226,16 +6106,68 @@
                                 nil))
              (if (vl-catch-all-error-p existH) (setq existH nil))
 
-             (setq dlgRes (_R2L:ShowDialogEx 'STAGE existPlain (not (null existPlain))))
+             (setq ents       (stage:resolve-assembly-ents selOwner membersCsv)
+                   view2dEnts nil)
+             ;; Collect any already-projected 2D view blocks owned by selOwner for dual 3D+2D scanning
+             (if (and (fboundp 'stage:collect-gizmos) (fboundp 'ms2d:collect-entities-by-view-tag))
+               (progn
+                 (setq ownGizmos (stage:collect-gizmos selOwner nil))
+                 (foreach gz ownGizmos
+                   (setq gMeta (cdr (assoc 'meta gz))
+                         gCode (if gMeta (cdr (assoc 'code gMeta)) nil))
+                   (if (and gCode (/= (strcase gCode) "CFG") (/= (strcase gCode) "R2L"))
+                     (progn
+                       (setq vEnts (ms2d:collect-entities-by-view-tag selOwner gCode T))
+                       (foreach ve vEnts
+                         (if (util:live-vla-p ve)
+                           (setq view2dEnts (cons ve view2dEnts))
+                         )
+                       )
+                     )
+                   )
+                 )
+                 (setq view2dEnts (reverse view2dEnts))
+               )
+             )
+             (setq scanPair (if view2dEnts (list 'DUAL ents view2dEnts) ents)
+                   dlgRes   (_R2L:ShowDialogForEnts 'STAGE existPlain (not (null existPlain)) scanPair))
              (cond
                ((or (null dlgRes) (eq dlgRes 'SKIP))
                 (princ "\n[A2D-R2L] Unchanged."))
                (T
-                (setq ents  (stage:resolve-assembly-ents selOwner membersCsv)
-                      asmBB (geom:group-bbox ents))
+                (setq asmBB       (geom:group-bbox ents)
+                      finRows     (nth 0 dlgRes)
+                      finLookup   (nth 1 dlgRes)
+                      finEntries  (nth 5 dlgRes)
+                      finSettings (nth 6 dlgRes)
+                      finTol      (_R2L:SettingGet finSettings "RGB_TOLERANCE" 0)
+                      afAdded     0
+                      afAci       0)
                 (if (null asmBB)
                   (princ "\n[A2D-R2L] Could not resolve source 3D assembly bounds.")
                   (progn
+                    (if (and (_R2L:SettingGet finSettings "AUTO_FILL_MISSING" nil) scanPair)
+                      (progn
+                        (setq afRes     (_R2L:RunAutoFillScan
+                                          doc scanPair finLookup finRows
+                                          (mapcar '(lambda (r) (strcase (nth 0 r))) finRows)
+                                          T T T finTol)
+                              afGenRows (nth 0 afRes)
+                              afAci     (nth 1 afRes))
+                        (if afGenRows
+                          (progn
+                            (setq finEntries (_R2L:AppendRowsToEntries finEntries afGenRows)
+                                  afMergeRes (if (> finTol 0)
+                                               (_R2L:MergeEntriesByTolerance finEntries finTol)
+                                               (list finEntries 0))
+                                  finEntries (nth 0 afMergeRes)
+                                  afBuilt    (_R2L:BuildTables finEntries)
+                                  finRows    (nth 0 afBuilt)
+                                  afAdded    (length afGenRows))
+                          )
+                        )
+                      )
+                    )
                     (setq minP     (car asmBB)
                           maxP     (cadr asmBB)
                           center3d (v* (v+ minP maxP) 0.5))
@@ -4249,13 +6181,16 @@
                     (setvar "CTAB"    "Model")
                     (if (fboundp 'draft:ensure-layers) (draft:ensure-layers doc))
                     (a2d:r2l-spawn-mtext doc mspace selOwner rawName membersCsv
-                      minP maxP center3d (nth 5 dlgRes) (nth 6 dlgRes) existPos nil)
+                      minP maxP center3d finEntries finSettings existPos nil)
                     (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd))
                     (vl-catch-all-apply 'setvar (list "OSMODE"  oldOs))
                     (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
                     (if (fboundp 'a2d:undo-end) (a2d:undo-end doc))
                     (princ (strcat "\n[A2D-R2L OK] Placed editable RGB-to-Layer MText ("
-                                   (itoa (length (nth 0 dlgRes))) " layer(s)) for [" rawName "]. Run A2B to apply."))
+                                   (itoa (length finRows)) " layer(s)"
+                                   (if (> afAdded 0) (strcat ", +" (itoa afAdded) " auto-filled") "")
+                                   (if (> afAci 0) (strcat ", " (itoa afAci) " ACI->RGB") "")
+                                   ") for [" rawName "]. Run A2B to apply."))
                   )
                 )
                )
@@ -4274,8 +6209,10 @@
 ;;; 9. STANDALONE COMMAND: RGB2LAYER (ALIAS: R2L)
 ;;; --------------------------------------------------------------------------
 
-(defun c:RGB2LAYER ( / *error* acadApp doc blocks preSS dlgRes uniqueRows lookup
-                       includeBlocks createHatches autoAlignAnsi31 overwriteLayers r2lSettings scaleMult transpStr colorStr propsMode
+(defun c:RGB2LAYER ( / *error* acadApp doc blocks preSS dlgRes uniqueRows lookup labLookup rawText entries dlgScanSS
+                       includeBlocks createHatches autoAlignAnsi31 overwriteLayers autoFillMissing rgbTol
+                       r2lSettings scaleMult transpStr colorStr propsMode
+                       afRes afGenRows afAci afMergeRes afBuilt autoFilledCount
                        ss oldCmd oldRegenMode oldHighlight undoStarted previouslyLocked
                        layerStatusMap syncedLayerKeys newLayerCount overwroteLayerCount keptLayerCount
                        failedLayerCount layerWarnings
@@ -4286,8 +6223,8 @@
                        hatchesFailed hatchWarnings
                        stItem rItem rEnt rRow rBlk rRole ownerObj patLookup patType hRes hOk hOutcome hWarn warnKey
                        exItem alignTag
-                       unmatchedCounts processedBlocks modifiedBlockNames
-                       i ent ed blkLayU blkName vlaIns effName
+                       unmatchedCounts processedBlocks modifiedBlockNames layColorCache
+                       i ent ed blkLayU blkName vlaIns effName insColRes insCol insLayRes insLay
                        syncRes statusTag warnMsg rowSpec layName finalLockList
                        _ProcessSingleEntity _ProcessInsertAttribs _ProcessBlockDef)
 
@@ -4337,7 +6274,7 @@
     (progn
       (setq preSS (ssget "_I"))
 
-      (setq dlgRes (_R2L:ShowDialog))
+      (setq dlgRes (_R2L:ShowDialogForEnts 'STANDALONE nil nil preSS))
       (if (null dlgRes)
         (princ "\n[R2L] Cancelled.")
         (progn
@@ -4345,21 +6282,62 @@
                 lookup          (nth 1 dlgRes)
                 includeBlocks   (nth 2 dlgRes)
                 createHatches   (nth 3 dlgRes)
+                rawText         (nth 4 dlgRes)
+                entries         (nth 5 dlgRes)
                 r2lSettings     (nth 6 dlgRes)
+                dlgScanSS       (nth 7 dlgRes)
                 autoAlignAnsi31 (_R2L:SettingGet r2lSettings "AUTO_ALIGN_ANSI31" T)
                 overwriteLayers (_R2L:SettingGet r2lSettings "OVERWRITE_LAYERS"  nil)
-                scaleMult       (_R2L:SettingGet r2lSettings "HATCH_SCALE_MULT" 0.2)
-                transpStr       (_R2L:SettingGet r2lSettings "HATCH_TRANSP"     "50")
-                colorStr        (_R2L:SettingGet r2lSettings "HATCH_COLOR"      "8")
-                propsMode       (_R2L:SettingGet r2lSettings "ENTITY_PROPS"     "BYBLOCK"))
+                autoFillMissing (_R2L:SettingGet r2lSettings "AUTO_FILL_MISSING" nil)
+                rgbTol          (_R2L:SettingGet r2lSettings "RGB_TOLERANCE"     0)
+                scaleMult       (_R2L:SettingGet r2lSettings "HATCH_SCALE_MULT"  0.2)
+                transpStr       (_R2L:SettingGet r2lSettings "HATCH_TRANSP"      "50")
+                colorStr        (_R2L:SettingGet r2lSettings "HATCH_COLOR"       "8")
+                propsMode       (_R2L:SettingGet r2lSettings "ENTITY_PROPS"      "BYBLOCK")
+                autoFilledCount 0
+                afAci           0)
 
-          (if (and preSS (> (sslength preSS) 0))
-            (setq ss preSS)
+          (cond
+            ((and preSS (= (type preSS) 'PICKSET) (> (sslength preSS) 0))
+             (setq ss preSS))
+            ((and dlgScanSS (= (type dlgScanSS) 'PICKSET) (> (sslength dlgScanSS) 0))
+             (setq ss dlgScanSS))
+            (T
+             (princ "\n[R2L] Select objects to check & relayer [Enter to sync layers only]: ")
+             (setq ss (ssget))
+             (if (null ss)
+               (princ "\n[R2L] No objects selected — syncing layers only (Step 1).")
+             ))
+          )
+
+          ;; Optional Auto-Fill Missing RGBs from Realistic DB before Step 1 (works even on empty table!)
+          (if (and autoFillMissing ss (> (sslength ss) 0))
             (progn
-              (princ "\n[R2L] Select objects to check & relayer [Enter to sync layers only]: ")
-              (setq ss (ssget))
-              (if (null ss)
-                (princ "\n[R2L] No objects selected — syncing layers only (Step 1).")
+              (setq afRes     (_R2L:RunAutoFillScan
+                                doc ss lookup uniqueRows
+                                (mapcar '(lambda (r) (strcase (nth 0 r))) uniqueRows)
+                                includeBlocks T nil rgbTol)
+                    afGenRows (nth 0 afRes)
+                    afAci     (nth 1 afRes))
+              (if afGenRows
+                (progn
+                  (setq entries         (_R2L:AppendRowsToEntries entries afGenRows)
+                        afMergeRes      (if (> rgbTol 0)
+                                          (_R2L:MergeEntriesByTolerance entries rgbTol)
+                                          (list entries 0))
+                        entries         (nth 0 afMergeRes)
+                        rawText         (_R2L:EntriesToRawText entries)
+                        afBuilt         (_R2L:BuildTables entries)
+                        uniqueRows      (nth 0 afBuilt)
+                        lookup          (nth 1 afBuilt)
+                        autoFilledCount (length afGenRows)
+                        *R2L-LastRawText* rawText)
+                  (princ (strcat "\n[R2L] Auto-Fill: generated " (itoa autoFilledCount)
+                                 " realistic layer(s) from Db_RealisticLayers.lsp"
+                                 (if (> rgbTol 0) (strcat " (merged @ tol " (itoa rgbTol) ")") "")
+                                 (if (> afAci 0) (strcat " (" (itoa afAci) " ACI->RGB)") "")
+                                 "."))
+                )
               )
             )
           )
@@ -4429,10 +6407,13 @@
                 hatchWarnings        nil
                 unmatchedCounts      nil
                 processedBlocks      nil
-                modifiedBlockNames   nil)
+                modifiedBlockNames   nil
+                layColorCache        nil
+                labLookup            (if (> rgbTol 0) (_R2L:PrecomputeLookupLabs uniqueRows) nil))
 
-          (defun _ProcessSingleEntity (e inBlkName blkLayU /
-                                       eEd eType xdRgb liveRgb origRgb hit row targetLay regRole regH ok)
+          (defun _ProcessSingleEntity (e inBlkName blkLayU parentCol parentLayCol /
+                                       eEd eType curLay xdRgb liveRgb colRes colSpec origRgb
+                                       row targetLay regRole regH ok)
             (if (and e (= (type e) 'ENAME) (setq eEd (entget e)))
               (progn
                 (setq eType (cdr (assoc 0 eEd)))
@@ -4441,11 +6422,20 @@
                   (setq staleGenHatches (cons (cons e inBlkName) staleGenHatches))
                   (progn
                     (setq scannedCount (1+ scannedCount)
+                          curLay       (if (cdr (assoc 8 eEd)) (cdr (assoc 8 eEd)) "0")
                           xdRgb        (_R2L:GetOrigRgbXData e)
                           liveRgb      (_R2L:GetEntityRgbInt e)
                           origRgb      (if xdRgb xdRgb liveRgb))
+                    (if (and (null origRgb) (not (_R2L:IsIgnoredDraftingLayerP curLay nil)))
+                      (progn
+                        (setq colRes        (_R2L:ResolveEntityEffectiveColor doc e parentCol parentLayCol layColorCache)
+                              colSpec       (nth 0 colRes)
+                              layColorCache (nth 1 colRes)
+                              origRgb       (if colSpec (nth 1 colSpec) nil))
+                      )
+                    )
                     (if origRgb
-                      (if (setq hit (assoc origRgb lookup))
+                      (if (setq row (_R2L:LookupRowWithTolerance origRgb lookup labLookup rgbTol))
                         (progn
                           (if (and (null xdRgb) (or inBlkName (= eType "REGION")))
                             (_R2L:SetOrigRgbXData e origRgb)
@@ -4453,7 +6443,6 @@
                           (setq regRole   (if (= eType "REGION")
                                             (_R2L:DetectRegionRole e inBlkName blkLayU)
                                             nil)
-                                row       (cdr hit)
                                 targetLay (nth 0 row)
                                 ok        (vl-catch-all-apply
                                             '_R2L:AssignLayerAndColorByLayer
@@ -4502,7 +6491,7 @@
             )
           )
 
-          (defun _ProcessInsertAttribs (insEnt / insEd subEnt subEd subType)
+          (defun _ProcessInsertAttribs (insEnt parentCol parentLayCol / insEd subEnt subEd subType)
             (setq insEd (entget insEnt))
             (if (and insEd (= (cdr (assoc 66 insEd)) 1))
               (progn
@@ -4512,7 +6501,7 @@
                             (setq subType (cdr (assoc 0 subEd)))
                             (/= subType "SEQEND"))
                   (if (= subType "ATTRIB")
-                    (_ProcessSingleEntity subEnt nil nil)
+                    (_ProcessSingleEntity subEnt nil nil parentCol parentLayCol)
                   )
                   (setq subEnt (entnext subEnt))
                 )
@@ -4520,7 +6509,9 @@
             )
           )
 
-          (defun _ProcessBlockDef (bName blkLayU / key blkDef blkEnt subEnt subEd subType)
+          (defun _ProcessBlockDef (bName blkLayU parentCol parentLayCol /
+                                   key blkDef blkEnt subEnt subEd subType subLay
+                                   subColRes subCol subLayRes subLayCol subInsObj subNm subEff)
             (if (and bName (= (type bName) 'STR) (> (strlen bName) 0)
                      blocks (not (vl-catch-all-error-p blocks)))
               (progn
@@ -4539,7 +6530,30 @@
                               (setq subEd   (entget subEnt)
                                     subType (if subEd (cdr (assoc 0 subEd)) ""))
                               (if (and subEd (not (member subType '("VERTEX" "SEQEND" "ENDBLK"))))
-                                (_ProcessSingleEntity subEnt bName blkLayU)
+                                (if (= subType "INSERT")
+                                  (progn
+                                    (setq subLay    (if (cdr (assoc 8 subEd)) (cdr (assoc 8 subEd)) "0")
+                                          subColRes (_R2L:ResolveEntityEffectiveColor doc subEnt parentCol parentLayCol layColorCache)
+                                          subCol    (nth 0 subColRes)
+                                          layColorCache (nth 1 subColRes)
+                                          subLayRes (_R2L:GetLayerEffectiveColor doc subLay layColorCache)
+                                          subLayCol (nth 0 subLayRes)
+                                          layColorCache (nth 1 subLayRes)
+                                          subNm     (cdr (assoc 2 subEd)))
+                                    (_ProcessBlockDef subNm blkLayU subCol (if (= (strcase subLay) "0") parentLayCol subLayCol))
+                                    (setq subInsObj (vl-catch-all-apply 'vlax-ename->vla-object (list subEnt)))
+                                    (if (and subInsObj (not (vl-catch-all-error-p subInsObj))
+                                             (vlax-property-available-p subInsObj 'EffectiveName))
+                                      (progn
+                                        (setq subEff (vl-catch-all-apply 'vla-get-EffectiveName (list subInsObj)))
+                                        (if (and subEff (not (vl-catch-all-error-p subEff)))
+                                          (_ProcessBlockDef subEff blkLayU subCol (if (= (strcase subLay) "0") parentLayCol subLayCol))
+                                        )
+                                      )
+                                    )
+                                  )
+                                  (_ProcessSingleEntity subEnt bName blkLayU parentCol parentLayCol)
+                                )
                               )
                               (setq subEnt (entnext subEnt))
                             )
@@ -4564,27 +6578,33 @@
                 (if ed
                   (progn
                     (setq blkLayU (strcase (if (cdr (assoc 8 ed)) (cdr (assoc 8 ed)) "")))
-                    (_ProcessSingleEntity ent nil blkLayU)
                     (if (and includeBlocks (= (cdr (assoc 0 ed)) "INSERT"))
                       (progn
+                        (setq insColRes     (_R2L:ResolveEntityEffectiveColor doc ent nil nil layColorCache)
+                              insCol        (nth 0 insColRes)
+                              layColorCache (nth 1 insColRes)
+                              insLayRes     (_R2L:GetLayerEffectiveColor doc (if (cdr (assoc 8 ed)) (cdr (assoc 8 ed)) "0") layColorCache)
+                              insLay        (nth 0 insLayRes)
+                              layColorCache (nth 1 insLayRes))
                         ;; If this INSERT carries an A2B R2L cache signature, invalidate it so next A2B re-syncs cleanly
                         (if (_R2L:GetSyncSigXData ent)
                           (_R2L:SetSyncSigXData ent "MANUAL_R2L")
                         )
-                        (_ProcessInsertAttribs ent)
+                        (_ProcessInsertAttribs ent insCol insLay)
                         (setq blkName (cdr (assoc 2 ed)))
-                        (_ProcessBlockDef blkName blkLayU)
+                        (_ProcessBlockDef blkName blkLayU insCol insLay)
                         (setq vlaIns (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
                         (if (and vlaIns (not (vl-catch-all-error-p vlaIns))
                                  (vlax-property-available-p vlaIns 'EffectiveName))
                           (progn
                             (setq effName (vl-catch-all-apply 'vla-get-EffectiveName (list vlaIns)))
                             (if (and effName (not (vl-catch-all-error-p effName)))
-                              (_ProcessBlockDef effName blkLayU)
+                              (_ProcessBlockDef effName blkLayU insCol insLay)
                             )
                           )
                         )
                       )
+                      (_ProcessSingleEntity ent nil blkLayU nil nil)
                     )
                   )
                 )
@@ -4751,7 +6771,8 @@
                            "")
                          "."))
           (princ (strcat "\n[R2L] Step 2 — Entities relayered   : "
-                         (itoa totalRelayered) " of " (itoa scannedCount) " scanned (" propsMode ")"
+                         (itoa totalRelayered) " of " (itoa scannedCount) " scanned (" propsMode
+                         (if (> rgbTol 0) (strcat ", Tol=" (itoa rgbTol)) "") ")"
                          (if (> (length modifiedBlockNames) 0)
                            (strcat " (" (itoa (length modifiedBlockNames)) " block definition(s) updated)")
                            "")

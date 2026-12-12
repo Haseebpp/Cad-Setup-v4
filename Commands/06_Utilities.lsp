@@ -191,7 +191,7 @@
 ;; CTRANS : Set Object Transparency (0 to 90, ByLayer, ByBlock)
 ;; Recursively applies transparency across nested blocks and sub-entities
 (defun c:CTRANS (/ *error* oldCmd ss val acadApp doc blocks
-                   processedBlocks blkDefCount nestedCount i ent obj
+                   processedBlocks blkDefCount nestedCount i ent obj atts
                    _SetObjTransparency _ProcessBlockDef)
   (setq oldCmd (getvar "CMDECHO"))
 

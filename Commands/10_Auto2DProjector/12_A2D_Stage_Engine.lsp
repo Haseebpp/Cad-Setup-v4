@@ -2361,7 +2361,8 @@
 (defun stage:stage-vla-selection (doc mspace allSelected /
                                   oldCmd oldOs oldLay jobList seedKw
                                   r2lDlgRes existMtRec existMtPlain existMtPos existMtH r2lPlaced
-                                  existCfgRec r2lStackPos
+                                  existCfgRec r2lStackPos jobR2lEntries jobR2lRows jobR2lSettings jobR2lTol
+                                  jobAfRes jobAfGen jobAfMerge jobAfBuilt
                                   job entVlaList rawName ownerHandle membersCsv obj
                                   decomp allTemp featData features asmBB minP maxP center3d
                                   vIdx vk sIdx secList secSpec secObjs nDet totalAsms)
@@ -2389,9 +2390,12 @@
 
   ;; Prompt RGB-to-Layer input ONCE before mutating drawing (Apply / Skip / Cancel)
   (setq r2lDlgRes
-    (if (fboundp '_R2L:ShowDialogEx)
-      (_R2L:ShowDialogEx 'STAGE existMtPlain nil)
-      'SKIP
+    (cond
+      ((fboundp '_R2L:ShowDialogForEnts)
+       (_R2L:ShowDialogForEnts 'STAGE existMtPlain nil allSelected))
+      ((fboundp '_R2L:ShowDialogEx)
+       (_R2L:ShowDialogEx 'STAGE existMtPlain nil))
+      (T 'SKIP)
     )
   )
 
@@ -2504,8 +2508,38 @@
             )
 
             ;; 5. Place editable RGB-to-Layer MText card stacked directly below Assembly Settings (if Apply)
+            (setq jobR2lRows nil)
             (if (and (listp r2lDlgRes) (fboundp 'a2d:r2l-spawn-mtext))
               (progn
+                (setq jobR2lRows     (nth 0 r2lDlgRes)
+                      jobR2lEntries  (nth 5 r2lDlgRes)
+                      jobR2lSettings (nth 6 r2lDlgRes)
+                      jobR2lTol      (if (fboundp '_R2L:SettingGet)
+                                       (_R2L:SettingGet jobR2lSettings "RGB_TOLERANCE" 0)
+                                       0))
+                (if (and (fboundp '_R2L:SettingGet)
+                         (_R2L:SettingGet jobR2lSettings "AUTO_FILL_MISSING" nil)
+                         (fboundp '_R2L:RunAutoFillScan)
+                         entVlaList)
+                  (progn
+                    (setq jobAfRes (_R2L:RunAutoFillScan
+                                     doc entVlaList (nth 1 r2lDlgRes) jobR2lRows
+                                     (mapcar '(lambda (r) (strcase (nth 0 r))) jobR2lRows)
+                                     T T T jobR2lTol)
+                          jobAfGen (nth 0 jobAfRes))
+                    (if jobAfGen
+                      (progn
+                        (setq jobR2lEntries (_R2L:AppendRowsToEntries jobR2lEntries jobAfGen)
+                              jobAfMerge    (if (and (numberp jobR2lTol) (> jobR2lTol 0) (fboundp '_R2L:MergeEntriesByTolerance))
+                                              (_R2L:MergeEntriesByTolerance jobR2lEntries jobR2lTol)
+                                              (list jobR2lEntries 0))
+                              jobR2lEntries (nth 0 jobAfMerge)
+                              jobAfBuilt    (_R2L:BuildTables jobR2lEntries)
+                              jobR2lRows    (nth 0 jobAfBuilt))
+                      )
+                    )
+                  )
+                )
                 (setq r2lStackPos
                   (cond
                     (existMtPos existMtPos)
@@ -2514,7 +2548,7 @@
                   )
                 )
                 (a2d:r2l-spawn-mtext doc mspace ownerHandle rawName membersCsv
-                  minP maxP center3d (nth 5 r2lDlgRes) (nth 6 r2lDlgRes) r2lStackPos existMtH)
+                  minP maxP center3d jobR2lEntries jobR2lSettings r2lStackPos existMtH)
                 (setq r2lPlaced (1+ r2lPlaced))
               )
             )
@@ -2525,7 +2559,7 @@
                            ", CFG MText" (if existCfgRec " (preserved)" "")
                            (cond
                              ((listp r2lDlgRes)
-                              (strcat ", R2L MText (" (itoa (length (nth 0 r2lDlgRes))) " layers)"))
+                              (strcat ", R2L MText (" (itoa (length jobR2lRows)) " layers)"))
                              (existMtRec ", R2L MText (preserved)")
                              (T ""))
                            "."))
@@ -2790,7 +2824,6 @@
     (princ)
   )
 
-  (stage:recover-session doc T)
   (stage:recover-session doc T)
   (a2d:begin-auto-cfg)
   (setq autoActive T)
@@ -3554,7 +3587,7 @@
   (setq builtU (mapcar 'strcase builtHandles))
   (vl-sort rawGizmos
     (function
-      (lambda (a b / ma mb ha hb exA exB rA rB nA nB hA hB)
+      (lambda (a b / ma mb ha hb exA exB rA rB nA nB hnA hnB)
         (setq ma  (cdr (assoc 'meta a))
               mb  (cdr (assoc 'meta b))
               ha  (strcase (if (cdr (assoc 'handle a)) (cdr (assoc 'handle a)) ""))
@@ -3563,8 +3596,8 @@
               exB (if (member hb builtU) 0 1)
               nA  (stage:parse-code-num (cdr (assoc 'code ma)))
               nB  (stage:parse-code-num (cdr (assoc 'code mb)))
-              hA  (stage:hex-to-num ha)
-              hB  (stage:hex-to-num hb))
+              hnA (stage:hex-to-num ha)
+              hnB (stage:hex-to-num hb))
         (if viewModeP
           (progn
             (setq rA (stage:view-canonical-rank (cdr (assoc 'view-key ma)))
@@ -3573,13 +3606,13 @@
               ((/= rA rB)   (< rA rB))
               ((/= exA exB) (< exA exB))
               ((/= nA nB)   (< nA nB))
-              (T            (< hA hB))
+              (T            (< hnA hnB))
             )
           )
           (cond
             ((/= exA exB) (< exA exB))
             ((/= nA nB)   (< nA nB))
-            (T            (< hA hB))
+            (T            (< hnA hnB))
           )
         )
       )

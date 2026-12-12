@@ -3,23 +3,32 @@
     Static & compilation health verifier for Cad-Setup-v4.
 
 .DESCRIPTION
-    Runs 6 automated verification checks without modifying any repository files:
+    Runs automated verification checks without modifying any repository files:
       1. AutoLISP syntax check (balanced parentheses, strings, block comments)
       2. Duplicate c:* AutoCAD command check
       3. Alias integrity check (all c:* calls in Commands\99_Aliases.lsp resolve)
       4. Nested defun localization check (no accidental global-leaking nested defuns)
       5. Resource integrity check (DCLs, Databases, config/settings.lsp, .pat files)
-      6. .NET 10 single-file build smoke test for all DotNet\DotNet_*.cs modules
+      6. Command index drift check (docs\COMMANDS.md matches Generate-CommandIndex.ps1)
+      7. .NET 10 single-file build smoke test for all DotNet\DotNet_*.cs modules
+      8. (Optional, -RunAcCore) Headless AutoCAD accoreconsole.exe integration tests
 
 .PARAMETER SkipDotNet
-    Skip Check 6 (.NET build smoke test) for ultra-fast LISP-only verification.
+    Skip Check 7 (.NET build smoke test) for ultra-fast LISP-only verification.
+
+.PARAMETER RunAcCore
+    Also run Check 8 (tests\Run-AcCoreTests.ps1 using headless accoreconsole.exe).
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\setup\Verify-CadSetup.ps1
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\setup\Verify-CadSetup.ps1 -RunAcCore
 #>
 [CmdletBinding()]
 param(
-    [switch]$SkipDotNet
+    [switch]$SkipDotNet,
+    [switch]$RunAcCore
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,7 +54,7 @@ $lspFiles = Get-ChildItem -Path $repoRoot -Recurse -Filter '*.lsp' | Where-Objec
 # ----------------------------------------------------------------------------
 # CHECK 1: AutoLISP Syntax (Parens, Strings, ;| ... |; Block Comments)
 # ----------------------------------------------------------------------------
-Write-Host "`n[1/6] Checking AutoLISP syntax across $($lspFiles.Count) file(s)..." -ForegroundColor Cyan
+Write-Host "`n[1/8] Checking AutoLISP syntax across $($lspFiles.Count) file(s)..." -ForegroundColor Cyan
 $syntaxErrors = 0
 foreach ($f in $lspFiles) {
     $rel = $f.FullName.Substring($repoRoot.Length + 1)
@@ -102,7 +111,7 @@ if ($syntaxErrors -eq 0) { Pass "All $($lspFiles.Count) LISP file(s) have balanc
 # ----------------------------------------------------------------------------
 # CHECK 2: Duplicate c:* Commands
 # ----------------------------------------------------------------------------
-Write-Host "`n[2/6] Checking for duplicate c:* AutoCAD commands..." -ForegroundColor Cyan
+Write-Host "`n[2/8] Checking for duplicate c:* AutoCAD commands..." -ForegroundColor Cyan
 $cmdMap = @{}
 $dupCmdCount = 0
 foreach ($f in $lspFiles) {
@@ -126,7 +135,7 @@ if ($dupCmdCount -eq 0) { Pass "$($cmdMap.Count) unique LISP c:* command(s) with
 # ----------------------------------------------------------------------------
 # CHECK 3: Alias Integrity (Commands\99_Aliases.lsp)
 # ----------------------------------------------------------------------------
-Write-Host "`n[3/6] Checking alias targets in Commands\99_Aliases.lsp..." -ForegroundColor Cyan
+Write-Host "`n[3/8] Checking alias targets in Commands\99_Aliases.lsp..." -ForegroundColor Cyan
 $aliasFile = Join-Path $repoRoot 'Commands\99_Aliases.lsp'
 $brokenAliases = 0
 if (-not (Test-Path $aliasFile)) {
@@ -156,7 +165,7 @@ if (-not (Test-Path $aliasFile)) {
 # ----------------------------------------------------------------------------
 # CHECK 4: Nested Defun Localization (Zero Accidental Global Leaks)
 # ----------------------------------------------------------------------------
-Write-Host "`n[4/6] Checking nested defun localization..." -ForegroundColor Cyan
+Write-Host "`n[4/8] Checking nested defun localization..." -ForegroundColor Cyan
 $leakCount = 0
 foreach ($f in $lspFiles) {
     $rel = $f.FullName.Substring($repoRoot.Length + 1)
@@ -201,7 +210,7 @@ if ($leakCount -eq 0) { Pass "All nested defuns are properly localized." }
 # ----------------------------------------------------------------------------
 # CHECK 5: Resource Integrity (Config, Patterns, Databases, DCL Dialogs)
 # ----------------------------------------------------------------------------
-Write-Host "`n[5/6] Checking required config, pattern, database, and UI resources..." -ForegroundColor Cyan
+Write-Host "`n[5/8] Checking required config, pattern, database, and UI resources..." -ForegroundColor Cyan
 $requiredPaths = @(
     'Autorun.lsp',
     'config\settings.lsp',
@@ -231,9 +240,25 @@ foreach ($rp in $requiredPaths) {
 if ($missingRes -eq 0) { Pass "All $($requiredPaths.Count) required resources are present." }
 
 # ----------------------------------------------------------------------------
-# CHECK 6: .NET 10 Single-File Build Smoke Test
+# CHECK 6: Command Index Drift Check (docs\COMMANDS.md)
 # ----------------------------------------------------------------------------
-Write-Host "`n[6/6] Checking .NET single-file plugin builds..." -ForegroundColor Cyan
+Write-Host "`n[6/8] Checking docs\COMMANDS.md freshness..." -ForegroundColor Cyan
+$genScript = Join-Path $PSScriptRoot 'Generate-CommandIndex.ps1'
+if (-not (Test-Path $genScript)) {
+    Fail "Missing setup\Generate-CommandIndex.ps1"
+} else {
+    $genOut = & $genScript -Check 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Fail "docs\COMMANDS.md is out of date. Run .\setup\Generate-CommandIndex.ps1"
+    } else {
+        Pass "docs\COMMANDS.md matches active LISP & .NET commands."
+    }
+}
+
+# ----------------------------------------------------------------------------
+# CHECK 7: .NET 10 Single-File Build Smoke Test
+# ----------------------------------------------------------------------------
+Write-Host "`n[7/8] Checking .NET single-file plugin builds..." -ForegroundColor Cyan
 if ($SkipDotNet) {
     Write-Host "  [SKIP] Skipped via -SkipDotNet." -ForegroundColor Yellow
 } else {
@@ -263,6 +288,26 @@ if ($SkipDotNet) {
         } finally {
             Pop-Location
             if (Test-Path $tmpOut) { Remove-Item $tmpOut -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+}
+
+# ----------------------------------------------------------------------------
+# CHECK 8: Headless AutoCAD Integration Tests (Optional: -RunAcCore)
+# ----------------------------------------------------------------------------
+Write-Host "`n[8/8] Headless AutoCAD integration tests (accoreconsole.exe)..." -ForegroundColor Cyan
+if (-not $RunAcCore) {
+    Write-Host "  [SKIP] Pass -RunAcCore to run live accoreconsole.exe tests." -ForegroundColor Yellow
+} else {
+    $acTestScript = Join-Path $repoRoot 'tests\Run-AcCoreTests.ps1'
+    if (-not (Test-Path $acTestScript)) {
+        Fail "Missing tests\Run-AcCoreTests.ps1"
+    } else {
+        & $acTestScript
+        if ($LASTEXITCODE -ne 0) {
+            Fail "Headless AutoCAD integration tests failed."
+        } else {
+            Pass "Headless AutoCAD integration tests passed."
         }
     }
 }

@@ -49,14 +49,15 @@ flowchart TD
 | [`Autorun.lsp`](../Autorun.lsp) | Entry Point | `LOAD-COMMAND-SUITES`, `RCS`, `DOTNET-BUILD` (`DNB`), `DOTNET-REBUILD`, `DOTNET-STATUS` |
 | [`AGENTS.md`](../AGENTS.md) | AI Context | High-signal rules, module map, contracts, and CAD gotchas for AI agents |
 | `config/` | Configuration & Assets | `settings.lsp`, `settings.local.lsp.example`, `patterns/{MARBLE2,ENDGRAIN}.pat` |
-| `setup/` | Install & Verify | `Install-CadSetup.ps1`, `Register-MButtonOrbit.ps1`, `Verify-CadSetup.ps1` |
+| `setup/` | Install & Verify | `Install-CadSetup.ps1`, `Register-MButtonOrbit.ps1`, `Generate-CommandIndex.ps1`, `Verify-CadSetup.ps1` |
+| `tests/` | Headless Tests | `Run-AcCoreTests.ps1` (AutoCAD `accoreconsole.exe` integration smoke tests) |
 | `templates/` | Boilerplate | `Command_Template.lsp` (Pattern A/B), `DotNet_Template.cs` |
-| `Core/` | Level 0 | `00_Init.lsp` (logging, repo path resolvers), `01_Undo-Manager.lsp` |
+| `Core/` | Level 0 | `00_Init.lsp` (`CAD-SETUP-DEBUG` + `.NET` sync, repo path resolvers), `01_Undo-Manager.lsp` |
 | `Helpers/` | Level 1 | `Help_ActiveX`, `Help_Geometry`, `Help_Graphics`, `Help_Layers`, `Help_Selection`, `Help_Strings` |
 | `Database/` | Level 2 (Pure Data) | `Db_Layers` (46 layers), `Db_RealisticLayers`, `Db_SysVars`, `Db_Presets`, `Db_Blocks` |
 | `Commands/` | Level 3 | `00_`–`12_` command suites, `03_Blocks/`, `10_Auto2DProjector/`, `99_Aliases.lsp` |
 | `UI/` | Level 4 | Static `.dcl` dialogs + `*-CTRL.lsp` controllers (`CAD-SETTINGS`, `BLOCK-PALETTE`, `GRID-GENERATOR`, `LAYER-SELECTOR`) |
-| `DotNet/` | Level 5 | `Directory.Build.props` + 7 `DotNet_*.cs` acceleration/native-API plugins |
+| `DotNet/` | Level 5 | `Directory.Build.props` + 8 `DotNet_*.cs` acceleration/native-API plugins (including `DotNet_UiHelpers.cs`) |
 
 ---
 

@@ -137,6 +137,18 @@ internal static class RefEditIbEngine
     private const string TempMarkerAppName = "CADSETUP_REFIB_TMP";
     private const string MissingRegSentinel = "__MISSING__";
 
+    private static void LogDebug(string context, System.Exception ex)
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("CADSETUP_DEBUG"), "1", StringComparison.Ordinal))
+            return;
+        try
+        {
+            CoreApp.DocumentManager.MdiActiveDocument?.Editor?.WriteMessage(
+                $"\n[IsolateBlock DEBUG] {context}: {ex.GetType().Name}: {ex.Message}");
+        }
+        catch { /* Intentional: avoid recursive failure if editor is unavailable. */ }
+    }
+
     private const int WM_KEYDOWN = 0x0100;
     private const int WM_LBUTTONUP = 0x0202;
     private const int WM_LBUTTONDBLCLK = 0x0203;
@@ -271,7 +283,7 @@ internal static class RefEditIbEngine
                 sb.Append('}');
             }
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("CapturePromptKeywords", ex); }
         _promptKind = kind;
         _promptMsg = sb.ToString();
         _promptSeq++;
@@ -307,7 +319,7 @@ internal static class RefEditIbEngine
             ed.PromptingForSelection += OnPromptSelection;
             ed.PromptingForString += OnPromptString;
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("AttachPromptTrackers", ex); }
     }
 
     private static void DetachPromptTracker(Document doc)
@@ -322,7 +334,7 @@ internal static class RefEditIbEngine
             ed.PromptingForSelection -= OnPromptSelection;
             ed.PromptingForString -= OnPromptString;
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("DetachPromptTrackers", ex); }
     }
 
     #endregion
@@ -519,7 +531,7 @@ internal static class RefEditIbEngine
         {
             clickWcs = ed.PointToWorld(clientPt, vpNum);
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("OnDoubleClick.PointToWorld", ex); }
 
         var implied = ed.SelectImplied();
         if (implied.Status == PromptStatus.OK && implied.Value is { Count: > 0 })
@@ -608,7 +620,8 @@ internal static class RefEditIbEngine
 
         if (isDrillIn)
         {
-            try { ed.SetImpliedSelection(Array.Empty<ObjectId>()); } catch { }
+            try { ed.SetImpliedSelection(Array.Empty<ObjectId>()); }
+            catch { /* Intentional: implied selection may be unavailable mid-command. */ }
             doc.SendStringToExecute("IB ", true, false, false);
             return;
         }
@@ -620,9 +633,10 @@ internal static class RefEditIbEngine
             if (!blkId.IsNull || otherEnt)
                 return;
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("OnDoubleClick.ClassifyWorkingEntity", ex); }
 
-        try { ed.SetImpliedSelection(Array.Empty<ObjectId>()); } catch { }
+        try { ed.SetImpliedSelection(Array.Empty<ObjectId>()); }
+        catch { /* Intentional: implied selection may be unavailable mid-command. */ }
         doc.SendStringToExecute("UN ", true, false, false);
     }
 
@@ -688,7 +702,7 @@ internal static class RefEditIbEngine
             }
             tr.Commit();
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("ClassifyWorkingEntityUnderCursor", ex); }
     }
 
     #endregion
@@ -733,7 +747,8 @@ internal static class RefEditIbEngine
             if (implied.Status == PromptStatus.OK && implied.Value is { Count: > 0 })
             {
                 var blockIds = FilterBlockRefs(db, implied.Value.GetObjectIds());
-                try { ed.SetImpliedSelection(Array.Empty<ObjectId>()); } catch { }
+                try { ed.SetImpliedSelection(Array.Empty<ObjectId>()); }
+                catch { /* Intentional: clearing pre-selection is best-effort. */ }
 
                 if (blockIds.Count == 1)
                 {
@@ -953,7 +968,8 @@ internal static class RefEditIbEngine
 
             if (sess.PendingRestoreDbmod)
             {
-                try { doc.PopDbmod(); } catch { }
+                try { doc.PopDbmod(); }
+                catch { /* Intentional: PopDbmod throws if no matching PushDbmod is active. */ }
                 sess.PendingRestoreDbmod = false;
             }
 
@@ -976,7 +992,8 @@ internal static class RefEditIbEngine
 
         if (sess.PendingRestoreDbmod)
         {
-            try { doc.PopDbmod(); } catch { }
+            try { doc.PopDbmod(); }
+            catch { /* Intentional: PopDbmod throws if no matching PushDbmod is active. */ }
             sess.PendingRestoreDbmod = false;
         }
 
@@ -1227,7 +1244,7 @@ internal static class RefEditIbEngine
             }
             tr.Commit();
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("EnsureNonEmptyWorkingPick", ex); }
     }
 
     private static bool InspectPickedBlock(
@@ -1464,7 +1481,8 @@ internal static class RefEditIbEngine
         }
 
         ObjectId originChildRefId = ObjectId.Null;
-        try { originChildRefId = lt.OriginObject(pickedChildWorkId); } catch { }
+        try { originChildRefId = lt.OriginObject(pickedChildWorkId); }
+        catch { /* Intentional: newly added work-set entities have no OriginObject. */ }
 
         var preExisting = new HashSet<ObjectId>();
         if (originChildRefId.IsNull && tr.GetObject(parentFrame.BtrId, OpenMode.ForRead) is BlockTableRecord parentBtr)
@@ -1488,7 +1506,7 @@ internal static class RefEditIbEngine
             {
                 effectivePickWcs = ComputeSamplePointOnBlockRefWcs(childWorkBr, tr);
             }
-            catch { }
+            catch (System.Exception ex) { LogDebug("PrepareNestedDrillIn.SamplePoint", ex); }
         }
 
         pending = new PendingRefEditTransition
@@ -1569,7 +1587,7 @@ internal static class RefEditIbEngine
                     CoreApp.SetSystemVariable("XFADECTL", 50);
             }
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("ApplyRefEditFade.SetXfadeCtl", ex); }
 
         try
         {
@@ -1585,7 +1603,7 @@ internal static class RefEditIbEngine
                 }
             }
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("ApplyRefEditFade.SetLockObjectsReg", ex); }
     }
 
     private static void RestoreSysVars(RefEditIbSession sess)
@@ -1598,7 +1616,7 @@ internal static class RefEditIbEngine
                 sess.SavedXfadeCtl = null;
             }
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("RestoreRefEditFade.XfadeCtl", ex); }
 
         try
         {
@@ -1619,7 +1637,7 @@ internal static class RefEditIbEngine
                 sess.SavedLockObjectsReg = null;
             }
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("RestoreRefEditFade.LockObjectsReg", ex); }
     }
 
     private static string? GetRefeditDialogRegSubKey()
@@ -1752,7 +1770,8 @@ internal static class RefEditIbEngine
 
                 if (ent is BlockReference childBr)
                 {
-                    try { childBoxes.Add(childBr.GeometricExtents); } catch { }
+                    try { childBoxes.Add(childBr.GeometricExtents); }
+                    catch { /* Intentional: empty block references throw eNullExtents. */ }
                     continue;
                 }
 
@@ -1827,7 +1846,7 @@ internal static class RefEditIbEngine
                 sess.Document.TransactionManager.QueueForGraphicsFlush();
                 sess.Document.Editor.UpdateScreen();
             }
-            catch { }
+            catch { /* Intentional: graphics flush is best-effort. */ }
         }
     }
 
@@ -1844,7 +1863,7 @@ internal static class RefEditIbEngine
                 var ltId = CoreApp.LongTransactionManager.CurrentLongTransactionFor(sess.Document);
                 if (!ltId.IsNull) lt = tr.GetObject(ltId, OpenMode.ForRead) as LongTransaction;
             }
-            catch { }
+            catch (System.Exception ex) { LogDebug("GetWorkingSetIds.LongTransaction", ex); }
 
             foreach (ObjectId id in space)
             {
@@ -1983,7 +2002,8 @@ internal static class RefEditIbEngine
             if (id.IsNull || id.IsErased) continue;
             if (tr.GetObject(id, OpenMode.ForRead) is BlockReference childBr)
             {
-                try { childBoxes.Add(childBr.GeometricExtents); } catch { }
+                try { childBoxes.Add(childBr.GeometricExtents); }
+                catch { /* Intentional: empty block references throw eNullExtents. */ }
             }
         }
 
@@ -2054,7 +2074,7 @@ internal static class RefEditIbEngine
                         ClassifyLocalPoint(curve.StartPoint);
                     }
                 }
-                catch { }
+                catch { /* Intentional: degenerate curves may fail StartPoint/parameter queries. */ }
             }
             else if (ent is Hatch hatch)
             {
@@ -2126,7 +2146,7 @@ internal static class RefEditIbEngine
                         mid = curve.StartParam + Math.Min(0.5, 0.5 * (pl.EndParam - pl.StartParam));
                     return curve.GetPointAtParameter(mid).TransformBy(xform);
                 }
-                catch { }
+                catch { /* Intentional: degenerate curves may fail GetPointAtParameter. */ }
             }
             else if (sub is BlockReference childBr)
             {
@@ -2200,7 +2220,7 @@ internal static class RefEditIbEngine
                 }
             }
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("SampleEntityPoints.HatchLoops", ex); }
 
         if (pts.Count == 0)
         {
@@ -2342,7 +2362,7 @@ internal static class RefEditIbEngine
                         causes.Add("The block is clipped (XCLIP/CLIP). Pick points inside the hidden part are ignored by -REFEDIT.");
                     }
                 }
-                catch { }
+                catch (System.Exception ex) { LogDebug("BuildFailureReport.XClipCheck", ex); }
             }
 
             if (!target.BtrId.IsNull && !target.BtrId.IsErased &&
@@ -2437,7 +2457,7 @@ internal static class RefEditIbEngine
             if (tr.GetObject(ltId, OpenMode.ForRead) is LongTransaction lt)
                 return lt.WorkSetHas(entId, true);
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("IsInActiveWorkSet", ex); }
         return false;
     }
 
@@ -2451,7 +2471,7 @@ internal static class RefEditIbEngine
             if ((attr & FileAttributes.ReadOnly) != 0)
                 return true;
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("IsFileReadOnly", ex); }
         return false;
     }
 

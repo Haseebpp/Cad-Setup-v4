@@ -44,6 +44,18 @@ public class A2dEngineCommands
     internal const string TempDebrisXrecName = "A2D_TEMP_DEBRIS";
     internal const string TempWorkLayerName  = "_A2D_TEMP_WORK";
 
+    private static void LogDebug(string context, System.Exception ex)
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("CADSETUP_DEBUG"), "1", StringComparison.Ordinal))
+            return;
+        try
+        {
+            CoreApp.DocumentManager.MdiActiveDocument?.Editor?.WriteMessage(
+                $"\n[A2dEngine DEBUG] {context}: {ex.GetType().Name}: {ex.Message}");
+        }
+        catch { /* Intentional: avoid recursive failure if editor is unavailable. */ }
+    }
+
     // ======================================================================
     // LISP API 1: Native ACIS Solid Pre-Validation (Zero 0xC0000005 Slivers)
     // (CadSetup:A2dFilterValidSolids handleList) -> (validHandles skippedCount)
@@ -310,7 +322,7 @@ public class A2dEngineCommands
                     ent.Layer = "0";
                     ent.Linetype = "ByLayer";
                 }
-                catch { }
+                catch (System.Exception ex) { LogDebug("ColorizeSolprof.ResetProps", ex); }
 
                 if (solidInfos.Count == 0) continue;
 
@@ -375,7 +387,7 @@ public class A2dEngineCommands
                         ent.Color = bestColor;
                         colored++;
                     }
-                    catch { }
+                    catch (System.Exception ex) { LogDebug("ColorizeSolprof.SetColor", ex); }
                 }
             }
 
@@ -693,7 +705,7 @@ public class A2dEngineCommands
                         swept++;
                     }
                 }
-                catch { }
+                catch (System.Exception ex) { LogDebug("SweepTempDebris.EraseEnt", ex); }
             }
 
             // Collect any leaked _A2D_SCRATCH_* layout names inside read transaction,
@@ -723,7 +735,7 @@ public class A2dEngineCommands
                         lm.DeleteLayout(sn);
                         swept++;
                     }
-                    catch { }
+                    catch (System.Exception ex) { LogDebug("SweepTempDebris.DeleteLayout", ex); }
                 }
             }
         }
@@ -858,10 +870,10 @@ public class A2dEngineCommands
                         px = cx; py = cy; pw = cw;
                     }
                 }
-                catch { }
+                catch (System.Exception ex) { LogDebug("SampleBrepEdges.Edge", ex); }
             }
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("SampleBrepEdges.Brep", ex); }
 
         return new ProjectedSolidEdges(col, minX, minY, maxX, maxY, minW, maxW, segments);
     }
@@ -955,7 +967,7 @@ public class A2dEngineCommands
                         unwrapped?.Dispose();
                     }
                 }
-                catch { }
+                catch (System.Exception ex) { LogDebug("ProjectFaceSilhouettes.Face", ex); }
             }
         }
         catch
@@ -1008,7 +1020,7 @@ public class A2dEngineCommands
                     if (chain.Count >= 2)
                         edgeChains.Add(chain);
                 }
-                catch { }
+                catch (System.Exception ex) { LogDebug("ProjectFaceSilhouettes.EdgeChain", ex); }
             }
 
             if (edgeChains.Count == 0) continue;
@@ -1094,7 +1106,7 @@ public class A2dEngineCommands
                         pts.Add(new Point2d(tp.X, tp.Y));
                     }
                 }
-                catch { }
+                catch (System.Exception ex) { LogDebug("SampleCurve2d", ex); }
             }
         }
         return pts;
@@ -1139,7 +1151,7 @@ public class A2dEngineCommands
                     if (!c1.IsNull && TryGetRegionArea(c1, out double ia) && ia > 0.85 * regs[i].area)
                         d++;
                 }
-                catch { }
+                catch (System.Exception ex) { LogDebug("ComputeNestingDepth.BoolIntersect", ex); }
             }
             depths[i] = d;
             if (d > maxDepth) maxDepth = d;
@@ -1160,7 +1172,8 @@ public class A2dEngineCommands
                 {
                     if (acc is not null && !acc.IsNull)
                     {
-                        try { acc.BooleanOperation(BooleanOperationType.BoolSubtract, cur); } catch { }
+                        try { acc.BooleanOperation(BooleanOperationType.BoolSubtract, cur); }
+                        catch (System.Exception ex) { LogDebug("BuildRegionParity.BoolSubtract", ex); }
                     }
                     cur.Dispose();
                 }
@@ -1347,7 +1360,7 @@ public class A2dEngineCommands
                 }
                 return pts;
             }
-            catch { }
+            catch (System.Exception ex) { LogDebug("SampleProjectedCurve", ex); }
         }
         if (TryGetExtents(ent, out Extents3d bb))
         {
@@ -1594,7 +1607,7 @@ public class A2dEngineCommands
                 tr.AddNewlyCreatedDBObject(xrec, true);
             }
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("TagTempDebris.WriteXrecord", ex); }
     }
 
     private static bool HasTempDebrisTag(Transaction tr, Entity ent)

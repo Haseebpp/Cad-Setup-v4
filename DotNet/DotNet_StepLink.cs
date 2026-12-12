@@ -48,6 +48,18 @@ public class StepLinkCommands
     private const string StepLinkXrecName = "A2D_STEP_LINK";
     private static int _importSequence;
 
+    private static void LogDebug(string context, System.Exception ex)
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("CADSETUP_DEBUG"), "1", StringComparison.Ordinal))
+            return;
+        try
+        {
+            CoreApp.DocumentManager.MdiActiveDocument?.Editor?.WriteMessage(
+                $"\n[StepLink DEBUG] {context}: {ex.GetType().Name}: {ex.Message}");
+        }
+        catch { /* Intentional: avoid recursive failure if editor is unavailable. */ }
+    }
+
     private const string DefaultCadFilter =
         "STEP Files (*.stp;*.step)|*.stp;*.step|" +
         "All Supported 3D CAD (*.stp;*.step;*.iges;*.igs;*.sat;*.sldprt;*.sldasm;*.ipt;*.iam)|" +
@@ -566,7 +578,8 @@ public class StepLinkCommands
         // Allow up to 10 minutes for very large STEP assemblies
         if (!proc.WaitForExit(600_000))
         {
-            try { proc.Kill(entireProcessTree: true); } catch { }
+            try { proc.Kill(entireProcessTree: true); }
+            catch { /* Intentional: process may have exited right before Kill. */ }
             errorMsg = "STEP translation timed out after 10 minutes.";
             return false;
         }
@@ -595,7 +608,7 @@ public class StepLinkCommands
                 if (File.Exists(candidate)) return candidate;
             }
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("ResolveTranslatorExePath.MainModule", ex); }
 
         // 2. Environment variable override
         string? envDir = Environment.GetEnvironmentVariable("CADSETUP_ACAD_DIR");
@@ -620,7 +633,7 @@ public class StepLinkCommands
                 }
             }
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("ResolveTranslatorExePath.ProgramFilesScan", ex); }
 
         return null;
     }
@@ -751,7 +764,7 @@ public class StepLinkCommands
                     return;
                 }
             }
-            catch { }
+            catch (System.Exception ex) { LogDebug("SetInitialDir.FromHint", ex); }
         }
 
         // Fall back to active DWG's folder if saved, else My Documents
@@ -769,7 +782,7 @@ public class StepLinkCommands
                 }
             }
         }
-        catch { }
+        catch (System.Exception ex) { LogDebug("SetInitialDir.FromDwg", ex); }
 
         string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         if (Directory.Exists(docs))
@@ -803,6 +816,6 @@ public class StepLinkCommands
             if (Directory.Exists(path))
                 Directory.Delete(path, recursive: true);
         }
-        catch { }
+        catch { /* Intentional: best-effort temp directory cleanup. */ }
     }
 }

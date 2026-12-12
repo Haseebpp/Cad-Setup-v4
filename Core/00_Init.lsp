@@ -1,13 +1,15 @@
 ;;; ==========================================================================
-;;; 00_Init.lsp - Core Environment Initialization & Logging Utilities
-;;; Layer: Core (Level 0)
+;;; 00_Init.lsp - Core Environment Initialization, Diagnostics & Path Resolvers
+;;; Layer   : Core (Level 0)
+;;; Exports : stringp, symbolp, fboundp, CadSetup:ResolveRepoFile,
+;;;           CadSetup:ResolveUiPath, CadSetup:SyncDotNetDebug
+;;; Commands: CAD-SETUP-DEBUG (CS-DEBUG)
 ;;; ==========================================================================
 
 (vl-load-com)
 
-
 ;; ===========================================================================
-;; CONSOLE LOGGING & DIAGNOSTIC UTILITIES
+;; DIAGNOSTIC VERBOSITY TOGGLE (SYNCS WITH .NET CADSETUP_DEBUG)
 ;; ===========================================================================
 
 ;; Global diagnostic verbosity switch (default: quiet/silent)
@@ -15,38 +17,20 @@
   (setq *CadSetup-Debug* nil)
 )
 
-(defun CadSetup:Log (msg)
-  (if msg (princ (strcat "\n[CadSetup] " msg)))
-  (princ)
-)
-
-(defun CadSetup:LogSuccess (msg)
-  (if msg (princ (strcat "\n[CadSetup OK] " msg)))
-  (princ)
-)
-
-(defun CadSetup:LogWarn (msg)
-  (if msg (princ (strcat "\n[CadSetup WARN]: " msg)))
-  (princ)
-)
-
-(defun CadSetup:LogError (msg)
-  (if msg (princ (strcat "\n[CadSetup ERR]: " msg)))
-  (princ)
-)
-
-(defun CadSetup:LogDebug (msg)
-  (if (and *CadSetup-Debug* msg)
-    (princ (strcat "\n[CadSetup DEBUG] " msg))
+;; Syncs AutoLISP *CadSetup-Debug* to the .NET process-wide CADSETUP_DEBUG flag
+(defun CadSetup:SyncDotNetDebug ()
+  (if (fboundp 'CadSetup:NetSetDebug)
+    (vl-catch-all-apply 'CadSetup:NetSetDebug (list (if *CadSetup-Debug* 1 0)))
   )
   (princ)
 )
 
-;; Command to toggle diagnostic verbosity
+;; Command to toggle diagnostic verbosity across AutoLISP and .NET modules
 (defun c:CAD-SETUP-DEBUG ()
   (setq *CadSetup-Debug* (not *CadSetup-Debug*))
+  (CadSetup:SyncDotNetDebug)
   (if *CadSetup-Debug*
-    (princ "\n[CadSetup DEBUG]: Diagnostic mode enabled (verbose logging ON).")
+    (princ "\n[CadSetup DEBUG]: Diagnostic mode enabled (AutoLISP + .NET verbose logging ON).")
     (princ "\n[CadSetup DEBUG]: Diagnostic mode disabled (quiet logging ON).")
   )
   (princ)
@@ -54,10 +38,9 @@
 (defun c:CS-DEBUG () (c:CAD-SETUP-DEBUG))
 
 ;; ===========================================================================
-;; ENVIRONMENT & CAPABILITY CHECKS
+;; AUTOLISP COMPATIBILITY & REPOSITORY PATH RESOLVERS
 ;; ===========================================================================
 
-;; AutoLISP compatibility utility for stringp, symbolp and fboundp
 (defun stringp (val)
   (= (type val) 'STR)
 )
@@ -91,26 +74,6 @@
 ;; Resolves a DCL or UI resource inside UI/.
 (defun CadSetup:ResolveUiPath (fileName)
   (CadSetup:ResolveRepoFile "UI" fileName)
-)
-
-(defun CadSetup:CheckEnvironment ( / acadApp doc )
-  (setq acadApp (vlax-get-acad-object))
-  (if (null acadApp)
-    (progn
-      (CadSetup:LogError "AutoCAD COM automation server could not be reached.")
-      nil
-    )
-    (progn
-      (setq doc (vla-get-activedocument acadApp))
-      (if (null doc)
-        (progn
-          (CadSetup:LogWarn "No active drawing document open.")
-          nil
-        )
-        T
-      )
-    )
-  )
 )
 
 (if *CadSetup-Debug*

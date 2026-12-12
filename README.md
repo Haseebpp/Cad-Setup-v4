@@ -14,7 +14,7 @@ Built on a 6-layer horizontal architecture combining **AutoLISP / Visual LISP**,
 - **High-Velocity Drafting Keys & Macros:** Single-key layer memory (`0`–`8`, `-`, `/`), left-hand command aliases (`99_Aliases.lsp`), smart step-out/cascade exit (`UN` / `UNA`), and safe RefEdit/KB saves (`QS`, `SVC`).
 - **Hierarchical In-Place Block Editing:** SketchUp-style nested `-REFEDIT` navigation (`IB`), non-RefEdit block editing (`KB`), instant group isolation (`GIS`/`GUN`), and zero-axis block transforms (`RB`, `RBH`, `RBV`).
 - **Auto2DProjector V4 (`Commands/10_Auto2DProjector/`):** Full 3D-to-2D projection, interactive 3D staging (`A2S`), live STEP file linking (`DotNet_StepLink`), RGB-to-Layer adaptive hatching (`RGB2LAYER` / `R2L`), ACIS sections, `XCLIP` details, auto-dimensioning, `MLEADER` rails, viewport sheet packing (`A2B`), and client-delivery cleanup (`A2D-CLEAN`).
-- **`.NET 10` Native Acceleration (`DotNet/`):** 7 single-file C# plugins compiled automatically when modified and loaded via timestamped `NETLOAD` assemblies.
+- **`.NET 10` Native Acceleration (`DotNet/`):** 8 single-file C# plugins compiled automatically when modified and loaded via timestamped `NETLOAD` assemblies (including native WinForms clipboard/editor helpers and `CAD-SETUP-DEBUG` diagnostic sync).
 
 ---
 
@@ -25,9 +25,10 @@ Cad-Setup-v4/
 ├── Autorun.lsp               # Master AutoCAD APPLOAD / Startup Suite entry point
 ├── AGENTS.md                 # High-signal context & rules for AI coding agents
 ├── config/                   # Centralized settings & tracked hatch patterns (.pat)
-├── setup/                    # Workstation installer, MBUTTONORBIT setup & verifier
+├── setup/                    # Workstation installer, command index generator & verifier
+├── tests/                    # Headless AutoCAD (accoreconsole.exe) integration tests
 ├── templates/                # Scaffolds for new LISP commands & .NET 10 plugins
-├── docs/                     # Architecture & developer guides
+├── docs/                     # Architecture, developer guide & auto-generated COMMANDS.md
 ├── Core/                     # Level 0: Logging, path resolvers, re-entrant Undo
 ├── Helpers/                  # Level 1: ActiveX, Geometry, Graphics, Layers, Selection, Strings
 ├── Database/                 # Level 2: Pure data dictionaries (layers, sysvars, presets, blocks)
@@ -76,7 +77,8 @@ Cad-Setup-v4/
 
 ## Verification & Documentation
 
-- **Health Check:** `powershell -ExecutionPolicy Bypass -File .\setup\Verify-CadSetup.ps1` (verifies LISP syntax, duplicate commands, alias targets, nested `defun` localization, required resources, and `.NET` builds).
+- **Health Check:** `powershell -ExecutionPolicy Bypass -File .\setup\Verify-CadSetup.ps1 -RunAcCore` (verifies LISP syntax, duplicate commands, alias targets, nested `defun` localization, required resources, `docs/COMMANDS.md` drift, `.NET` builds, and headless `accoreconsole.exe` integration tests).
+- **Full Command Reference:** [docs/COMMANDS.md](docs/COMMANDS.md) *(auto-generated via `setup/Generate-CommandIndex.ps1`)*
 - **Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **Developer Guide:** [docs/DEVELOPER-GUIDE.md](docs/DEVELOPER-GUIDE.md)
 - **AI Agent Context:** [AGENTS.md](AGENTS.md)

@@ -210,33 +210,18 @@
 )
 
 ;; _R2L:GetClipboardText - Reads plain text from Windows Clipboard.
-;; Primary: instant htmlfile COM object. Fallback: PowerShell Get-Clipboard if COM blocked.
-(defun _R2L:GetClipboardText ( / html parentWin clipData res htmlOk tmpClip wsh cmd rc )
-  (setq res nil htmlOk nil)
-  (setq html (vl-catch-all-apply 'vlax-create-object (list "htmlfile")))
-  (if (and html (not (vl-catch-all-error-p html)))
+;; Primary: native .NET Clipboard via DotNet_UiHelpers.cs (instant, zero COM).
+;; Fallback: PowerShell Get-Clipboard when running on LISP-only workstations.
+(defun _R2L:GetClipboardText ( / netRes res tmpClip wsh cmd rc )
+  (setq res nil)
+  (if (fboundp 'CadSetup:NetGetClipboardText)
     (progn
-      (setq parentWin (vl-catch-all-apply 'vlax-get-property (list html 'ParentWindow)))
-      (if (and parentWin (not (vl-catch-all-error-p parentWin)))
-        (progn
-          (setq clipData (vl-catch-all-apply 'vlax-get-property (list parentWin 'ClipboardData)))
-          (if (and clipData (not (vl-catch-all-error-p clipData)))
-            (progn
-              (setq htmlOk T)
-              (setq res (vl-catch-all-apply 'vlax-invoke-method (list clipData 'GetData "text")))
-              (if (vl-catch-all-error-p res) (setq res nil))
-              (vl-catch-all-apply 'vlax-release-object (list clipData))
-            )
-          )
-          (vl-catch-all-apply 'vlax-release-object (list parentWin))
-        )
+      (setq netRes (vl-catch-all-apply 'CadSetup:NetGetClipboardText nil))
+      (if (and (not (vl-catch-all-error-p netRes)) (= (type netRes) 'STR))
+        (setq res netRes)
       )
-      (vl-catch-all-apply 'vlax-release-object (list html))
     )
-  )
-
-  ;; Fallback ONLY if htmlfile COM is unavailable on this workstation
-  (if (not htmlOk)
+    ;; LISP-only fallback when DotNet_UiHelpers is not loaded
     (progn
       (setq tmpClip (_R2L:TrackTempFile (vl-filename-mktemp "r2l_clip_" nil ".txt"))
             wsh     (vl-catch-all-apply 'vlax-create-object (list "WScript.Shell")))
@@ -257,41 +242,52 @@
       (_R2L:DeleteTempFile tmpClip)
     )
   )
-
   (if (and res (= (type res) 'STR)) res nil)
 )
 
-;; _R2L:EditInNotepad - Opens text in Notepad synchronously, returns edited text
-(defun _R2L:EditInNotepad (initialText / tmpFile seedText wsh res newText)
-  (setq tmpFile (_R2L:TrackTempFile (vl-filename-mktemp "r2l_layers_" nil ".txt"))
-        newText nil)
+;; _R2L:EditInNotepad - Opens editable layer text in native .NET editor dialog (or Notepad fallback).
+(defun _R2L:EditInNotepad (initialText / seedText netRes tmpFile wsh res newText)
+  (setq newText nil)
   (setq seedText
     (if (and initialText (= (type initialText) 'STR) (> (strlen (vl-string-trim " \t\r\n" initialText)) 0))
       initialText
       (strcat
-        ";; Paste your layer definitions below, save (Ctrl+S), and close Notepad.\n"
+        ";; Paste your layer definitions below and click Apply (Ctrl+Enter).\n"
         ";; Accepted formats:\n"
         ";;   1) LISP rows: (\"LAYER-NAME\" ACI \"R,G,B\" \"LINETYPE\" LINEWEIGHT PLOT \"HATCH\" HSCALE HROT TRANSP LOCKED \"DESCRIPTION\")\n"
         ";;   2) Tab-spaced: LAYER-NAME<TAB>ACI<TAB>R,G,B<TAB>LINETYPE<TAB>LINEWEIGHT<TAB>PLOT<TAB>HATCH<TAB>HSCALE<TAB>HROT<TAB>TRANSP<TAB>LOCKED<TAB>DESCRIPTION\n\n"
       )
     )
   )
-  (if (and tmpFile (_R2L:WriteFileText tmpFile seedText))
+  (if (fboundp 'CadSetup:NetEditTextDialog)
     (progn
-      (setq wsh (vl-catch-all-apply 'vlax-create-object (list "WScript.Shell")))
-      (if (and wsh (not (vl-catch-all-error-p wsh)))
-        (progn
-          (setq res (vl-catch-all-apply
-                      'vlax-invoke-method
-                      (list wsh 'Run (strcat "notepad.exe \"" tmpFile "\"") 1 :vlax-true)))
-          (vl-catch-all-apply 'vlax-release-object (list wsh))
-          (if (not (vl-catch-all-error-p res))
-            (setq newText (_R2L:ReadFileText tmpFile))
-          )
-        )
-        (princ "\n[R2L] Error: Could not launch Notepad via WScript.Shell.")
+      (setq netRes (vl-catch-all-apply 'CadSetup:NetEditTextDialog
+                     (list "R2L - Edit Layer Mapping Table" seedText)))
+      (if (and (not (vl-catch-all-error-p netRes)) (= (type netRes) 'STR))
+        (setq newText netRes)
       )
-      (_R2L:DeleteTempFile tmpFile)
+    )
+    ;; LISP-only fallback when DotNet_UiHelpers is not loaded
+    (progn
+      (setq tmpFile (_R2L:TrackTempFile (vl-filename-mktemp "r2l_layers_" nil ".txt")))
+      (if (and tmpFile (_R2L:WriteFileText tmpFile seedText))
+        (progn
+          (setq wsh (vl-catch-all-apply 'vlax-create-object (list "WScript.Shell")))
+          (if (and wsh (not (vl-catch-all-error-p wsh)))
+            (progn
+              (setq res (vl-catch-all-apply
+                          'vlax-invoke-method
+                          (list wsh 'Run (strcat "notepad.exe \"" tmpFile "\"") 1 :vlax-true)))
+              (vl-catch-all-apply 'vlax-release-object (list wsh))
+              (if (not (vl-catch-all-error-p res))
+                (setq newText (_R2L:ReadFileText tmpFile))
+              )
+            )
+            (princ "\n[R2L] Error: Could not launch Notepad via WScript.Shell.")
+          )
+          (_R2L:DeleteTempFile tmpFile)
+        )
+      )
     )
   )
   newText

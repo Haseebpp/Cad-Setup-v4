@@ -368,8 +368,14 @@
                                        src modName modDir dll res)
   (setq count 0 errCount 0)
   (setq *CadSetup-DotNet-Status* "no modules")
-  (if (and (setq baseDir (CadSetup:GetDir))
-           (vl-file-directory-p (setq dnDir (strcat baseDir "\\DotNet"))))
+  (if (and (not forceAll) (boundp '*CadSetup-Skip-DotNet*) *CadSetup-Skip-DotNet*)
+    (progn
+      (setq *CadSetup-DotNet-Status* "skipped (headless/disabled)")
+      (list 0 0)
+    )
+    (progn
+      (if (and (setq baseDir (CadSetup:GetDir))
+               (vl-file-directory-p (setq dnDir (strcat baseDir "\\DotNet"))))
     (progn
       (setq binDir (strcat dnDir "\\bin"))
       (vl-mkdir binDir)
@@ -420,7 +426,9 @@
       )
     )
   )
-  (list count errCount)
+      (list count errCount)
+    )
+  )
 )
 
 ;; Banner Presentation: Clean, compact 4-line status summary
@@ -476,6 +484,7 @@
 
   ;; 6. DotNet Layer (Level 5: compiled C# commands, built only when changed)
   (setq res6 (CadSetup:LoadDotNet nil))
+  (if (fboundp 'CadSetup:SyncDotNetDebug) (CadSetup:SyncDotNetDebug))
 
   (setq totalLoaded (+ (car res1) (car res2) (car res3) (car res4) (car res5) (car res6)))
   (setq totalErrors (+ (cadr res1) (cadr res2) (cadr res3) (cadr res4) (cadr res5) (cadr res6)))

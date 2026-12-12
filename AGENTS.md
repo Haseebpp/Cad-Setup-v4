@@ -6,9 +6,9 @@ High-signal architecture, conventions, and CAD gotchas for AI agents working in 
 **Cad-Setup-v4** is an all-in-one AutoCAD architectural/joinery drafting automation suite written in:
 - **AutoLISP / Visual LISP (`*.lsp`)**: 62 active runtime modules across 6 tiers (`334` commands).
 - **DCL (`*.dcl`)**: 5 static dialog definitions (`UI/` and `Commands/10_Auto2DProjector/UI/`).
-- **C# .NET 10 (`DotNet/DotNet_*.cs`)**: 7 single-file AutoCAD managed plugins compiled on demand via `dotnet build` (no `.csproj`).
+- **C# .NET 10 (`DotNet/DotNet_*.cs`)**: 8 single-file AutoCAD managed plugins compiled on demand via `dotnet build` (no `.csproj`).
 - **CSV (`Commands/10_Auto2DProjector/Config/*.csv`)**: Excel-editable configuration tables for Auto2DProjector.
-- **PowerShell 5.1 (`setup/*.ps1`)**: Workstation installer, `MBUTTONORBIT` registry setup, and automated static/build verifier.
+- **PowerShell 5.1 (`setup/*.ps1`, `tests/*.ps1`)**: Workstation installer, `MBUTTONORBIT` registry setup, command index generator, static/build verifier, and headless `accoreconsole.exe` integration tests.
 
 Target environment: **AutoCAD 2027 (.NET 10, `net10.0-windows`)** on Windows for the full suite; **AutoCAD 2020–2027** for pure-AutoLISP commands (or AutoCAD 2025–2026 via `net8.0-windows` override in `config/settings.local.lsp`).
 
@@ -17,7 +17,7 @@ Target environment: **AutoCAD 2027 (.NET 10, `net10.0-windows`)** on Windows for
 1. Discovers repo root dynamically via `(findfile "Autorun.lsp")`.
 2. Loads [`config/settings.lsp`](config/settings.lsp) and optional gitignored `config/settings.local.lsp`.
 3. Recursively loads `.lsp` files in **unified alphabetical order** (files and non-ignored subfolders sorted together by name; skips `_Archive`, `Config`, `Logs`, `UI`, `templates`, `tests`, `bin`, `obj`, and dot-folders) across **6 horizontal layers**:
-   - **Level 0 — `Core/`**: `00_Init.lsp` (logging, `CadSetup:ResolveRepoFile`, `CadSetup:ResolveUiPath`), `01_Undo-Manager.lsp` (re-entrant `CadSetup:UndoStart`/`UndoEnd`/`UndoReset`).
+   - **Level 0 — `Core/`**: `00_Init.lsp` (`CAD-SETUP-DEBUG` synced to `.NET` `CADSETUP_DEBUG`, `CadSetup:ResolveRepoFile`, `CadSetup:ResolveUiPath`), `01_Undo-Manager.lsp` (re-entrant `CadSetup:UndoStart`/`UndoEnd`/`UndoReset`).
    - **Level 1 — `Helpers/`**: `Help_ActiveX.lsp`, `Help_Geometry.lsp`, `Help_Graphics.lsp`, `Help_Layers.lsp`, `Help_Selection.lsp`, `Help_Strings.lsp`.
    - **Level 2 — `Database/`**: Pure data dictionaries only (`Db_Blocks.lsp`, `Db_Layers.lsp`, `Db_Presets.lsp`, `Db_RealisticLayers.lsp`, `Db_SysVars.lsp`).
    - **Level 3 — `Commands/`**:
@@ -42,6 +42,7 @@ Target environment: **AutoCAD 2027 (.NET 10, `net10.0-windows`)** on Windows for
 | `DotNet_MButtonOrbit.cs` | `MBUTTONORBIT-STATUS` (hooks `Shift+MiddleClick` pan/orbit via `MBUTTONORBIT`) | Runtime hook |
 | `DotNet_SaveCopy.cs` | `SAVEASCOPY` (`SVC` alias) | `Commands/12_Editor-Macros.lsp` |
 | `DotNet_StepLink.cs` | `CadSetup:StepPickFile`, `StepFileExists`, `StepReadLink`, `StepImportOrReplace` | `12_Stage/12a_A2D_Stage_Core_Step.lsp` |
+| `DotNet_UiHelpers.cs` | `CadSetup:NetGetClipboardText`, `NetSetClipboardText`, `NetEditTextDialog`, `NetSetDebug`, `NetGetDebug` | `Core/00_Init.lsp`, `13_RGBToLayer/13a_R2L_State_IO.lsp` |
 
 ## 4. Conventions & Rules
 1. **Naming Prefixes:**
@@ -63,9 +64,13 @@ Target environment: **AutoCAD 2027 (.NET 10, `net10.0-windows`)** on Windows for
 - **New .NET Command/Bridge:** Copy [`templates/DotNet_Template.cs`](templates/DotNet_Template.cs) to `DotNet/DotNet_<Name>.cs` and build/load via `DNB` (`DOTNET-BUILD`) in AutoCAD.
 - **Standalone Auto2DProjector:** `Commands/10_Auto2DProjector/` remains self-contained (`a2d:root-dir`, `Config/*.csv`, `UI/Auto2DProjector.dcl`, `A2D-RELOAD`); preserve its XRecord (`A2D_VIEW_META`, `A2D_STAGE_META`) and XData (`A2D_R2L_*`, `A2D_TEMP_DEBRIS`) contracts (`15_A2D_Client_Clean.lsp` strips all of them on `A2D-CLEAN`).
 
-## 6. Automated Verification
-Run after any LISP, DCL, config, or C# change:
+## 6. Automated Verification & Command Index
+After adding/renaming any LISP command or `.NET` export, regenerate [`docs/COMMANDS.md`](docs/COMMANDS.md):
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\setup\Verify-CadSetup.ps1
+powershell -ExecutionPolicy Bypass -File .\setup\Generate-CommandIndex.ps1
 ```
-(Add `-SkipDotNet` for fast LISP-only checks.)
+Run the verifier after any LISP, DCL, config, or C# change:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup\Verify-CadSetup.ps1 -RunAcCore
+```
+(Omit `-RunAcCore` to skip headless `accoreconsole.exe` tests; add `-SkipDotNet` for fast LISP-only checks.)

@@ -1,0 +1,25 @@
+# Cad-Setup-v4 Line Ending Policy (applies to newly added and edited files)
+* text=auto
+
+# Windows / AutoCAD source, dialog, build, script, and data files -> CRLF
+*.lsp   text eol=crlf
+*.dcl   text eol=crlf
+*.cs    text eol=crlf
+*.props text eol=crlf
+*.ps1   text eol=crlf
+*.pat   text eol=crlf
+*.csv   text eol=crlf
+
+# Documentation & Git config -> LF
+*.md           text eol=lf
+.gitignore     text eol=lf
+.gitattributes text eol=lf
+
+# Binary CAD/build assets
+*.dll binary
+*.dwg binary
+*.dwt binary
+*.pc3 binary
+*.pmp binary
+*.ctb binary
+*.stb binary

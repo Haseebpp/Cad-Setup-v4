@@ -71,7 +71,7 @@
 (defun c:SV  () (c:SELVP))                                           ; SV  -> Select visible Model Space objects in Viewport (SELVP)
 
 ;;; --- LAYER TOOLS ----------------------------------------------------------
-(defun c:Q   () (initcommandversion) (command "_.MATCHPROP")   (princ)) ; Q   -> Painter tool: Match source properties
+(defun c:Q   () (c:SMARTMATCH))                                           ; Q   -> Smart Match Properties (reverse 1+, Last, Nested/Xref, Layer-only)
 (defun c:LI  () (setq *CadSetup-LayIso-Active* T)   (initcommandversion) (command "_.LAYISO")   (princ)) ; LI  -> Isolate layers of selected entities
 (defun c:LU  () (setq *CadSetup-LayIso-Active* nil) (initcommandversion) (command "_.LAYUNISO") (princ)) ; LU  -> Restore layers hidden by LAYISO
 (defun c:LO  () (initcommandversion) (command "_.LAYOFF")      (princ)) ; LO  -> Turn off layer of picked object

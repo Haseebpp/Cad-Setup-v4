@@ -244,6 +244,190 @@
   (princ)
 )
 
+;; AC : Continue tangent arc from last curve or [Select/Undo] (DIMCONTINUE-style)
+(defun c:AC ( / *error* oldCmd undoStarted acGetEnd acSelectBase
+                lastEnt baseData basePtWcs tanWcs baseUcs dirUcs
+                ans ptUcs prevEnt newEnt history
+                dx dy ux uy cross )
+  (setq oldCmd      (getvar "CMDECHO")
+        undoStarted nil
+        history     nil)
+
+  (defun *error* (msg)
+    (if undoStarted (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset)))
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
+      (princ (strcat "\n[AC] Error: " msg))
+    )
+    (princ)
+  )
+
+  ;; Helper: extract (basePtWcs tanDirWcs) from ARC/LINE/open LWPOLYLINE/POLYLINE
+  (defun acGetEnd (ent pickUcs / ed etype closedVal startPt endPt pickWcs cpWcs
+                                 isStart pParam deriv mag)
+    (if (and ent (setq ed (entget ent)))
+      (progn
+        (setq etype (cdr (assoc 0 ed)))
+        (if (member etype '("ARC" "LINE" "LWPOLYLINE" "POLYLINE"))
+          (progn
+            (setq closedVal
+              (if (member etype '("LWPOLYLINE" "POLYLINE"))
+                (vl-catch-all-apply 'vlax-curve-isClosed (list ent))
+                nil
+              )
+            )
+            (if (and (not (vl-catch-all-error-p closedVal)) closedVal)
+              nil
+              (progn
+                (setq startPt (vl-catch-all-apply 'vlax-curve-getStartPoint (list ent))
+                      endPt   (vl-catch-all-apply 'vlax-curve-getEndPoint   (list ent)))
+                (if (and (not (vl-catch-all-error-p startPt))
+                         (not (vl-catch-all-error-p endPt))
+                         startPt endPt)
+                  (progn
+                    (if pickUcs
+                      (progn
+                        (setq pickWcs (trans pickUcs 1 0)
+                              cpWcs   (vlax-curve-getClosestPointTo ent pickWcs))
+                        (setq isStart (< (distance cpWcs startPt) (distance cpWcs endPt)))
+                      )
+                      (setq isStart nil)
+                    )
+                    (if isStart
+                      (setq pParam (vlax-curve-getStartParam ent)
+                            deriv  (vlax-curve-getFirstDeriv ent pParam)
+                            deriv  (list (- (car deriv)) (- (cadr deriv)) (- (caddr deriv))))
+                      (setq pParam (vlax-curve-getEndParam ent)
+                            deriv  (vlax-curve-getFirstDeriv ent pParam))
+                    )
+                    (setq mag (sqrt (+ (* (car deriv) (car deriv))
+                                       (* (cadr deriv) (cadr deriv))
+                                       (* (caddr deriv) (caddr deriv)))))
+                    (if (> mag 1e-9)
+                      (list (if isStart startPt endPt)
+                            (list (/ (car deriv) mag)
+                                  (/ (cadr deriv) mag)
+                                  (/ (caddr deriv) mag)))
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+
+  ;; Helper: prompt user to select a curve to continue from
+  (defun acSelectBase ( / sel data )
+    (while (not data)
+      (setq sel (entsel "\nSelect arc, line, or open polyline to continue from: "))
+      (if sel
+        (progn
+          (setq data (acGetEnd (car sel) (cadr sel)))
+          (if (not data)
+            (princ "\n[AC] Selected object must be an arc, line, or open polyline.")
+          )
+        )
+        (setq data 'CANCEL)
+      )
+    )
+    (if (= data 'CANCEL) nil data)
+  )
+
+  ;; Acquire initial curve from entlast (or prompt Select if none)
+  (setq lastEnt  (entlast)
+        baseData (if lastEnt (acGetEnd lastEnt nil) nil))
+
+  (if (not baseData)
+    (setq baseData (acSelectBase))
+  )
+
+  (if baseData
+    (progn
+      (setvar "CMDECHO" 0)
+      (if (boundp 'CadSetup:UndoStart)
+        (progn (CadSetup:UndoStart) (setq undoStarted T))
+      )
+
+      (while baseData
+        (setq basePtWcs (car baseData)
+              tanWcs    (cadr baseData)
+              baseUcs   (trans basePtWcs 0 1)
+              dirUcs    (trans (list (+ (car basePtWcs) (car tanWcs))
+                                     (+ (cadr basePtWcs) (cadr tanWcs))
+                                     (+ (caddr basePtWcs) (caddr tanWcs)))
+                               0 1))
+        (if history
+          (initget "Select Undo")
+          (initget "Select")
+        )
+        (setq ans (getpoint baseUcs
+                    (if history
+                      "\nSpecify end point of arc or [Select/Undo]: "
+                      "\nSpecify end point of arc or [Select]: "
+                    )))
+        (cond
+          ((null ans)
+           (setq baseData nil)
+          )
+          ((= ans "Select")
+           (if (setq newEnt (acSelectBase))
+             (setq baseData newEnt)
+           )
+          )
+          ((= ans "Undo")
+           (if history
+             (progn
+               (setq prevEnt (car history)
+                     history (cdr history))
+               (if (car prevEnt) (entdel (car prevEnt)))
+               (setq baseData (cadr prevEnt))
+             )
+             (princ "\n[AC] Nothing to undo.")
+           )
+          )
+          ((listp ans)
+           (setq ptUcs ans
+                 dx    (- (car ptUcs) (car baseUcs))
+                 dy    (- (cadr ptUcs) (cadr baseUcs))
+                 ux    (- (car dirUcs) (car baseUcs))
+                 uy    (- (cadr dirUcs) (cadr baseUcs))
+                 cross (- (* ux dy) (* uy dx)))
+           (cond
+             ((< (distance baseUcs ptUcs) 1e-6)
+              (princ "\n[AC] End point coincides with start point.")
+             )
+             ((< (abs cross) 1e-6)
+              (princ "\n[AC] Point is collinear with tangent; cannot form arc.")
+             )
+             (T
+              (setq prevEnt (entlast))
+              (vl-cmdf "_.ARC" "_non" baseUcs "_E" "_non" ptUcs "_D" "_non" dirUcs)
+              (setq newEnt (entlast))
+              (if (and newEnt (not (equal newEnt prevEnt)))
+                (progn
+                  (setq history  (cons (list newEnt baseData) history)
+                        baseData (acGetEnd newEnt nil))
+                )
+                (princ "\n[AC] Could not create tangent arc to that point.")
+              )
+             )
+           )
+          )
+        )
+      )
+
+      (if undoStarted
+        (progn (CadSetup:UndoEnd) (setq undoStarted nil))
+      )
+      (setvar "CMDECHO" oldCmd)
+    )
+  )
+  (princ)
+)
+
 ;;; --------------------------------------------------------------------------
 ;;; 3. SELECTION, ISOLATION & SESSION EXIT ENGINE (SS, IS, HO, UN, UNA)
 ;;; --------------------------------------------------------------------------
@@ -751,6 +935,470 @@
 
 (defun c:QS  () (CadSetup:RunSaveInRefEdit "_.QSAVE" T)      (princ)) ; QS  -> Quick Save (suspended -REFEDIT safe)
 (defun c:SVC () (CadSetup:RunSaveInRefEdit "_.SAVEASCOPY" nil) (princ)) ; SVC -> Save incremental copy without changing active drawing
+
+;;; --------------------------------------------------------------------------
+;;; 5. SMART MATCH PROPERTIES (SMARTMATCH / Q)
+;;; --------------------------------------------------------------------------
+;;; Dynamic MATCHPROP wrapper modeled after DD:
+;;;   - 0 pre-selected : Pick source (Enter/Space reuses Last) -> paint destinations
+;;;   - 1+ pre-selected: Treat as Destinations -> pick source -> apply & keep gripped
+;;; Supports auto-nested Xref picking, [Nested] for blocks, one-shot [Layer-only],
+;;; [Settings] dialog, and XREF| layer stripping with host layer auto-creation.
+
+;; Helper: Return T if *CadSetup-LastMatchSource* holds a valid entity or nested snapshot
+(defun CadSetup:MatchValidLast ( / src )
+  (setq src *CadSetup-LastMatchSource*)
+  (cond
+    ((not (listp src)) nil)
+    ((eq (car src) 'ENT)
+     (and (eq (type (cadr src)) 'ENAME) (entget (cadr src)) T)
+    )
+    ((eq (car src) 'NESTED)
+     (and (listp (cadr src)) (cadr src) T)
+    )
+    (T nil)
+  )
+)
+
+;; Helper: Return T if ent is an Xref INSERT
+(defun CadSetup:MatchIsXref ( ent / ed blkName blkRec )
+  (and ent
+       (setq ed (entget ent))
+       (= (cdr (assoc 0 ed)) "INSERT")
+       (setq blkName (cdr (assoc 2 ed)))
+       (setq blkRec (tblsearch "BLOCK" blkName))
+       (> (logand 4 (cdr (assoc 70 blkRec))) 0)
+  )
+)
+
+;; Helper: Return T if entity's current layer is locked
+(defun CadSetup:MatchIsLayerLocked ( ent / ed layRec )
+  (and ent
+       (setq ed (entget ent))
+       (setq layRec (tblsearch "LAYER" (cdr (assoc 8 ed))))
+       (> (logand 4 (cdr (assoc 70 layRec))) 0)
+  )
+)
+
+;; Helper: Strip XREF| prefix and ensure host layer exists (copying Xref layer properties)
+(defun CadSetup:MatchResolveLayer ( layName / pos cleanName doc layers srcLay newLay ltypeName )
+  (if (not (and (= (type layName) 'STR) (> (strlen layName) 0)))
+    (getvar "CLAYER")
+    (progn
+      (setq cleanName layName)
+      (while (setq pos (vl-string-search "|" cleanName))
+        (setq cleanName (substr cleanName (+ pos 2)))
+      )
+      (if (= cleanName "")
+        (setq cleanName (getvar "CLAYER"))
+      )
+      (if (and (not (tblsearch "LAYER" cleanName))
+               (tblsearch "LAYER" layName))
+        (progn
+          (setq doc    (vla-get-ActiveDocument (vlax-get-acad-object))
+                layers (vla-get-Layers doc))
+          (if (not (vl-catch-all-error-p
+                     (setq newLay (vl-catch-all-apply 'vla-Add (list layers cleanName)))))
+            (if (not (vl-catch-all-error-p
+                       (setq srcLay (vl-catch-all-apply 'vla-Item (list layers layName)))))
+              (progn
+                (vl-catch-all-apply 'vla-put-TrueColor (list newLay (vla-get-TrueColor srcLay)))
+                (vl-catch-all-apply 'vla-put-Lineweight (list newLay (vla-get-Lineweight srcLay)))
+                (vl-catch-all-apply 'vla-put-Plottable (list newLay (vla-get-Plottable srcLay)))
+                (setq ltypeName (vl-catch-all-apply 'vla-get-Linetype (list srcLay)))
+                (if (and (= (type ltypeName) 'STR) (tblsearch "LTYPE" ltypeName))
+                  (vl-catch-all-apply 'vla-put-Linetype (list newLay ltypeName))
+                )
+              )
+            )
+          )
+        )
+      )
+      (if (tblsearch "LAYER" cleanName) cleanName (getvar "CLAYER"))
+    )
+  )
+)
+
+;; Helper: Extract effective properties from a nested entity (resolving Layer 0 / ByBlock via parents)
+(defun CadSetup:MatchExtractNestedProps ( ent parentStack / ed lay col tcol ltype ltsc lwt etype p ped pLay pCol pLt pLwt )
+  (setq ed    (entget ent)
+        lay   (cdr (assoc 8 ed))
+        col   (cdr (assoc 62 ed))
+        tcol  (cdr (assoc 420 ed))
+        ltype (cdr (assoc 6 ed))
+        ltsc  (cdr (assoc 48 ed))
+        lwt   (cdr (assoc 370 ed))
+        etype (cdr (assoc 0 ed)))
+
+  ;; Resolve Layer 0 and ByBlock properties against parent insert chain
+  (foreach p parentStack
+    (if (setq ped (entget p))
+      (progn
+        (if (and lay (= (strcase lay) "0"))
+          (progn
+            (setq pLay (cdr (assoc 8 ped)))
+            (if (and pLay (/= (strcase pLay) "0")) (setq lay pLay))
+          )
+        )
+        (if (and (= col 0) (not tcol))
+          (progn
+            (setq pCol (cdr (assoc 62 ped)))
+            (setq tcol (cdr (assoc 420 ped)))
+            (if pCol (setq col pCol) (if (not tcol) (setq col 256)))
+          )
+        )
+        (if (and ltype (= (strcase ltype) "BYBLOCK"))
+          (progn
+            (setq pLt (cdr (assoc 6 ped)))
+            (if pLt (setq ltype pLt) (setq ltype "ByLayer"))
+          )
+        )
+        (if (= lwt -2)
+          (progn
+            (setq pLwt (cdr (assoc 370 ped)))
+            (if pLwt (setq lwt pLwt) (setq lwt -1))
+          )
+        )
+      )
+    )
+  )
+
+  (setq lay (CadSetup:MatchResolveLayer lay))
+  (list
+    (cons 'LAYER     lay)
+    (cons 'COLOR     (if col col 256))
+    (cons 'TRUECOLOR tcol)
+    (cons 'LTYPE     (if ltype ltype "ByLayer"))
+    (cons 'LTSCALE   (if ltsc ltsc 1.0))
+    (cons 'LWEIGHT   (if lwt lwt -1))
+    (cons 'ETYPE     etype)
+    (cons 'TSTYLE    (cdr (assoc 7 ed)))
+    (cons 'DSTYLE    (cdr (assoc 3 ed)))
+    (cons 'HPAT      (cdr (assoc 2 ed)))
+    (cons 'HSCALE    (cdr (assoc 41 ed)))
+    (cons 'HANGLE    (cdr (assoc 52 ed)))
+  )
+)
+
+;; Helper: Open AutoCAD's native MATCHPROP Property Settings dialog
+(defun CadSetup:MatchOpenSettings ( destSS / dummyEnt oldCmd )
+  (setq dummyEnt
+    (cond
+      ((and destSS (> (sslength destSS) 0)) (ssname destSS 0))
+      ((and (CadSetup:MatchValidLast) (eq (car *CadSetup-LastMatchSource*) 'ENT))
+       (cadr *CadSetup-LastMatchSource*))
+      (T (entlast))
+    )
+  )
+  (if dummyEnt
+    (progn
+      (setq oldCmd (getvar "CMDECHO"))
+      (setvar "CMDECHO" 0)
+      (sssetfirst nil nil)
+      (initdia)
+      (command "_.MATCHPROP" dummyEnt "_S")
+      (while (> (getvar "CMDACTIVE") 0)
+        (command "")
+      )
+      (setvar "CMDECHO" oldCmd)
+    )
+    (princ "\n[Q] No entity in drawing yet — pick a source object first to open Settings.")
+  )
+)
+
+;; Helper: Interactive source picker with [Last/Nested/Layer-only/Settings] keywords
+(defun CadSetup:MatchPickSource ( destCount destSS / hasLast nestedMode layerOnly done
+                                                     kwStr promptStr pickRes ent pickPt
+                                                     nRes srcRec )
+  (setq hasLast    (CadSetup:MatchValidLast)
+        nestedMode nil
+        layerOnly  nil
+        done       nil
+        srcRec     nil)
+
+  (while (not done)
+    (setq kwStr (if hasLast "Last Nested Layer Settings" "Nested Layer Settings"))
+    (setq promptStr
+      (strcat
+        "\nSelect "
+        (if nestedMode "nested " "")
+        "source object"
+        (if (> destCount 0) (strcat " for " (itoa destCount) " object(s)") "")
+        (if layerOnly " [Layer-only]" "")
+        " ["
+        (if hasLast "Last/" "")
+        "Nested/Layer-only/Settings]"
+        (if hasLast " <Last>: " ": ")
+      )
+    )
+    (initget kwStr)
+    (setq pickRes (if nestedMode (nentsel promptStr) (entsel promptStr)))
+    (cond
+      ((= pickRes "Last")
+       (setq srcRec *CadSetup-LastMatchSource*
+             done   T)
+      )
+      ((= pickRes "Nested")
+       (setq nestedMode (not nestedMode))
+       (princ (if nestedMode
+                "\n[Q] Nested pick ON: click an entity inside a block or Xref."
+                "\n[Q] Nested pick OFF: normal entity selection."))
+      )
+      ((= pickRes "Layer")
+       (setq layerOnly (not layerOnly))
+       (princ (if layerOnly
+                "\n[Q] Layer-only mode ON (one-shot for this match)."
+                "\n[Q] Full MATCHPROP mode restored."))
+      )
+      ((= pickRes "Settings")
+       (CadSetup:MatchOpenSettings destSS)
+      )
+      ((listp pickRes)
+       (setq ent    (car pickRes)
+             pickPt (cadr pickRes))
+       (cond
+         ;; Explicit nested pick inside a block or Xref
+         ((and nestedMode (= (length pickRes) 4))
+          (setq srcRec (list 'NESTED (CadSetup:MatchExtractNestedProps ent (cadddr pickRes)))
+                done   T)
+         )
+         ;; Normal pick hit an Xref -> auto-sample nested entity under pick point
+         ((and (not nestedMode) (CadSetup:MatchIsXref ent))
+          (setq nRes (nentselp pickPt))
+          (if (and (listp nRes) (= (length nRes) 4))
+            (setq srcRec (list 'NESTED (CadSetup:MatchExtractNestedProps (car nRes) (cadddr nRes))))
+            (setq srcRec (list 'ENT ent))
+          )
+          (setq done T)
+         )
+         (T
+          (setq srcRec (list 'ENT ent)
+                done   T)
+         )
+       )
+      )
+      ;; Nil: either Enter/Space (if ERRNO=52) or missed pick (ERRNO=7)
+      ((= (getvar "ERRNO") 52)
+       (if hasLast
+         (setq srcRec *CadSetup-LastMatchSource*
+               done   T)
+         (setq done T)
+       )
+      )
+      (T
+       (princ "\n[Q] Nothing selected. Try again or press Esc to cancel.")
+      )
+    )
+  )
+  (if srcRec (list srcRec layerOnly) nil)
+)
+
+;; Helper: Apply source record to destination selection set; returns (matched skipped layerName)
+(defun CadSetup:MatchApplyToSS ( destSS srcRec layerOnly / i cnt ent ed obj matched skipped
+                                                           props layName col tcol ltype ltsc lwt
+                                                           srcType dstType tcObj oldCmd )
+  (setq cnt     (sslength destSS)
+        matched 0
+        skipped 0)
+
+  ;; Determine display layer name
+  (setq layName
+    (if (eq (car srcRec) 'NESTED)
+      (cdr (assoc 'LAYER (cadr srcRec)))
+      (CadSetup:MatchResolveLayer (cdr (assoc 8 (entget (cadr srcRec)))))
+    )
+  )
+
+  ;; Fast path: Full native MATCHPROP from a top-level entity
+  (if (and (not layerOnly) (eq (car srcRec) 'ENT))
+    (progn
+      (setq i 0)
+      (while (< i cnt)
+        (if (CadSetup:MatchIsLayerLocked (ssname destSS i))
+          (setq skipped (1+ skipped))
+          (setq matched (1+ matched))
+        )
+        (setq i (1+ i))
+      )
+      (setq oldCmd (getvar "CMDECHO"))
+      (setvar "CMDECHO" 0)
+      (sssetfirst nil nil)
+      (command "_.MATCHPROP" (cadr srcRec) destSS "")
+      (setvar "CMDECHO" oldCmd)
+    )
+    ;; Layer-only OR Nested/Xref source: apply via ActiveX
+    (progn
+      (setq props (if (eq (car srcRec) 'NESTED) (cadr srcRec) nil))
+      (setq i 0)
+      (while (< i cnt)
+        (setq ent (ssname destSS i))
+        (if (CadSetup:MatchIsLayerLocked ent)
+          (setq skipped (1+ skipped))
+          (progn
+            (setq obj (vlax-ename->vla-object ent))
+            (vl-catch-all-apply 'vla-put-Layer (list obj layName))
+            (if (and (not layerOnly) props)
+              (progn
+                (setq col   (cdr (assoc 'COLOR props))
+                      tcol  (cdr (assoc 'TRUECOLOR props))
+                      ltype (cdr (assoc 'LTYPE props))
+                      ltsc  (cdr (assoc 'LTSCALE props))
+                      lwt   (cdr (assoc 'LWEIGHT props)))
+                (if tcol
+                  (progn
+                    (setq tcObj (vl-catch-all-apply 'vla-get-TrueColor (list obj)))
+                    (if (not (vl-catch-all-error-p tcObj))
+                      (progn
+                        (vl-catch-all-apply 'vla-SetRGB
+                          (list tcObj
+                                (lsh (logand tcol 16711680) -16)
+                                (lsh (logand tcol 65280) -8)
+                                (logand tcol 255)))
+                        (vl-catch-all-apply 'vla-put-TrueColor (list obj tcObj))
+                      )
+                    )
+                  )
+                  (if col (vl-catch-all-apply 'vla-put-Color (list obj col)))
+                )
+                (if (and ltype (or (= (strcase ltype) "BYLAYER")
+                                   (= (strcase ltype) "BYBLOCK")
+                                   (tblsearch "LTYPE" ltype)))
+                  (vl-catch-all-apply 'vla-put-Linetype (list obj ltype))
+                )
+                (if ltsc (vl-catch-all-apply 'vla-put-LinetypeScale (list obj ltsc)))
+                (if lwt  (vl-catch-all-apply 'vla-put-Lineweight (list obj lwt)))
+
+                ;; Entity-type specific styles
+                (setq srcType (cdr (assoc 'ETYPE props))
+                      dstType (cdr (assoc 0 (entget ent))))
+                (cond
+                  ((and (member srcType '("TEXT" "MTEXT"))
+                        (member dstType '("TEXT" "MTEXT"))
+                        (cdr (assoc 'TSTYLE props))
+                        (tblsearch "STYLE" (cdr (assoc 'TSTYLE props))))
+                   (vl-catch-all-apply 'vla-put-StyleName (list obj (cdr (assoc 'TSTYLE props))))
+                  )
+                  ((and (= srcType "DIMENSION")
+                        (= dstType "DIMENSION")
+                        (cdr (assoc 'DSTYLE props))
+                        (tblsearch "DIMSTYLE" (cdr (assoc 'DSTYLE props))))
+                   (vl-catch-all-apply 'vla-put-StyleName (list obj (cdr (assoc 'DSTYLE props))))
+                  )
+                  ((and (= srcType "HATCH") (= dstType "HATCH"))
+                   (if (cdr (assoc 'HSCALE props))
+                     (vl-catch-all-apply 'vla-put-PatternScale (list obj (cdr (assoc 'HSCALE props))))
+                   )
+                   (if (cdr (assoc 'HANGLE props))
+                     (vl-catch-all-apply 'vla-put-PatternAngle (list obj (cdr (assoc 'HANGLE props))))
+                   )
+                  )
+                )
+              )
+            )
+            (setq matched (1+ matched))
+          )
+        )
+        (setq i (1+ i))
+      )
+    )
+  )
+  (list matched skipped layName)
+)
+
+;; SMARTMATCH (Q) -> Dynamic Match Properties macro
+(defun c:SMARTMATCH ( / *error* ss cnt pickRes srcRec layerOnly destSS res matched skipped layName undoStarted )
+  (defun *error* (msg)
+    (if undoStarted (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
+      (princ (strcat "\n[Q] Error: " msg))
+    )
+    (princ)
+  )
+
+  (setq ss (ssget "_I"))
+  (cond
+    ;; Case 1: 1+ objects pre-selected -> Reverse Mode (Destinations -> pick Source)
+    ((and ss (> (sslength ss) 0))
+     (setq cnt (sslength ss))
+     (setq pickRes (CadSetup:MatchPickSource cnt ss))
+     (if pickRes
+       (progn
+         (setq srcRec    (car pickRes)
+               layerOnly (cadr pickRes)
+               *CadSetup-LastMatchSource* srcRec)
+         (CadSetup:UndoStart)
+         (setq undoStarted T)
+         (setq res (CadSetup:MatchApplyToSS ss srcRec layerOnly))
+         (CadSetup:UndoEnd)
+         (setq undoStarted nil)
+         ;; Keep destination objects selected (gripped)
+         (sssetfirst nil ss)
+         (setq matched (car res)
+               skipped (cadr res)
+               layName (caddr res))
+         (princ
+           (strcat
+             "\n[Q] "
+             (if layerOnly "Layer-matched " "Matched ")
+             (itoa matched) " object(s) from \"" layName "\""
+             (if (> skipped 0)
+               (strcat " (" (itoa skipped) " skipped on locked layers)")
+               ""
+             )
+             "."
+           )
+         )
+       )
+     )
+    )
+
+    ;; Case 2: 0 objects pre-selected -> Pick Source (or Enter for Last) -> Paint Destinations
+    (T
+     (setq pickRes (CadSetup:MatchPickSource 0 nil))
+     (if pickRes
+       (progn
+         (setq srcRec    (car pickRes)
+               layerOnly (cadr pickRes)
+               *CadSetup-LastMatchSource* srcRec)
+         (if (and (not layerOnly) (eq (car srcRec) 'ENT))
+           (progn
+             (initcommandversion)
+             (command "_.MATCHPROP" (cadr srcRec))
+           )
+           (progn
+             (princ "\nSelect destination object(s): ")
+             (if (setq destSS (ssget))
+               (progn
+                 (CadSetup:UndoStart)
+                 (setq undoStarted T)
+                 (setq res (CadSetup:MatchApplyToSS destSS srcRec layerOnly))
+                 (CadSetup:UndoEnd)
+                 (setq undoStarted nil)
+                 (setq matched (car res)
+                       skipped (cadr res)
+                       layName (caddr res))
+                 (princ
+                   (strcat
+                     "\n[Q] "
+                     (if layerOnly "Layer-matched " "Matched ")
+                     (itoa matched) " object(s) from \"" layName "\""
+                     (if (> skipped 0)
+                       (strcat " (" (itoa skipped) " skipped on locked layers)")
+                       ""
+                     )
+                     "."
+                   )
+                 )
+               )
+             )
+           )
+         )
+       )
+     )
+    )
+  )
+  (princ)
+)
 
 (if *CadSetup-Debug*
   (princ "\n[12_Editor-Macros.lsp] Multi-step drafting macros & session exit engine loaded.")

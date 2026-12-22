@@ -92,6 +92,7 @@
 (defun c:B   () (initcommandversion) (initdia) (command "_.BLOCK") (princ)) ; B   -> Open Block Definition creation dialog
 (defun c:I   () (initcommandversion) (command "_.INSERT") (princ))          ; I   -> Launch Modern Block Insertion palette
 (defun c:G   () (c:GB))                                                     ; G   -> Quick Block In-Place at World Origin (GB)
+(defun c:CPB () (c:CUTPASTEBLOCK))                                          ; CPB -> Cut with base point and paste as block at same point (CUTPASTEBLOCK)
 (defun c:BL  () (c:BLOCK-PALETTE))                                          ; BL  -> Joinery Block Palette
 (defun c:8   () (c:BLOCK-PALETTE))                                          ; 8   -> Workflow Key 8: Joinery Block Palette
 (defun c:RH  () (c:RBH))                                                    ; RH  -> Flip block horizontally in place (RBH)

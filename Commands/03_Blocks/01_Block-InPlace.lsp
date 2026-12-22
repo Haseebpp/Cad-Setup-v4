@@ -197,6 +197,15 @@
   (princ)
 )
 
+;; CUTPASTEBLOCK : Minimal raw CUTBASE + PASTEBLOCK macro at a picked base point
+(defun c:CUTPASTEBLOCK ( / ss pt )
+  (if (and (setq ss (ssget ":L"))
+           (setq pt (getpoint "\nSpecify base point: ")))
+    (command "_.CUTBASE" "_non" pt ss "" "_.PASTEBLOCK" "_non" pt)
+  )
+  (princ)
+)
+
 ;; --------------------------------------------------------------------------
 ;; DSL Helpers : Midpoint (EQ/EQ) Detection & Distance Multiplier Assignment
 ;; --------------------------------------------------------------------------

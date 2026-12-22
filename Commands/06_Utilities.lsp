@@ -1616,6 +1616,131 @@
 )
 
 
+;; HBOUND / HG : Generate Associative Polyline Boundaries for Hatches
+;; Loops over pre-selected or picked hatches, skips locked-layer hatches,
+;; generates associative polyline boundaries on CLAYER (including for hatches
+;; that are already associative, leaving old boundaries intact), and grips all
+;; newly created boundary polylines on completion.
+(defun c:HBOUND ( / *error* oldCmd preSS hatchSS newBoundsSS i ent ed layRec
+                    lastEnt nextEnt createdForHatch genHatchCount boundCount
+                    lockedCount failCount undoStarted )
+  (setq oldCmd      (getvar "CMDECHO")
+        undoStarted nil)
+
+  (defun *error* (msg)
+    (if undoStarted (CadSetup:UndoReset))
+    (if oldCmd (setvar "CMDECHO" oldCmd))
+    (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
+      (princ (strcat "\n[HG] Error: " msg))
+    )
+    (princ)
+  )
+
+  ;; 1. Acquire hatch selection (filter implied pre-selection, or prompt)
+  (setq preSS   (ssget "_I")
+        hatchSS (ssadd))
+  (if preSS
+    (progn
+      (setq i 0)
+      (while (< i (sslength preSS))
+        (setq ent (ssname preSS i))
+        (if (= (cdr (assoc 0 (entget ent))) "HATCH")
+          (ssadd ent hatchSS)
+        )
+        (setq i (1+ i))
+      )
+    )
+  )
+
+  (if (= (sslength hatchSS) 0)
+    (progn
+      (princ "\n[HG] Select hatch(es) to generate associative boundaries: ")
+      (setq hatchSS (ssget '((0 . "HATCH"))))
+    )
+  )
+
+  (if (and hatchSS (> (sslength hatchSS) 0))
+    (progn
+      (setvar "CMDECHO" 0)
+      (sssetfirst nil nil)
+
+      (if (fboundp 'CadSetup:UndoStart)
+        (progn (CadSetup:UndoStart) (setq undoStarted T))
+      )
+
+      (setq newBoundsSS   (ssadd)
+            genHatchCount 0
+            boundCount    0
+            lockedCount   0
+            failCount     0
+            i             0)
+
+      (while (< i (sslength hatchSS))
+        (setq ent (ssname hatchSS i)
+              ed  (entget ent)
+              i   (1+ i))
+        (setq layRec (tblsearch "LAYER" (cdr (assoc 8 ed))))
+        (cond
+          ;; Skip hatches on locked layers
+          ((and layRec (> (logand 4 (cdr (assoc 70 layRec))) 0))
+           (setq lockedCount (1+ lockedCount))
+          )
+          ;; Generate associative polyline boundary on CLAYER (even if already associative)
+          (T
+           (setq lastEnt (entlast))
+           (command "_.-HATCHEDIT" ent "_B" "_P" "_Y")
+           (while (> (getvar "CMDACTIVE") 0)
+             (command "")
+           )
+           (setq createdForHatch 0
+                 nextEnt (if lastEnt (entnext lastEnt) (entnext)))
+           (while nextEnt
+             (ssadd nextEnt newBoundsSS)
+             (setq createdForHatch (1+ createdForHatch)
+                   boundCount      (1+ boundCount)
+                   nextEnt         (entnext nextEnt))
+           )
+           (if (> createdForHatch 0)
+             (setq genHatchCount (1+ genHatchCount))
+             (setq failCount (1+ failCount))
+           )
+          )
+        )
+      )
+
+      (if undoStarted
+        (progn (CadSetup:UndoEnd) (setq undoStarted nil))
+      )
+
+      ;; Grip newly generated boundary polylines
+      (if (> (sslength newBoundsSS) 0)
+        (sssetfirst nil newBoundsSS)
+      )
+
+      ;; Summary
+      (princ
+        (strcat
+          "\n[HG] Generated " (itoa boundCount) " associative boundary polyline(s) from "
+          (itoa genHatchCount) " hatch(es)."
+          (if (> lockedCount 0)
+            (strcat " (" (itoa lockedCount) " on locked layer skipped)")
+            ""
+          )
+          (if (> failCount 0)
+            (strcat " (" (itoa failCount) " failed)")
+            ""
+          )
+        )
+      )
+    )
+    (princ "\n[HG] No hatches selected.")
+  )
+
+  (setvar "CMDECHO" oldCmd)
+  (princ)
+)
+
+
 ;;; --------------------------------------------------------------------------
 ;;; 4. DRAWING CLEANING & REPAIR
 ;;; --------------------------------------------------------------------------

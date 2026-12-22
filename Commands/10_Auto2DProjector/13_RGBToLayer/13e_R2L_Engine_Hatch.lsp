@@ -663,11 +663,34 @@
   )
 )
 
+;; _R2L:CallWithHpMaxLoops - Ensures AutoCAD HPMAXLOOPS (valid range 100..10,000,000) is
+;; at least minLoops around thunk so dense regions/hatches (e.g. >1000 loops) are not skipped
+;; during Evaluate/Regen. Keeps HPMAXLOOPS raised to at least minLoops when it was below
+;; minLoops so AutoCAD's deferred post-command redraw never drops the hatch fill back out.
+(defun _R2L:CallWithHpMaxLoops (minLoops thunk / oldVal targetVal)
+  (setq oldVal    (vl-catch-all-apply 'getvar (list "HPMAXLOOPS"))
+        targetVal (min 10000000 (max 1000 (if (numberp minLoops) (fix minLoops) 200000))))
+  (if (and (numberp oldVal) (> oldVal 0) (< oldVal targetVal))
+    (vl-catch-all-apply 'setvar (list "HPMAXLOOPS" targetVal))
+  )
+  (vl-catch-all-apply thunk nil)
+)
+
+;; _R2L:RegionIsDegenerateP - Returns T if an AcDbRegion has zero/negligible area (<= 1e-6).
+(defun _R2L:RegionIsDegenerateP (regVla / areaVal)
+  (setq areaVal (vl-catch-all-apply 'vla-get-Area (list regVla)))
+  (and (not (vl-catch-all-error-p areaVal))
+       (numberp areaVal)
+       (<= (float areaVal) 1e-6))
+)
+
 ;; _R2L:GetRegionPlaneInfo - Extracts (list normVariant elevReal) from an AcDbRegion
 ;; so a newly created AcDbHatch can be aligned to the region's exact WCS plane
 ;; regardless of the user's active UCS, flipped (0,0,-1) normals, or Z elevation.
-(defun _R2L:GetRegionPlaneInfo (regVla / nVar nVal nList bbRes minPt maxPt minL maxL
-                                         px py pz elev)
+;; Snaps near-zero normal/elevation components so minor floating-point noise never triggers
+;; AppendOuterLoop Invalid input errors.
+(defun _R2L:GetRegionPlaneInfo (regVla / nVar nVal nList nx ny nz nLen nArr
+                                         bbRes minPt maxPt minL maxL px py pz elev)
   (setq nVar (vl-catch-all-apply 'vla-get-Normal (list regVla)))
   (if (and nVar (not (vl-catch-all-error-p nVar)))
     (progn
@@ -677,6 +700,20 @@
                     nil))
       (if (and (listp nList) (= (length nList) 3))
         (progn
+          (setq nx   (float (nth 0 nList))
+                ny   (float (nth 1 nList))
+                nz   (float (nth 2 nList)))
+          (if (< (abs nx) 1e-8) (setq nx 0.0))
+          (if (< (abs ny) 1e-8) (setq ny 0.0))
+          (if (< (abs nz) 1e-8) (setq nz 0.0))
+          (setq nLen (sqrt (+ (* nx nx) (* ny ny) (* nz nz))))
+          (if (> nLen 1e-9)
+            (setq nx   (/ nx nLen)
+                  ny   (/ ny nLen)
+                  nz   (/ nz nLen)
+                  nArr (vlax-3d-point nx ny nz))
+            (setq nx   0.0 ny 0.0 nz 1.0 nArr nVar)
+          )
           (setq elev  0.0
                 bbRes (vl-catch-all-apply 'vla-GetBoundingBox (list regVla 'minPt 'maxPt)))
           (if (and (not (vl-catch-all-error-p bbRes)) minPt maxPt)
@@ -684,16 +721,17 @@
               (setq minL (vl-catch-all-apply 'vlax-safearray->list (list minPt))
                     maxL (vl-catch-all-apply 'vlax-safearray->list (list maxPt)))
               (if (and (listp minL) (listp maxL) (>= (length minL) 3) (>= (length maxL) 3))
-                (setq px   (* 0.5 (+ (float (nth 0 minL)) (float (nth 0 maxL))))
-                      py   (* 0.5 (+ (float (nth 1 minL)) (float (nth 1 maxL))))
-                      pz   (* 0.5 (+ (float (nth 2 minL)) (float (nth 2 maxL))))
-                      elev (+ (* px (float (nth 0 nList)))
-                              (* py (float (nth 1 nList)))
-                              (* pz (float (nth 2 nList)))))
+                (progn
+                  (setq px   (* 0.5 (+ (float (nth 0 minL)) (float (nth 0 maxL))))
+                        py   (* 0.5 (+ (float (nth 1 minL)) (float (nth 1 maxL))))
+                        pz   (* 0.5 (+ (float (nth 2 minL)) (float (nth 2 maxL))))
+                        elev (+ (* px nx) (* py ny) (* pz nz)))
+                  (if (< (abs elev) 1e-6) (setq elev 0.0))
+                )
               )
             )
           )
-          (list nVar elev)
+          (list nArr elev)
         )
         nil
       )
@@ -702,12 +740,11 @@
   )
 )
 
-;; _R2L:SplitDisjointRegion - Attempts to split a multi-island (disjoint) AcDbRegion into
-;; individual single-body AcDbRegion temp copies via vla-Copy + vla-Explode.
-;; Returns a list of temporary AcDbRegion VLA-OBJECTs (caller MUST delete them all),
-;; or nil if srcReg is already a single connected region (all temp entities cleaned up).
-(defun _R2L:SplitDisjointRegion (srcReg / tmpCopy expRes expVal expList subRegs oName item)
+;; _R2L:ExplodeRegionCopy - Copies and explodes srcReg, returning
+;; (list subRegions curveObjs). Caller MUST delete ALL returned VLA objects.
+(defun _R2L:ExplodeRegionCopy (srcReg / tmpCopy expRes expVal expList subRegs curves oName item)
   (setq subRegs nil
+        curves  nil
         tmpCopy (vl-catch-all-apply 'vla-Copy (list srcReg)))
   (if (and tmpCopy (not (vl-catch-all-error-p tmpCopy)) (= (type tmpCopy) 'VLA-OBJECT))
     (progn
@@ -725,28 +762,46 @@
                 (if (and item (= (type item) 'VLA-OBJECT) (not (vlax-erased-p item)))
                   (progn
                     (setq oName (vl-catch-all-apply 'vla-get-ObjectName (list item)))
-                    (if (and (not (vl-catch-all-error-p oName)) (= oName "AcDbRegion"))
-                      (setq subRegs (cons item subRegs))
-                      (_R2L:DeleteEntitySafe item)
+                    (cond
+                      ((and (not (vl-catch-all-error-p oName)) (= oName "AcDbRegion"))
+                       (setq subRegs (cons item subRegs)))
+                      ((and (not (vl-catch-all-error-p oName))
+                            (member oName '("AcDbLine" "AcDbArc" "AcDbCircle" "AcDbEllipse"
+                                            "AcDbPolyline" "AcDb2dPolyline" "AcDb3dPolyline"
+                                            "AcDbSpline")))
+                       (setq curves (cons item curves)))
+                      (T
+                       (_R2L:DeleteEntitySafe item))
                     )
                   )
                 )
               )
-              (setq subRegs (reverse subRegs))
+              (setq subRegs (reverse subRegs)
+                    curves  (reverse curves))
             )
           )
         )
       )
     )
   )
-  subRegs
+  (list subRegs curves)
+)
+
+;; _R2L:SplitDisjointRegion - Backward-compatible wrapper returning only sub-AcDbRegions.
+(defun _R2L:SplitDisjointRegion (srcReg / res c)
+  (setq res (_R2L:ExplodeRegionCopy srcReg))
+  (foreach c (nth 1 res) (_R2L:DeleteEntitySafe c))
+  (nth 0 res)
 )
 
 ;; _R2L:CreateHatchFromRegion - Creates fresh non-associative (:vlax-false) AcDbHatch(es)
 ;; directly inside ownerObj from a matched AcDbRegion (Step 3).
 ;; Pure ActiveX ONLY (zero entmod on AcDbHatch, zero CANNOSCALE lookup).
 ;; Automatically aligns hatch Normal & Elevation to the region's WCS plane (UCS-safe),
+;; retries on default WCS plane if needed, bumps HPMAXLOOPS temporarily during Evaluate,
 ;; splits disjoint multi-island AcDbRegions via temporary copy+explode when needed,
+;; falls back to exploded boundary curves when a single region fails AppendOuterLoop,
+;; skips degenerate (<= 1e-6 area) sliver regions cleanly,
 ;; and reports exact ActiveX failure reasons in warnMsg.
 ;;   regionRole:
 ;;     "ELEVATION" -> SOLID hatch on targetLay, Color=ByLayer, ENTITY_PROPS, HATCH_TRANSP
@@ -758,9 +813,11 @@
                                        targetLay rawPat baseScale rotDeg scaleMult transpStr
                                        colorSpec propsMode autoAlign regObj oName regHandle
                                        outcome warnMsg ok
-                                       directRes subRegs subR subRes subOk subOut subWarn
-                                       anyOk anyFallback firstWarn
-                                       _MakeHatchForReg _FinishHatchObj _HatchSingleReg)
+                                       directRes netRes netHandles netOut netDetail netPat netPatType
+                                       netRotDeg netAlign netScale netAngRad nh hEnt hVla anyNetOk
+                                       expPair subRegs curveObjs subR subRes subOk subOut subWarn
+                                       curveRes cItem anyOk anyFallback firstWarn
+                                       _MakeHatchForLoopObjs _MakeHatchForReg _FinishHatchObj _HatchSingleObjList _HatchSingleReg)
   (setq targetLay (nth 0 rowSpec)
         rawPat    (strcase (vl-string-trim " \t" (if (nth 7 rowSpec) (nth 7 rowSpec) "")))
         baseScale (if (and (numberp (nth 8 rowSpec)) (> (nth 8 rowSpec) 0.0)) (float (nth 8 rowSpec)) 1.0)
@@ -778,24 +835,27 @@
 
   (if (or (not (numberp scaleMult)) (<= scaleMult 0.0)) (setq scaleMult 1.0))
 
-  ;; Helper 1: build & evaluate a single non-associative AcDbHatch aligned to targetReg's plane.
-  ;; Returns (list hObj errDetailStr). Deletes newH on any error.
-  (defun _MakeHatchForReg (targetReg pType pName scVal angVal /
-                           newH planeInfo loopArr r1 r2 r3 r4 errStr)
+  ;; Helper 1a: build & evaluate a single non-associative AcDbHatch from loopObjList.
+  ;; When planeInfo is supplied, aligns Normal & Elevation first; otherwise uses default WCS plane.
+  ;; Temporarily raises HPMAXLOOPS around Evaluate so dense loops are never skipped.
+  (defun _MakeHatchForLoopObjs (loopObjList planeInfo pType pName scVal angVal /
+                                newH loopArr idx lo r1 r2 r3 r4 errStr)
     (setq newH (vl-catch-all-apply 'vla-AddHatch (list ownerObj pType pName :vlax-false)))
     (if (or (null newH) (vl-catch-all-error-p newH) (/= (type newH) 'VLA-OBJECT))
       (list nil (strcat "AddHatch: " (if (vl-catch-all-error-p newH) (vl-catch-all-error-message newH) "null")))
       (progn
-        ;; Align hatch OCS Normal & Elevation to targetReg's WCS plane (immune to active UCS & flipped normals)
-        (setq planeInfo (_R2L:GetRegionPlaneInfo targetReg))
         (if planeInfo
           (progn
             (vl-catch-all-apply 'vla-put-Normal    (list newH (nth 0 planeInfo)))
             (vl-catch-all-apply 'vla-put-Elevation (list newH (nth 1 planeInfo)))
           )
         )
-        (setq loopArr (vlax-make-safearray vlax-vbObject '(0 . 0)))
-        (vlax-safearray-put-element loopArr 0 targetReg)
+        (setq loopArr (vlax-make-safearray vlax-vbObject (cons 0 (1- (length loopObjList))))
+              idx     0)
+        (foreach lo loopObjList
+          (vlax-safearray-put-element loopArr idx lo)
+          (setq idx (1+ idx))
+        )
         (setq r1 (vl-catch-all-apply 'vla-AppendOuterLoop (list newH loopArr)))
         (if (vl-catch-all-error-p r1)
           (progn
@@ -821,7 +881,8 @@
                (_R2L:DeleteEntitySafe newH)
                (list nil errStr))
               (T
-               (setq r4 (vl-catch-all-apply 'vla-Evaluate (list newH)))
+               (setq r4 (_R2L:CallWithHpMaxLoops 200000
+                          (function (lambda () (vla-Evaluate newH)))))
                (if (vl-catch-all-error-p r4)
                  (progn
                    (setq errStr (strcat "Evaluate: " (vl-catch-all-error-message r4)))
@@ -838,6 +899,17 @@
     )
   )
 
+  ;; Helper 1b: build & evaluate a hatch for loopObjList using refObj's WCS plane,
+  ;; automatically retrying once on the default WCS plane if AppendOuterLoop fails.
+  (defun _MakeHatchForReg (loopObjList refObj pType pName scVal angVal / planeInfo res)
+    (setq planeInfo (if refObj (_R2L:GetRegionPlaneInfo refObj) nil)
+          res       (_MakeHatchForLoopObjs loopObjList planeInfo pType pName scVal angVal))
+    (if (and (null (nth 0 res)) planeInfo)
+      (setq res (_MakeHatchForLoopObjs loopObjList nil pType pName scVal angVal))
+    )
+    res
+  )
+
   ;; Helper 2: apply layer, props, color, transparency & R2L XData tag to a newly created hatch
   (defun _FinishHatchObj (hObj isElev)
     (vl-catch-all-apply 'vla-put-Layer (list hObj targetLay))
@@ -850,14 +922,14 @@
     (_R2L:SetGenHatchXData hObj (strcat (if isElev "ELEV:" "SEC:") regHandle))
   )
 
-  ;; Helper 3: hatch one AcDbRegion object (ELEVATION or SECTION); returns (list okFlag outcomeTag warnMsg)
-  (defun _HatchSingleReg (targetReg / res1 res2 hObj err1 err2
-                                      effPat effPatType effRotDeg alignSpec effScale angRad
-                                      sOk sOut sWarn)
+  ;; Helper 3: hatch one loop object list (using refObj for plane & ANSI31 bbox); returns (list okFlag outcomeTag warnMsg)
+  (defun _HatchSingleObjList (loopObjList refObj / res1 res2 hObj err1 err2
+                                                     effPat effPatType effRotDeg alignSpec effScale angRad
+                                                     sOk sOut sWarn)
     (setq sOk nil sOut 'FAILED sWarn nil)
     (if (= regionRole "ELEVATION")
       (progn
-        (setq res1 (_MakeHatchForReg targetReg 1 "SOLID" 1.0 0.0)
+        (setq res1 (_MakeHatchForReg loopObjList refObj 1 "SOLID" 1.0 0.0)
               hObj (nth 0 res1)
               err1 (nth 1 res1))
         (if hObj
@@ -873,7 +945,7 @@
         ;; SECTION region hatch creation
         (cond
           ((or (= rawPat "") (= rawPat "NONE"))
-           (setq res1 (_MakeHatchForReg targetReg 1 "SOLID" 1.0 0.0)
+           (setq res1 (_MakeHatchForReg loopObjList refObj 1 "SOLID" 1.0 0.0)
                  hObj (nth 0 res1)
                  err1 (nth 1 res1))
            (if hObj
@@ -883,7 +955,7 @@
            )
           )
           ((= rawPat "SOLID")
-           (setq res1 (_MakeHatchForReg targetReg 1 "SOLID" 1.0 0.0)
+           (setq res1 (_MakeHatchForReg loopObjList refObj 1 "SOLID" 1.0 0.0)
                  hObj (nth 0 res1)
                  err1 (nth 1 res1))
            (if hObj
@@ -893,7 +965,7 @@
            )
           )
           ((null patType)
-           (setq res1 (_MakeHatchForReg targetReg 1 "SOLID" 1.0 0.0)
+           (setq res1 (_MakeHatchForReg loopObjList refObj 1 "SOLID" 1.0 0.0)
                  hObj (nth 0 res1)
                  err1 (nth 1 res1))
            (if hObj
@@ -908,21 +980,21 @@
            (setq effPat     rawPat
                  effPatType patType
                  effRotDeg  rotDeg)
-           (if (and autoAlign (= rawPat "ANSI31")
-                    (setq alignSpec (_R2L:ResolveAnsi31Orientation targetReg)))
+           (if (and autoAlign (= rawPat "ANSI31") refObj
+                    (setq alignSpec (_R2L:ResolveAnsi31Orientation refObj)))
              (setq effPat     (nth 0 alignSpec)
                    effRotDeg  (nth 1 alignSpec)
                    effPatType (if (= effPat "ANSI37") 1 patType))
            )
            (setq effScale (max 1e-4 (* baseScale (float scaleMult)))
                  angRad   (* effRotDeg (/ pi 180.0))
-                 res1     (_MakeHatchForReg targetReg effPatType effPat effScale angRad)
+                 res1     (_MakeHatchForReg loopObjList refObj effPatType effPat effScale angRad)
                  hObj     (nth 0 res1)
                  err1     (nth 1 res1))
            (if hObj
              (setq sOut 'CREATED)
              (progn
-               (setq res2 (_MakeHatchForReg targetReg 1 "SOLID" 1.0 0.0)
+               (setq res2 (_MakeHatchForReg loopObjList refObj 1 "SOLID" 1.0 0.0)
                      hObj (nth 0 res2)
                      err2 (nth 1 res2))
                (if hObj
@@ -949,6 +1021,10 @@
     (list sOk sOut sWarn)
   )
 
+  (defun _HatchSingleReg (targetReg)
+    (_HatchSingleObjList (list targetReg) targetReg)
+  )
+
   (if (and ownerObj (not (vl-catch-all-error-p ownerObj)) (= (type ownerObj) 'VLA-OBJECT)
            regEnt (= (type regEnt) 'ENAME) targetLay (tblsearch "LAYER" targetLay)
            (member regionRole '("SECTION" "ELEVATION")))
@@ -962,43 +1038,140 @@
                (vlax-read-enabled-p regObj)
                (not (vl-catch-all-error-p (setq oName (vl-catch-all-apply 'vla-get-ObjectName (list regObj)))))
                (= oName "AcDbRegion"))
-        (progn
-          (setq regHandle (vl-catch-all-apply 'vla-get-Handle (list regObj)))
-          (if (or (vl-catch-all-error-p regHandle) (/= (type regHandle) 'STR))
-            (setq regHandle "")
-          )
+        (if (_R2L:RegionIsDegenerateP regObj)
+          (setq ok      nil
+                outcome 'SKIPPED_TINY
+                warnMsg nil)
+          (progn
+            (setq regHandle (vl-catch-all-apply 'vla-get-Handle (list regObj)))
+            (if (or (vl-catch-all-error-p regHandle) (/= (type regHandle) 'STR))
+              (setq regHandle "")
+            )
 
-          ;; Attempt 1: direct hatch on regObj (with UCS/Normal/Elevation alignment)
-          (setq directRes (_HatchSingleReg regObj)
-                ok        (nth 0 directRes)
-                outcome   (nth 1 directRes)
-                warnMsg   (nth 2 directRes))
+            ;; Attempt 1: direct hatch on regObj (snapped WCS plane + default plane retry)
+            (setq directRes (_HatchSingleReg regObj)
+                  ok        (nth 0 directRes)
+                  outcome   (nth 1 directRes)
+                  warnMsg   (nth 2 directRes))
 
-          ;; Attempt 2: if direct hatch failed, check if regObj is a disjoint multi-island AcDbRegion
-          ;; and hatch each split sub-region individually (cleaning up all temporary copies)
-          (if (not ok)
-            (progn
-              (setq subRegs (_R2L:SplitDisjointRegion regObj))
-              (if subRegs
-                (progn
-                  (setq anyOk nil anyFallback nil firstWarn nil)
-                  (foreach subR subRegs
-                    (setq subRes  (_HatchSingleReg subR)
-                          subOk   (nth 0 subRes)
-                          subOut  (nth 1 subRes)
-                          subWarn (nth 2 subRes))
-                    (if subOk (setq anyOk T))
-                    (if (eq subOut 'FALLBACK_SOLID) (setq anyFallback T))
-                    (if (and subWarn (null firstWarn)) (setq firstWarn subWarn))
-                    (_R2L:DeleteEntitySafe subR)
+            ;; Attempt 2: Native .NET ObjectARX / B-Rep Hatch fallback (handles holes, flipped normals,
+            ;; disjoint islands, and ACIS seam tolerances with ZERO temporary DB entities)
+            (if (and (not ok) (fboundp 'CadSetup:A2dHatchFromRegion) (> (strlen regHandle) 0))
+              (progn
+                (cond
+                  ((= regionRole "ELEVATION")
+                   (setq netPat "SOLID" netPatType 1 netScale 1.0 netAngRad 0.0))
+                  ((or (= rawPat "") (= rawPat "NONE") (= rawPat "SOLID") (null patType))
+                   (setq netPat "SOLID" netPatType 1 netScale 1.0 netAngRad 0.0))
+                  (T
+                   (setq netPat     rawPat
+                         netPatType patType
+                         netRotDeg  rotDeg)
+                   (if (and autoAlign (= rawPat "ANSI31")
+                            (setq netAlign (_R2L:ResolveAnsi31Orientation regObj)))
+                     (setq netPat     (nth 0 netAlign)
+                           netRotDeg  (nth 1 netAlign)
+                           netPatType (if (= netPat "ANSI37") 1 patType))
+                   )
+                   (setq netScale  (max 1e-4 (* baseScale (float scaleMult)))
+                         netAngRad (* netRotDeg (/ pi 180.0)))
                   )
-                  (if anyOk
-                    (setq ok      T
-                          outcome (cond
-                                    ((= regionRole "ELEVATION") 'ELEV_SOLID)
-                                    (anyFallback                'FALLBACK_SOLID)
-                                    (T                          'CREATED))
-                          warnMsg firstWarn)
+                )
+                (setq netRes (vl-catch-all-apply
+                               'CadSetup:A2dHatchFromRegion
+                               (list regHandle netPatType netPat netScale netAngRad)))
+                (if (and (not (vl-catch-all-error-p netRes)) (listp netRes) (>= (length netRes) 2))
+                  (progn
+                    (setq netHandles (nth 0 netRes)
+                          netOut     (strcase (if (nth 1 netRes) (vl-princ-to-string (nth 1 netRes)) "FAILED"))
+                          netDetail  (if (and (>= (length netRes) 3) (= (type (nth 2 netRes)) 'STR) (> (strlen (nth 2 netRes)) 0))
+                                       (nth 2 netRes)
+                                       nil))
+                    (cond
+                      ((= netOut "SKIPPED_TINY")
+                       (setq ok nil outcome 'SKIPPED_TINY warnMsg nil))
+                      ((and (listp netHandles) (> (length netHandles) 0))
+                       (setq anyNetOk nil)
+                       (foreach nh netHandles
+                         (if (and (= (type nh) 'STR)
+                                  (setq hEnt (handent nh))
+                                  (setq hVla (vl-catch-all-apply 'vlax-ename->vla-object (list hEnt)))
+                                  (not (vl-catch-all-error-p hVla))
+                                  (= (type hVla) 'VLA-OBJECT)
+                                  (not (vlax-erased-p hVla)))
+                           (progn
+                             (_FinishHatchObj hVla (= regionRole "ELEVATION"))
+                             (setq anyNetOk T)
+                           )
+                         )
+                       )
+                       (if anyNetOk
+                         (setq ok      T
+                               outcome (cond
+                                         ((= regionRole "ELEVATION") 'ELEV_SOLID)
+                                         ((= netOut "FALLBACK_SOLID") 'FALLBACK_SOLID)
+                                         ((or (= rawPat "") (= rawPat "NONE")) 'NONE_TO_SOLID)
+                                         ((null patType) 'FALLBACK_SOLID)
+                                         (T 'CREATED))
+                               warnMsg (cond
+                                         ((and (/= regionRole "ELEVATION") (null patType)
+                                               (/= rawPat "") (/= rawPat "NONE") (/= rawPat "SOLID"))
+                                          (strcat "pattern '" rawPat "' not found -> SOLID"))
+                                         ((= netOut "FALLBACK_SOLID") netDetail)
+                                         (T nil)))
+                       )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+
+            ;; Attempt 3: Pure-LISP copy+explode fallback (disjoint multi-island AcDbRegions OR closed curve boundary)
+            (if (and (not ok) (not (eq outcome 'SKIPPED_TINY)))
+              (progn
+                (setq expPair   (_R2L:ExplodeRegionCopy regObj)
+                      subRegs   (nth 0 expPair)
+                      curveObjs (nth 1 expPair))
+                (cond
+                  (subRegs
+                   (foreach cItem curveObjs (_R2L:DeleteEntitySafe cItem))
+                   (setq anyOk nil anyFallback nil firstWarn nil)
+                   (foreach subR subRegs
+                     (if (not (_R2L:RegionIsDegenerateP subR))
+                       (progn
+                         (setq subRes  (_HatchSingleReg subR)
+                               subOk   (nth 0 subRes)
+                               subOut  (nth 1 subRes)
+                               subWarn (nth 2 subRes))
+                         (if subOk (setq anyOk T))
+                         (if (eq subOut 'FALLBACK_SOLID) (setq anyFallback T))
+                         (if (and subWarn (null firstWarn)) (setq firstWarn subWarn))
+                       )
+                     )
+                     (_R2L:DeleteEntitySafe subR)
+                   )
+                   (if anyOk
+                     (setq ok      T
+                           outcome (cond
+                                     ((= regionRole "ELEVATION") 'ELEV_SOLID)
+                                     (anyFallback                'FALLBACK_SOLID)
+                                     (T                          'CREATED))
+                           warnMsg firstWarn)
+                   )
+                  )
+                  (curveObjs
+                   ;; Guard against massive exploded curve counts (e.g. >2000) that stall COM AppendOuterLoop
+                   (if (<= (length curveObjs) 2000)
+                     (setq curveRes (_HatchSingleObjList curveObjs regObj))
+                     (setq curveRes (list nil 'FAILED nil))
+                   )
+                   (foreach cItem curveObjs (_R2L:DeleteEntitySafe cItem))
+                   (if (nth 0 curveRes)
+                     (setq ok      T
+                           outcome (nth 1 curveRes)
+                           warnMsg (nth 2 curveRes))
+                   )
                   )
                 )
               )

@@ -264,13 +264,13 @@
                                      uniqueRows lookup labLookup r2lSettings createHatches overwriteLayers propsMode autoFillMissing rgbTol
                                      scaleMult transpStr colorStr
                                      invalidCount dupRgb dupName entries blocks
-                                     r2lSig prevMtSig mtChangedP missingLayerP needLayerSync
+                                     r2lSig prevMtSig mtExplicitEditP mtChangedP missingLayerP needLayerSync
                                      vc viewEnts allViewObjs vObj vEnt vEd vSig vcDirty dirtyViewObjs
                                      syncedViewCount cachedViewCount
                                      autoFilledCount src3dEnts hintMap3D afScanObjs afNamesU afRes afGenRows afMergeRes builtAf
                                      previouslyLocked syncedLayerKeys
                                      newLayerCount overwroteLayerCount keptLayerCount failedLayerCount layerWarnings
-                                     rowSpec layName syncRes statusTag warnMsg
+                                     rowSpec layName layKeyU doOverwriteLay syncRes statusTag warnMsg
                                      scannedCount totalRelayered totalReverted failedEntityCount
                                      staleGenHatches staleDeleted regionQueue patCache
                                      secHatchesCreated elevHatchesCreated
@@ -316,6 +316,7 @@
           ;; Compute R2L signature & partition view entities into dirty vs cached (pure read-only check!)
           (setq r2lSig          (_R2L:ComputeR2LSig r2lSettings uniqueRows)
                 prevMtSig       (_R2L:GetSyncSigXData mtObj)
+                mtExplicitEditP (and prevMtSig (/= prevMtSig r2lSig))
                 mtChangedP      (or forceFullP (null prevMtSig) (/= prevMtSig r2lSig))
                 missingLayerP   (not (vl-every '(lambda (r) (tblsearch "LAYER" (nth 0 r))) uniqueRows))
                 needLayerSync   (or mtChangedP missingLayerP)
@@ -450,17 +451,30 @@
                     layerWarnings       nil)
               (if needLayerSync
                 (foreach rowSpec uniqueRows
-                  (setq layName   (nth 0 rowSpec)
-                        syncRes   (_R2L:EnsureAndSyncLayer doc rowSpec (and mtChangedP overwriteLayers))
-                        statusTag (nth 0 syncRes)
-                        warnMsg   (nth 1 syncRes))
+                  (setq layName        (nth 0 rowSpec)
+                        layKeyU        (strcase layName)
+                        ;; Prevent a later unedited (never-cached) assembly in the same A2B run from
+                        ;; clobbering shared layer colors that an earlier edited assembly just wrote.
+                        doOverwriteLay (and mtChangedP
+                                            overwriteLayers
+                                            (or mtExplicitEditP
+                                                forceFullP
+                                                (not (and (boundp '*A2D-BUILD-OVERWROTE-LAYERS*)
+                                                          (member layKeyU *A2D-BUILD-OVERWROTE-LAYERS*)))))
+                        syncRes        (_R2L:EnsureAndSyncLayer doc rowSpec doOverwriteLay)
+                        statusTag      (nth 0 syncRes)
+                        warnMsg        (nth 1 syncRes))
                   (cond
                     ((= statusTag "NEW")
                      (setq newLayerCount   (1+ newLayerCount)
-                           syncedLayerKeys (cons (strcase layName) syncedLayerKeys)))
+                           syncedLayerKeys (cons layKeyU syncedLayerKeys)))
                     ((= statusTag "OVERWROTE")
                      (setq overwroteLayerCount (1+ overwroteLayerCount)
-                           syncedLayerKeys     (cons (strcase layName) syncedLayerKeys)))
+                           syncedLayerKeys     (cons layKeyU syncedLayerKeys))
+                     (if (and (boundp '*A2D-BUILD-OVERWROTE-LAYERS*)
+                              (not (member layKeyU *A2D-BUILD-OVERWROTE-LAYERS*)))
+                       (setq *A2D-BUILD-OVERWROTE-LAYERS* (cons layKeyU *A2D-BUILD-OVERWROTE-LAYERS*))
+                     ))
                     ((= statusTag "KEPT")
                      (setq keptLayerCount (1+ keptLayerCount)))
                     (T
@@ -735,7 +749,9 @@
                               (setq modifiedBlockNames (cons (strcase rBlk) modifiedBlockNames))
                             )
                           )
-                          (setq hatchesFailed (1+ hatchesFailed))
+                          (if (not (eq hOutcome 'SKIPPED_TINY))
+                            (setq hatchesFailed (1+ hatchesFailed))
+                          )
                         )
                         (if hWarn
                           (progn
@@ -751,8 +767,10 @@
                 )
               )
 
-              ;; Stamp sync signature on R2L MText and synced view INSERTs when run completed cleanly
-              (if (and (= failedLayerCount 0) (= failedEntityCount 0) (= hatchesFailed 0))
+              ;; Stamp sync signature whenever layers synced cleanly so an isolated
+              ;; un-hatchable region or bad sub-entity never prevents caching or forces
+              ;; full re-relayering & layer overwrites on subsequent A2B runs.
+              (if (= failedLayerCount 0)
                 (progn
                   (_R2L:SetSyncSigXData mtObj r2lSig)
                   (foreach vObj dirtyViewObjs
@@ -785,7 +803,9 @@
                       (> elevHatchesCreated 0)
                       (> staleDeleted 0)
                       (> totalReverted 0))
-                (vl-catch-all-apply 'vla-Regen (list doc (if (boundp 'acAllViewports) acAllViewports 1)))
+                (_R2L:CallWithHpMaxLoops 200000
+                  (function (lambda ()
+                    (vla-Regen doc (if (boundp 'acAllViewports) acAllViewports 1)))))
               )
 
               (setq prevNomutt (getvar "NOMUTT"))
@@ -807,11 +827,13 @@
                              (if (> cachedViewCount 0) (strcat ", " (itoa cachedViewCount) " cached") "")
                              " | Entities: " (itoa totalRelayered) " relayered"
                              (if (> totalReverted 0) (strcat ", " (itoa totalReverted) " reverted") "")
+                             (if (> failedEntityCount 0) (strcat ", " (itoa failedEntityCount) " skipped") "")
                              " (" propsMode ", " (itoa (length modifiedBlockNames)) " blk(s))"
                              (if createHatches
                                (strcat " | Hatches: " (itoa secHatchesCreated) " sec, "
                                        (itoa elevHatchesCreated) " elev SOLID"
                                        (if (> staleDeleted 0) (strcat " (replaced " (itoa staleDeleted) ")") "")
+                                       (if (> hatchesFailed 0) (strcat " [" (itoa hatchesFailed) " region(s) skipped]") "")
                                        " (x" (_R2L:FormatNumCompact scaleMult 2)
                                        ", Col=" colorStr ", Tr=" transpStr ")")
                                (strcat " | Hatches: OFF"
@@ -1671,7 +1693,9 @@
                           (setq modifiedBlockNames (cons (strcase rBlk) modifiedBlockNames))
                         )
                       )
-                      (setq hatchesFailed (1+ hatchesFailed))
+                      (if (not (eq hOutcome 'SKIPPED_TINY))
+                        (setq hatchesFailed (1+ hatchesFailed))
+                      )
                     )
                     (if hWarn
                       (progn
@@ -1730,7 +1754,9 @@
                   (> elevHatchesCreated 0)
                   (> staleDeleted 0)
                   (> existingAnsi31Aligned 0))
-            (vl-catch-all-apply 'vla-Regen (list doc (if (boundp 'acAllViewports) acAllViewports 1)))
+            (_R2L:CallWithHpMaxLoops 200000
+              (function (lambda ()
+                (vla-Regen doc (if (boundp 'acAllViewports) acAllViewports 1)))))
           )
 
           (vl-catch-all-apply 'vla-EndUndoMark (list doc))

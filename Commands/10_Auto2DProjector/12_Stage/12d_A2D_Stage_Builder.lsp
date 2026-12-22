@@ -1013,7 +1013,7 @@
                                     frontView topView fCtr tCtr fSh tSh secInfo ax
                                     exist2dLay exist3dLay prev3dSig needSheetRebuild need3dRebuild layStatus
                                     sheetRes createdLayouts
-                                    cfgScopeRes cfgSheetChanged buildRes
+                                    cfgScopeRes cfgSheetChanged r2lCallRes buildRes
                                     lay3dObj lay3dBlk sw sh ml mo tbh ux1 uy1 ux2 uy2 vpGap vpW vpH
                                     heroDir rearDir top3dDir xrayDir vsPrim sLay
                                     frMinX frMinY frMaxX frMaxY padInit)
@@ -2041,22 +2041,41 @@
           ;; ----------------------------------------------------------------
           ;; PHASE D2: Zero-Prompt RGB-to-Layer Sync from Editable Staging MText
           ;;           Signature-cached: skips unchanged views & MText with zero Regen!
+          ;;           Fault-isolated: an unexpected R2L error never aborts A2B or sheets.
           ;; ----------------------------------------------------------------
+          (setq r2lCallRes nil)
           (cond
             ((fboundp 'a2d:r2l-apply-to-assembly-ex)
-              (a2d:r2l-apply-to-assembly-ex doc ownerHandle
-                (append (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveViews)
-                        (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveSecs)
-                        (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveDets))
-                targetScale
-                forceRebuild)
+              (setq r2lCallRes
+                (vl-catch-all-apply
+                  'a2d:r2l-apply-to-assembly-ex
+                  (list doc ownerHandle
+                    (append (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveViews)
+                            (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveSecs)
+                            (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveDets))
+                    targetScale
+                    forceRebuild)))
             )
             ((fboundp 'a2d:r2l-apply-to-assembly)
-              (a2d:r2l-apply-to-assembly doc ownerHandle
-                (append (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveViews)
-                        (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveSecs)
-                        (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveDets))
-                targetScale)
+              (setq r2lCallRes
+                (vl-catch-all-apply
+                  'a2d:r2l-apply-to-assembly
+                  (list doc ownerHandle
+                    (append (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveViews)
+                            (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveSecs)
+                            (mapcar (function (lambda (x) (cdr (assoc 'code x)))) liveDets))
+                    targetScale)))
+            )
+          )
+          (if (vl-catch-all-error-p r2lCallRes)
+            (progn
+              (setq *R2L-LayersAllUnlocked* nil
+                    *R2L-XDataAppsReady*    nil)
+              (if (= (getvar "NOMUTT") 1) (vl-catch-all-apply 'setvar (list "NOMUTT" 0)))
+              (princ (strcat "\n  [A2D-R2L WARN] Sync encountered an error ("
+                             (vl-catch-all-error-message r2lCallRes)
+                             ") - keeping completed changes and continuing build."))
+              (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
             )
           )
 
@@ -2159,7 +2178,7 @@
                              (if (> restored2dCount 0) (strcat " Restored:" (itoa restored2dCount)) "")
                              (if (> dup2dDelCount 0)   (strcat " Dedup:"    (itoa dup2dDelCount))   "")
                              " | Layout:" layStatus
-                             " (" (rtos elapsed 2 2) "s)"))
+                             " (" (rtos elapsed 2 2) "s)\n"))
               (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
             )
             (princ (strcat "\n[" (if forceRebuild "A2D-REBUILD OK" "A2D-BUILD OK") "] " baseName
@@ -2173,7 +2192,7 @@
                            (if (> restored2dCount 0) (strcat " Restored:" (itoa restored2dCount)) "")
                            (if (> dup2dDelCount 0)   (strcat " Dedup:"    (itoa dup2dDelCount))   "")
                            " | Layout:" layStatus
-                           " (" (rtos elapsed 2 2) "s)"))
+                           " (" (rtos elapsed 2 2) "s)\n"))
           )
           (setq buildRes (list baseName createdLayouts))
         )
@@ -2230,7 +2249,8 @@
   )
 
   (defun clean-up ( / sLay layRec lName toDel layEnt o)
-    (setq *A2D-ACTIVE-2D-ZONE* nil)
+    (setq *A2D-ACTIVE-2D-ZONE*       nil
+          *A2D-BUILD-OVERWROTE-LAYERS* nil)
     (foreach o *A2D-SOLPROF-TMP* (util:safe-delete o))
     (setq *A2D-SOLPROF-TMP* nil)
     (foreach o *A2D-TEMP-ENTS* (util:safe-delete o))
@@ -2262,9 +2282,10 @@
   )
 
   (defun *error* (msg)
-    (setq *A2D-ACTIVE-2D-ZONE*    nil
-          *R2L-LayersAllUnlocked* nil
-          *R2L-XDataAppsReady*    nil)
+    (setq *A2D-ACTIVE-2D-ZONE*         nil
+          *A2D-BUILD-OVERWROTE-LAYERS* nil
+          *R2L-LayersAllUnlocked*      nil
+          *R2L-XDataAppsReady*         nil)
     (if (and (boundp '*A2D-BUILD-LOCKED-LAYERS*) *A2D-BUILD-LOCKED-LAYERS*)
       (progn
         (stage:restore-layer-locks doc *A2D-BUILD-LOCKED-LAYERS*)
@@ -2388,11 +2409,38 @@
                 *A2D-MS2D-NEXT-X*    nil
                 *A2D-SOLPROF-TMP*    nil)
 
-          (setq usedBases nil)
+          (setq usedBases nil
+                *A2D-BUILD-OVERWROTE-LAYERS* nil)
           (foreach pair ownerMap
-            (setq res (stage:build-single-assembly doc mspace
-                        (nth 0 pair) (nth 1 pair) (nth 2 pair) usedBases scratchLay forceRebuild))
-            (if res (setq usedBases (cons (strcase (car res)) usedBases)))
+            (setq res
+              (vl-catch-all-apply
+                'stage:build-single-assembly
+                (list doc mspace
+                  (nth 0 pair) (nth 1 pair) (nth 2 pair) usedBases scratchLay forceRebuild)))
+            (cond
+              ((vl-catch-all-error-p res)
+                (setq *A2D-ACTIVE-2D-ZONE*    nil
+                      *R2L-LayersAllUnlocked* nil
+                      *R2L-XDataAppsReady*    nil)
+                (if (and (boundp '*A2D-BUILD-LOCKED-LAYERS*) *A2D-BUILD-LOCKED-LAYERS*)
+                  (progn
+                    (stage:restore-layer-locks doc *A2D-BUILD-LOCKED-LAYERS*)
+                    (setq *A2D-BUILD-LOCKED-LAYERS* nil)
+                  )
+                )
+                (while (and (boundp '*A2D-STAGE-CFG-STACK*) *A2D-STAGE-CFG-STACK* (fboundp 'a2d:cfg-restore-scoped))
+                  (a2d:cfg-restore-scoped)
+                )
+                (vl-catch-all-apply 'setvar (list "NOMUTT" 0))
+                (princ (strcat "\n[" cmdTag " WARN] [" (nth 1 pair) "] encountered an error ("
+                               (vl-catch-all-error-message res)
+                               ") - continuing remaining assemblies.\n"))
+                (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
+              )
+              ((and (listp res) (car res))
+                (setq usedBases (cons (strcase (car res)) usedBases))
+              )
+            )
           )
 
           (clean-up)

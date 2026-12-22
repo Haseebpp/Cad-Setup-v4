@@ -19,6 +19,8 @@
 //     -> (elevRegHandles skippedCount)
 //   CadSetup:A2dTagTempDebris (handleList) -> taggedCount
 //   CadSetup:A2dSweepTempDebris ()         -> sweptCount
+//   CadSetup:A2dHatchFromRegion (regHandle patTypeInt patName scaleVal angRad)
+//     -> ((hatchHandle ...) outcomeStr detailStr)
 // ==========================================================================
 
 using System;
@@ -741,6 +743,402 @@ public class A2dEngineCommands
         }
 
         return new TypedValue((int)LispDataType.Int32, swept);
+    }
+
+    // ======================================================================
+    // LISP API 6: Crash-Proof Native ObjectARX / B-Rep Region-to-Hatch Engine
+    // (CadSetup:A2dHatchFromRegion regHandle patTypeInt patName scaleVal angRad)
+    //   -> ((hatchHandle ...) outcomeStr detailStr)
+    //   outcomeStr: "CREATED" | "FALLBACK_SOLID" | "SKIPPED_TINY" | "FAILED"
+    // Handles flipped normals, holes/islands, disjoint multi-face regions,
+    // and microscopic ACIS seam gaps with ZERO temporary DB entities!
+    // ======================================================================
+    [LispFunction("CadSetup:A2dHatchFromRegion")]
+    public ResultBuffer? A2dHatchFromRegion(ResultBuffer? args)
+    {
+        var doc = CoreApp.DocumentManager.MdiActiveDocument;
+        if (doc is null || args is null) return null;
+
+        var topArgs = SplitTopLevelArgs(args);
+        if (topArgs.Count < 5) return null;
+
+        string regHandle = ExtractString(topArgs[0], "");
+        int patTypeInt   = ExtractInt(topArgs[1], 1);
+        string patName   = ExtractString(topArgs[2], "SOLID").Trim();
+        double scaleVal  = Math.Max(1e-4, ExtractDouble(topArgs[3], 1.0));
+        double angRad    = ExtractDouble(topArgs[4], 0.0);
+
+        if (string.IsNullOrWhiteSpace(patName)) patName = "SOLID";
+        bool isReqSolid = patName.Equals("SOLID", StringComparison.OrdinalIgnoreCase);
+
+        HatchPatternType reqPatType = patTypeInt switch
+        {
+            0 => HatchPatternType.UserDefined,
+            2 => HatchPatternType.CustomDefined,
+            _ => HatchPatternType.PreDefined
+        };
+
+        EnsureHpMaxLoopsAtLeast(200000);
+
+        var createdHandles = new List<string>();
+        string outcome = "FAILED";
+        string detail  = "";
+
+        var db = doc.Database;
+        using (var tr = db.TransactionManager.StartTransaction())
+        {
+            if (!TryResolveHandle(db, regHandle, out ObjectId regId) ||
+                tr.GetObject(regId, OpenMode.ForRead, false) is not Region reg ||
+                reg.IsErased || reg.IsNull)
+            {
+                tr.Commit();
+                return BuildHatchResult(createdHandles, "FAILED", "invalid or erased AcDbRegion");
+            }
+
+            if (!TryGetRegionArea(reg, out double regArea) || regArea <= 1e-6)
+            {
+                tr.Commit();
+                return BuildHatchResult(createdHandles, "SKIPPED_TINY", "");
+            }
+
+            if (reg.BlockId.IsNull ||
+                tr.GetObject(reg.BlockId, OpenMode.ForWrite, false) is not BlockTableRecord ownerBtr)
+            {
+                tr.Commit();
+                return BuildHatchResult(createdHandles, "FAILED", "unable to open owning block");
+            }
+
+            // Determine clean hatch plane: prefer WCS +Z when region lies in XY plane (even if normal is -Z)
+            Vector3d normal = Vector3d.ZAxis;
+            double elevation = 0.0;
+            try
+            {
+                Vector3d rn = reg.Normal;
+                if (rn.Length > 1e-9)
+                {
+                    rn = rn.GetNormal();
+                    normal = Math.Abs(rn.Z) > 0.99999 ? Vector3d.ZAxis : rn;
+                }
+            }
+            catch { normal = Vector3d.ZAxis; }
+
+            Matrix3d wcsToOcs = (normal == Vector3d.ZAxis)
+                ? Matrix3d.Identity
+                : Matrix3d.WorldToPlane(normal);
+
+            if (TryGetExtents(reg, out Extents3d rbb))
+            {
+                Point3d midWcs = new Point3d(
+                    0.5 * (rbb.MinPoint.X + rbb.MaxPoint.X),
+                    0.5 * (rbb.MinPoint.Y + rbb.MaxPoint.Y),
+                    0.5 * (rbb.MinPoint.Z + rbb.MaxPoint.Z));
+                Point3d midOcs = midWcs.TransformBy(wcsToOcs);
+                elevation = Math.Abs(midOcs.Z) < 1e-6 ? 0.0 : midOcs.Z;
+            }
+
+            // Strategy 1: Direct ObjectARX Hatch.AppendLoop with the Region ObjectId
+            if (TryBuildDirectRegionHatch(db, tr, ownerBtr, regId, normal, elevation,
+                    reqPatType, patName, scaleVal, angRad, out string hDirect, out string err1))
+            {
+                createdHandles.Add(hDirect);
+                outcome = "CREATED";
+            }
+            else if (!isReqSolid && TryBuildDirectRegionHatch(db, tr, ownerBtr, regId, normal, elevation,
+                         HatchPatternType.PreDefined, "SOLID", 1.0, 0.0, out string hDirectSolid, out _))
+            {
+                createdHandles.Add(hDirectSolid);
+                outcome = "FALLBACK_SOLID";
+                detail  = string.IsNullOrEmpty(err1) ? "" : $"pattern '{patName}' failed -> SOLID ({err1})";
+            }
+            else
+            {
+                // Strategy 2: Extract B-Rep face loops into OCS Point2d polygons (zero temp DB entities!)
+                var faceLoopGroups = ExtractRegionFaceLoopsOcs(reg, wcsToOcs);
+                if (faceLoopGroups.Count > 0)
+                {
+                    // 2a: Try all faces combined into one hatch
+                    if (TryBuildBrepLoopHatch(db, tr, ownerBtr, faceLoopGroups, normal, elevation,
+                            reqPatType, patName, scaleVal, angRad, out string hBrep, out string err2))
+                    {
+                        createdHandles.Add(hBrep);
+                        outcome = "CREATED";
+                    }
+                    else if (!isReqSolid && TryBuildBrepLoopHatch(db, tr, ownerBtr, faceLoopGroups, normal, elevation,
+                                 HatchPatternType.PreDefined, "SOLID", 1.0, 0.0, out string hBrepSolid, out _))
+                    {
+                        createdHandles.Add(hBrepSolid);
+                        outcome = "FALLBACK_SOLID";
+                        detail  = string.IsNullOrEmpty(err2) ? "" : $"pattern '{patName}' failed -> SOLID ({err2})";
+                    }
+                    else
+                    {
+                        // 2b: Try each B-Rep face independently so one bad island never blocks valid islands
+                        bool anyFallback = false;
+                        string firstErr = err2;
+                        foreach (var grp in faceLoopGroups)
+                        {
+                            var single = new List<List<List<Point2d>>> { grp };
+                            if (TryBuildBrepLoopHatch(db, tr, ownerBtr, single, normal, elevation,
+                                    reqPatType, patName, scaleVal, angRad, out string hFace, out string fErr))
+                            {
+                                createdHandles.Add(hFace);
+                            }
+                            else if (!isReqSolid && TryBuildBrepLoopHatch(db, tr, ownerBtr, single, normal, elevation,
+                                         HatchPatternType.PreDefined, "SOLID", 1.0, 0.0, out string hFaceSolid, out string fErr2))
+                            {
+                                createdHandles.Add(hFaceSolid);
+                                anyFallback = true;
+                                if (string.IsNullOrEmpty(firstErr)) firstErr = fErr;
+                            }
+                            else
+                            {
+                                if (string.IsNullOrEmpty(firstErr)) firstErr = !string.IsNullOrEmpty(fErr) ? fErr : err1;
+                            }
+                        }
+
+                        if (createdHandles.Count > 0)
+                        {
+                            outcome = anyFallback ? "FALLBACK_SOLID" : "CREATED";
+                            if (anyFallback && !string.IsNullOrEmpty(firstErr))
+                                detail = $"pattern '{patName}' failed -> SOLID ({firstErr})";
+                        }
+                        else
+                        {
+                            outcome = "FAILED";
+                            detail  = !string.IsNullOrEmpty(firstErr) ? firstErr : err1;
+                        }
+                    }
+                }
+                else
+                {
+                    outcome = "FAILED";
+                    detail  = !string.IsNullOrEmpty(err1) ? err1 : "no valid closed B-Rep loops";
+                }
+            }
+
+            tr.Commit();
+        }
+
+        return BuildHatchResult(createdHandles, outcome, detail);
+    }
+
+    private static void EnsureHpMaxLoopsAtLeast(int minLoops)
+    {
+        try
+        {
+            object? cur = CoreApp.GetSystemVariable("HPMAXLOOPS");
+            if (cur is not null)
+            {
+                int iv = Convert.ToInt32(cur);
+                if (iv > 0 && iv < minLoops)
+                    CoreApp.SetSystemVariable("HPMAXLOOPS", Math.Min(10000000, minLoops));
+            }
+        }
+        catch { /* Best effort across AutoCAD profiles */ }
+    }
+
+    private static bool TryBuildDirectRegionHatch(
+        Database db, Transaction tr, BlockTableRecord ownerBtr, ObjectId regId,
+        Vector3d normal, double elevation,
+        HatchPatternType patType, string patName, double scaleVal, double angRad,
+        out string handleStr, out string errMsg)
+    {
+        handleStr = "";
+        errMsg = "";
+        Hatch? h = null;
+        bool addedToDb = false;
+        try
+        {
+            h = new Hatch();
+            h.SetDatabaseDefaults(db);
+            h.Normal = normal;
+            h.Elevation = elevation;
+            h.Associative = false;
+            h.HatchStyle = HatchStyle.Normal;
+
+            if (patName.Equals("SOLID", StringComparison.OrdinalIgnoreCase))
+            {
+                h.SetHatchPattern(HatchPatternType.PreDefined, "SOLID");
+            }
+            else
+            {
+                h.PatternScale = Math.Max(1e-4, scaleVal);
+                h.PatternAngle = angRad;
+                h.SetHatchPattern(patType, patName);
+            }
+
+            ownerBtr.AppendEntity(h);
+            tr.AddNewlyCreatedDBObject(h, true);
+            addedToDb = true;
+
+            var ids = new ObjectIdCollection { regId };
+            h.AppendLoop(HatchLoopTypes.Default, ids);
+            h.EvaluateHatch(true);
+
+            handleStr = h.Handle.ToString();
+            return true;
+        }
+        catch (System.Exception ex)
+        {
+            errMsg = ex.Message;
+            try
+            {
+                if (addedToDb && h is not null && !h.IsErased) h.Erase(true);
+                else h?.Dispose();
+            }
+            catch { }
+            return false;
+        }
+    }
+
+    private static List<List<List<Point2d>>> ExtractRegionFaceLoopsOcs(Region reg, Matrix3d wcsToOcs)
+    {
+        var groups = new List<List<List<Point2d>>>();
+        try
+        {
+            using var brep = new Brep(reg);
+            foreach (BrepFace face in brep.Faces)
+            {
+                try
+                {
+                    var rawLoops = ExtractFaceLoopsProjected2d(face, wcsToOcs, out _);
+                    var scored = new List<(List<Point2d> pts, double area)>();
+                    foreach (var lp in rawLoops)
+                    {
+                        if (lp.Count < 3) continue;
+                        double a = AbsPolygonArea2d(lp);
+                        if (a > 1e-6)
+                            scored.Add((lp, a));
+                    }
+                    if (scored.Count > 0)
+                    {
+                        scored.Sort((a, b) => b.area.CompareTo(a.area));
+                        groups.Add(scored.Select(x => x.pts).ToList());
+                    }
+                }
+                catch (System.Exception ex) { LogDebug("HatchFromRegion.FaceLoops", ex); }
+            }
+        }
+        catch (System.Exception ex) { LogDebug("HatchFromRegion.Brep", ex); }
+        return groups;
+    }
+
+    private static double AbsPolygonArea2d(List<Point2d> pts)
+    {
+        double sum = 0.0;
+        int n = pts.Count;
+        for (int i = 0; i < n; i++)
+        {
+            Point2d a = pts[i];
+            Point2d b = pts[(i + 1) % n];
+            sum += a.X * b.Y - b.X * a.Y;
+        }
+        return Math.Abs(0.5 * sum);
+    }
+
+    private static bool TryBuildBrepLoopHatch(
+        Database db, Transaction tr, BlockTableRecord ownerBtr,
+        List<List<List<Point2d>>> faceLoopGroups,
+        Vector3d normal, double elevation,
+        HatchPatternType patType, string patName, double scaleVal, double angRad,
+        out string handleStr, out string errMsg)
+    {
+        handleStr = "";
+        errMsg = "";
+        Hatch? h = null;
+        bool addedToDb = false;
+        try
+        {
+            h = new Hatch();
+            h.SetDatabaseDefaults(db);
+            h.Normal = normal;
+            h.Elevation = elevation;
+            h.Associative = false;
+            h.HatchStyle = HatchStyle.Normal;
+
+            if (patName.Equals("SOLID", StringComparison.OrdinalIgnoreCase))
+            {
+                h.SetHatchPattern(HatchPatternType.PreDefined, "SOLID");
+            }
+            else
+            {
+                h.PatternScale = Math.Max(1e-4, scaleVal);
+                h.PatternAngle = angRad;
+                h.SetHatchPattern(patType, patName);
+            }
+
+            ownerBtr.AppendEntity(h);
+            tr.AddNewlyCreatedDBObject(h, true);
+            addedToDb = true;
+
+            int loopsAppended = 0;
+            foreach (var grp in faceLoopGroups)
+            {
+                for (int li = 0; li < grp.Count; li++)
+                {
+                    var lp = grp[li];
+                    if (lp.Count < 3) continue;
+
+                    var p2c = new Point2dCollection(lp.Count + 1);
+                    var blg = new DoubleCollection(lp.Count + 1);
+                    foreach (var p in lp)
+                    {
+                        p2c.Add(p);
+                        blg.Add(0.0);
+                    }
+                    // Explicitly close polyline loop for AcDbHatch::appendLoop
+                    p2c.Add(lp[0]);
+                    blg.Add(0.0);
+
+                    HatchLoopTypes lType = (li == 0) ? HatchLoopTypes.External : HatchLoopTypes.Default;
+                    try
+                    {
+                        h.AppendLoop(lType, p2c, blg);
+                        loopsAppended++;
+                    }
+                    catch
+                    {
+                        // Retry inner/outer as Default if External rejects touching vertex
+                        if (lType != HatchLoopTypes.Default)
+                        {
+                            try
+                            {
+                                h.AppendLoop(HatchLoopTypes.Default, p2c, blg);
+                                loopsAppended++;
+                            }
+                            catch { /* skip degenerate sub-loop */ }
+                        }
+                    }
+                }
+            }
+
+            if (loopsAppended == 0)
+                throw new InvalidOperationException("no valid hatch loops appended");
+
+            h.EvaluateHatch(true);
+            handleStr = h.Handle.ToString();
+            return true;
+        }
+        catch (System.Exception ex)
+        {
+            errMsg = ex.Message;
+            try
+            {
+                if (addedToDb && h is not null && !h.IsErased) h.Erase(true);
+                else h?.Dispose();
+            }
+            catch { }
+            return false;
+        }
+    }
+
+    private static ResultBuffer BuildHatchResult(List<string> handles, string outcome, string detail)
+    {
+        var rb = new ResultBuffer();
+        AppendStringList(rb, handles);
+        rb.Add(new TypedValue((int)LispDataType.Text, outcome));
+        rb.Add(new TypedValue((int)LispDataType.Text, detail ?? ""));
+        return rb;
     }
 
     // ======================================================================

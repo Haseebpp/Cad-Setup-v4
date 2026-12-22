@@ -83,6 +83,7 @@
   ;; -------------------------------------------------------------------------
   ("SELECTIONPREVIEW"   3          "Performance" "Dynamic hover preview for cursor selection")
   ("HPQUICKPREVIEW"     0          "Performance" "Disable laggy hatch hover preview on dense drawings")
+  ("HPMAXLOOPS"         200000     "Performance" "Allow dense section/elevation hatches (>1000 loops) without skipping fill")
 ))
 
 ;; ===========================================================================

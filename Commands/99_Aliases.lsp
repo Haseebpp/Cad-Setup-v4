@@ -157,6 +157,12 @@
 (defun c:2PL            () (c:ANY2PL))                            ; 2PL            -> Universal entity-to-LWPOLYLINE converter (ANY2PL)
 (defun c:CADSETTINGS    () (c:CAD-SETTINGS))                      ; CADSETTINGS    -> Open CAD-SETTINGS dialog
 
+;;; --- SOLIDCRAFT LIVE-LINK (13_SolidCraftLink) -----------------------------
+(defun c:SCI            () (c:SC-IMPORT))                         ; SCI            -> Import SolidCraft .sc/.solidcraft (Stage or BlockOnly)
+(defun c:SCS            () (c:SC-SYNC))                           ; SCS            -> Re-export & sync all SolidCraft-linked assemblies
+(defun c:SCINF          () (c:SC-INFO))                           ; SCINF          -> Inspect extracted SolidCraft materials, BOM & metadata
+(defun c:SCEXP          () (c:SC-EXPORT))                         ; SCEXP          -> Headless export .sc/.solidcraft -> .step + .sc.json
+
 (if *CadSetup-Debug*
   (princ "\n[99_Aliases.lsp] Consolidated personal aliases loaded successfully.")
 )

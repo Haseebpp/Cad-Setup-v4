@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "allowErrors": true,
+  "stepExport": {
+    "stamp": true
+  },
+  "commands": [
+    {
+      "key": "document_metadata",
+      "command": "document.metadata",
+      "params": {}
+    },
+    {
+      "key": "materials",
+      "command": "material.list",
+      "params": {}
+    },
+    {
+      "key": "appearances",
+      "command": "appearance.list",
+      "params": {
+        "active_only": true
+      }
+    },
+    {
+      "key": "bom",
+      "command": "assembly.bom",
+      "params": {
+        "levels": "all",
+        "mass": false
+      }
+    },
+    {
+      "key": "components",
+      "command": "component.list",
+      "params": {
+        "compact": true,
+        "bodies": true
+      }
+    },
+    {
+      "key": "parameters",
+      "command": "parameters.list",
+      "params": {}
+    },
+    {
+      "key": "sections",
+      "command": "inspect.section.list",
+      "params": {}
+    },
+    {
+      "key": "views",
+      "command": "view.list",
+      "params": {}
+    },
+    {
+      "key": "notes",
+      "command": "note.list",
+      "params": {}
+    }
+  ]
+}

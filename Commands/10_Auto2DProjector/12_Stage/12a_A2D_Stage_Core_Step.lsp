@@ -543,7 +543,7 @@
       (cond
         ((vl-catch-all-error-p res)
           (princ (strcat "\n[A2S-STEP WARN] File dialog error (" (vl-catch-all-error-message res) "); falling back to getfiled."))
-          (getfiled title defArg "stp;step;iges;igs;sat;sldprt;sldasm;ipt;iam" 0)
+          (getfiled title defArg "sc;solidcraft;stp;step;iges;igs;sat;sldprt;sldasm;ipt;iam" 0)
         )
         ((and (listp res) (= (type (car res)) 'STR) (> (strlen (car res)) 0))
           (car res)
@@ -554,7 +554,7 @@
         (T nil)
       )
     )
-    (getfiled title defArg "stp;step;iges;igs;sat;sldprt;sldasm;ipt;iam" 0)
+    (getfiled title defArg "sc;solidcraft;stp;step;iges;igs;sat;sldprt;sldasm;ipt;iam" 0)
   )
 )
 
@@ -671,6 +671,7 @@
       nil
     )
     (T
+      (if (fboundp 'sc:sync-cli-setting) (sc:sync-cli-setting))
       (if manageUndoP (a2d:undo-start doc))
       (setq res (vl-catch-all-apply 'CadSetup:StepImportOrReplace (list filePath ownerHandle nil)))
       (if (or (vl-catch-all-error-p res) (not (listp res)) (/= (car res) "OK"))

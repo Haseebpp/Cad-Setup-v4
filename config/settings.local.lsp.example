@@ -13,4 +13,7 @@
 ;; Example 3: Enable verbose load diagnostics on startup
 ;; (setq *CadSetup-Debug* T)
 
+;; Example 4: Override solidcraft-cli.exe path for SolidCraft Live-Link (13_SolidCraftLink)
+;; (setq *CadSetup-SolidCraft-Cli* "C:\\Program Files\\SolidCraft\\solidcraft-cli.exe")
+
 (princ)

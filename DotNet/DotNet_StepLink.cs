@@ -25,7 +25,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using System.Windows.Forms;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
@@ -46,6 +48,8 @@ internal sealed class AcadWindowOwner : IWin32Window
 public class StepLinkCommands
 {
     private const string StepLinkXrecName = "A2D_STEP_LINK";
+    private const string ScLinkXrecName = "A2D_SC_LINK";
+    private const string ScManifestPrefix = "SC_MANIFEST_JSON:";
     private static int _importSequence;
 
     private static void LogDebug(string context, System.Exception ex)
@@ -61,9 +65,11 @@ public class StepLinkCommands
     }
 
     private const string DefaultCadFilter =
+        "SolidCraft & STEP (*.sc;*.solidcraft;*.stp;*.step)|*.sc;*.solidcraft;*.stp;*.step|" +
+        "SolidCraft Files (*.sc;*.solidcraft)|*.sc;*.solidcraft|" +
         "STEP Files (*.stp;*.step)|*.stp;*.step|" +
-        "All Supported 3D CAD (*.stp;*.step;*.iges;*.igs;*.sat;*.sldprt;*.sldasm;*.ipt;*.iam)|" +
-        "*.stp;*.step;*.iges;*.igs;*.sat;*.sldprt;*.sldasm;*.ipt;*.iam|" +
+        "All Supported 3D CAD (*.sc;*.solidcraft;*.stp;*.step;*.iges;*.igs;*.sat;*.sldprt;*.sldasm;*.ipt;*.iam)|" +
+        "*.sc;*.solidcraft;*.stp;*.step;*.iges;*.igs;*.sat;*.sldprt;*.sldasm;*.ipt;*.iam|" +
         "IGES Files (*.igs;*.iges)|*.igs;*.iges|" +
         "ACIS SAT Files (*.sat)|*.sat|" +
         "SolidWorks Files (*.sldprt;*.sldasm)|*.sldprt;*.sldasm|" +
@@ -258,14 +264,31 @@ public class StepLinkCommands
             "CadSetup_StepLink",
             Guid.NewGuid().ToString("N"));
 
+        bool isSolidCraft = IsSolidCraftFile(fullPath);
+        string translateInputPath = fullPath;
+        ScExportMeta? scMeta = null;
+
         try
         {
+            if (isSolidCraft)
+            {
+                doc.Editor.WriteMessage($"\n[A2S-SC] Exporting \"{fileName}\" via headless SolidCraft CLI...");
+                if (!RunSolidCraftExport(fullPath, doc, out scMeta, out string scErr) || scMeta is null)
+                    return MakeErr(scErr);
+
+                translateInputPath = scMeta.StepPath;
+                doc.Editor.WriteMessage(
+                    $"\n[A2S-SC] Sidecars ready: \"{Path.GetFileName(scMeta.StepPath)}\" & \"{Path.GetFileName(scMeta.JsonPath)}\" " +
+                    $"({scMeta.MaterialCount} mat, {scMeta.AppearanceCount} app, {scMeta.BomRowCount} BOM)" +
+                    (scMeta.WarningCount > 0 ? $" [{scMeta.WarningCount} warning(s)]" : string.Empty));
+            }
+
             Directory.CreateDirectory(tempDir);
             string tempDwg = Path.Combine(tempDir, topBlockName + ".dwg");
 
-            doc.Editor.WriteMessage($"\n[A2S-STEP] Translating \"{fileName}\"...");
+            doc.Editor.WriteMessage($"\n[A2S-STEP] Translating \"{Path.GetFileName(translateInputPath)}\"...");
 
-            if (!TranslateCadToDwg(fullPath, tempDwg, out string translateErr))
+            if (!TranslateCadToDwg(translateInputPath, tempDwg, out string translateErr))
                 return MakeErr(translateErr);
 
             if (!File.Exists(tempDwg) || new FileInfo(tempDwg).Length == 0)
@@ -290,7 +313,8 @@ public class StepLinkCommands
                     fileName,
                     syncedStr,
                     revStamp,
-                    mtimeIso);
+                    mtimeIso,
+                    scMeta);
             }
 
             return new ResultBuffer(
@@ -325,7 +349,8 @@ public class StepLinkCommands
         string fileName,
         string syncedStr,
         string revStamp,
-        string mtimeIso)
+        string mtimeIso,
+        ScExportMeta? scMeta)
     {
         // 1. Inspect sourceDb: decide direct-unpack vs wrapper, prevent self-reference,
         //    and collect every non-layout nested BlockTableRecord name in sourceDb.
@@ -513,6 +538,10 @@ public class StepLinkCommands
             }
 
             WriteStepLinkXrecord(tr, targetRef, fullPath, fileName, topBlockName, syncedStr, revStamp, mtimeIso);
+            if (scMeta is not null)
+                WriteScLinkXrecord(tr, targetRef, fullPath, scMeta.StepPath, scMeta.JsonPath, scMeta.DesignHash, scMeta.SolidCraftVersion, syncedStr);
+            else
+                RemoveXrecordIfPresent(tr, targetRef, ScLinkXrecName);
             blkHandle = targetRef.Handle.ToString();
 
             // Force graphics refresh on every reference to topBtrId or any replaced nested BTR
@@ -636,6 +665,237 @@ public class StepLinkCommands
         catch (System.Exception ex) { LogDebug("ResolveTranslatorExePath.ProgramFilesScan", ex); }
 
         return null;
+    }
+
+    // ----------------------------------------------------------------------
+    // SolidCraft (.sc / .solidcraft) Headless Export via Export-SolidCraft.ps1
+    // ----------------------------------------------------------------------
+    private sealed class ScExportMeta
+    {
+        public string StepPath { get; init; } = string.Empty;
+        public string JsonPath { get; init; } = string.Empty;
+        public string DesignHash { get; init; } = string.Empty;
+        public string SolidCraftVersion { get; init; } = string.Empty;
+        public int MaterialCount { get; init; }
+        public int AppearanceCount { get; init; }
+        public int BomRowCount { get; init; }
+        public int WarningCount { get; init; }
+    }
+
+    private static bool IsSolidCraftFile(string path)
+    {
+        string ext = Path.GetExtension(path);
+        return string.Equals(ext, ".sc", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(ext, ".solidcraft", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ResolveSolidCraftExportScript()
+    {
+        string? envScript = Environment.GetEnvironmentVariable("CADSETUP_SC_EXPORT_SCRIPT");
+        if (!string.IsNullOrWhiteSpace(envScript) && File.Exists(envScript))
+            return Path.GetFullPath(envScript);
+
+        string? envRoot = Environment.GetEnvironmentVariable("CADSETUP_ROOT");
+        if (!string.IsNullOrWhiteSpace(envRoot))
+        {
+            string cand = Path.Combine(envRoot, "Commands", "13_SolidCraftLink", "Scripts", "Export-SolidCraft.ps1");
+            if (File.Exists(cand)) return cand;
+        }
+
+        try
+        {
+            string? asmPath = Assembly.GetExecutingAssembly().Location;
+            string? dir = string.IsNullOrWhiteSpace(asmPath) ? null : Path.GetDirectoryName(asmPath);
+            for (int depth = 0; depth < 8 && !string.IsNullOrWhiteSpace(dir); depth++)
+            {
+                string cand = Path.Combine(dir, "Commands", "13_SolidCraftLink", "Scripts", "Export-SolidCraft.ps1");
+                if (File.Exists(cand)) return cand;
+                dir = Directory.GetParent(dir)?.FullName;
+            }
+        }
+        catch (System.Exception ex) { LogDebug("ResolveSolidCraftExportScript", ex); }
+
+        return null;
+    }
+
+    private static bool RunSolidCraftExport(
+        string scFullPath,
+        Document doc,
+        out ScExportMeta? meta,
+        out string errorMsg)
+    {
+        meta = null;
+        errorMsg = string.Empty;
+
+        string? scriptPath = ResolveSolidCraftExportScript();
+        if (scriptPath is null)
+        {
+            errorMsg = "Could not locate Commands\\13_SolidCraftLink\\Scripts\\Export-SolidCraft.ps1.";
+            return false;
+        }
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            WorkingDirectory = Path.GetDirectoryName(scFullPath) ?? string.Empty,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        psi.ArgumentList.Add("-NoProfile");
+        psi.ArgumentList.Add("-NonInteractive");
+        psi.ArgumentList.Add("-ExecutionPolicy");
+        psi.ArgumentList.Add("Bypass");
+        psi.ArgumentList.Add("-File");
+        psi.ArgumentList.Add(scriptPath);
+        psi.ArgumentList.Add("-InputFile");
+        psi.ArgumentList.Add(scFullPath);
+
+        string? cliOverride = Environment.GetEnvironmentVariable("CADSETUP_SOLIDCRAFT_CLI");
+        if (!string.IsNullOrWhiteSpace(cliOverride))
+        {
+            psi.ArgumentList.Add("-SolidCraftCli");
+            psi.ArgumentList.Add(cliOverride);
+        }
+
+        using var proc = Process.Start(psi);
+        if (proc is null)
+        {
+            errorMsg = "Failed to launch powershell.exe for Export-SolidCraft.ps1.";
+            return false;
+        }
+
+        var outTask = proc.StandardOutput.ReadToEndAsync();
+        var errTask = proc.StandardError.ReadToEndAsync();
+
+        if (!proc.WaitForExit(610_000))
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            errorMsg = "SolidCraft headless export timed out after 10 minutes.";
+            return false;
+        }
+
+        string stdOut = outTask.GetAwaiter().GetResult();
+        string stdErr = errTask.GetAwaiter().GetResult();
+
+        string? manifestJson = null;
+        using (var reader = new StringReader(stdOut))
+        {
+            string? line;
+            while ((line = reader.ReadLine()) is not null)
+            {
+                if (line.StartsWith(ScManifestPrefix, StringComparison.Ordinal))
+                    manifestJson = line.Substring(ScManifestPrefix.Length).Trim();
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(manifestJson))
+        {
+            string detail = !string.IsNullOrWhiteSpace(stdErr) ? stdErr.Trim() : stdOut.Trim();
+            errorMsg = string.IsNullOrWhiteSpace(detail)
+                ? $"Export-SolidCraft.ps1 failed with exit code {proc.ExitCode}."
+                : $"Export-SolidCraft.ps1 failed (code {proc.ExitCode}): {detail}";
+            return false;
+        }
+
+        try
+        {
+            using var jdoc = JsonDocument.Parse(manifestJson);
+            var root = jdoc.RootElement;
+            bool ok = root.TryGetProperty("ok", out var okProp) && okProp.ValueKind == JsonValueKind.True;
+            if (!ok)
+            {
+                string err = root.TryGetProperty("error", out var eProp) ? (eProp.GetString() ?? string.Empty) : string.Empty;
+                errorMsg = string.IsNullOrWhiteSpace(err) ? $"SolidCraft export failed (exit code {proc.ExitCode})." : err;
+                return false;
+            }
+
+            if (root.TryGetProperty("warnings", out var warnsEl) && warnsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var w in warnsEl.EnumerateArray())
+                {
+                    string wt = w.GetString() ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(wt))
+                        doc.Editor.WriteMessage($"\n[A2S-SC WARN] {wt}");
+                }
+            }
+
+            string stepPath = root.TryGetProperty("stepPath", out var sp) ? (sp.GetString() ?? string.Empty) : string.Empty;
+            if (string.IsNullOrWhiteSpace(stepPath) || !File.Exists(stepPath))
+            {
+                errorMsg = "SolidCraft export reported OK but did not produce a STEP file.";
+                return false;
+            }
+
+            meta = new ScExportMeta
+            {
+                StepPath = stepPath,
+                JsonPath = root.TryGetProperty("jsonPath", out var jp) ? (jp.GetString() ?? string.Empty) : string.Empty,
+                DesignHash = root.TryGetProperty("designHash", out var dh) ? (dh.GetString() ?? string.Empty) : string.Empty,
+                SolidCraftVersion = root.TryGetProperty("solidCraftVersion", out var sv) ? (sv.GetString() ?? string.Empty) : string.Empty,
+                MaterialCount = root.TryGetProperty("materialCount", out var mc) && mc.TryGetInt32(out int mci) ? mci : 0,
+                AppearanceCount = root.TryGetProperty("appearanceCount", out var ac) && ac.TryGetInt32(out int aci) ? aci : 0,
+                BomRowCount = root.TryGetProperty("bomRowCount", out var bc) && bc.TryGetInt32(out int bci) ? bci : 0,
+                WarningCount = root.TryGetProperty("warningCount", out var wc) && wc.TryGetInt32(out int wci) ? wci : 0
+            };
+            return true;
+        }
+        catch (System.Exception ex)
+        {
+            LogDebug("RunSolidCraftExport.ParseManifest", ex);
+            errorMsg = $"Failed parsing SolidCraft export manifest: {ex.Message}";
+            return false;
+        }
+    }
+
+    private static void WriteScLinkXrecord(
+        Transaction tr,
+        Entity ent,
+        string sourcePath,
+        string stepPath,
+        string jsonPath,
+        string designHash,
+        string scVersion,
+        string syncedStr)
+    {
+        if (ent.ExtensionDictionary.IsNull)
+            ent.CreateExtensionDictionary();
+
+        var extDict = (DBDictionary)tr.GetObject(ent.ExtensionDictionary, OpenMode.ForWrite);
+        if (extDict.Contains(ScLinkXrecName))
+        {
+            ObjectId oldId = extDict.GetAt(ScLinkXrecName);
+            extDict.Remove(ScLinkXrecName);
+            if (!oldId.IsNull && !oldId.IsErased)
+                tr.GetObject(oldId, OpenMode.ForWrite).Erase(true);
+        }
+
+        var xrec = new Xrecord
+        {
+            Data = new ResultBuffer(
+                new TypedValue(1, sourcePath),
+                new TypedValue(2, stepPath),
+                new TypedValue(3, jsonPath),
+                new TypedValue(4, designHash),
+                new TypedValue(5, scVersion),
+                new TypedValue(6, syncedStr))
+        };
+        extDict.SetAt(ScLinkXrecName, xrec);
+        tr.AddNewlyCreatedDBObject(xrec, true);
+    }
+
+    private static void RemoveXrecordIfPresent(Transaction tr, Entity ent, string xrecName)
+    {
+        if (ent.ExtensionDictionary.IsNull) return;
+        var extDict = (DBDictionary)tr.GetObject(ent.ExtensionDictionary, OpenMode.ForWrite);
+        if (!extDict.Contains(xrecName)) return;
+        ObjectId oldId = extDict.GetAt(xrecName);
+        extDict.Remove(xrecName);
+        if (!oldId.IsNull && !oldId.IsErased)
+            tr.GetObject(oldId, OpenMode.ForWrite).Erase(true);
     }
 
     // ----------------------------------------------------------------------

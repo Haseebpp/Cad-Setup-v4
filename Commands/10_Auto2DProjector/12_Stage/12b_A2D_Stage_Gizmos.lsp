@@ -914,6 +914,7 @@
       (setq insPtUcs (getpoint "\n[A2S-STEP] Specify insertion point <0,0,0>: ")
             insPtWcs (if insPtUcs (trans insPtUcs 1 0) '(0.0 0.0 0.0)))
       (a2d:undo-start doc)
+      (if (fboundp 'sc:sync-cli-setting) (sc:sync-cli-setting))
       (setq res (vl-catch-all-apply 'CadSetup:StepImportOrReplace (list filePath nil insPtWcs)))
       (a2d:undo-end doc)
       (if (or (vl-catch-all-error-p res) (not (listp res)) (/= (car res) "OK"))

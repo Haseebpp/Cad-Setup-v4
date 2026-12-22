@@ -29,4 +29,10 @@
   (setq *CadSetup-Debug* nil)
 )
 
+;; Optional explicit path to solidcraft-cli.exe for Commands\13_SolidCraftLink.
+;; Leave nil to auto-detect (Program Files\SolidCraft\solidcraft-cli.exe or PATH).
+(if (not (boundp '*CadSetup-SolidCraft-Cli*))
+  (setq *CadSetup-SolidCraft-Cli* nil)
+)
+
 (princ)

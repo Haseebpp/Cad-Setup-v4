@@ -2,7 +2,7 @@
 ;;; 04_Layout-Views.lsp - Zoom, Views, Annotation Shortcuts & Layout Presentation
 ;;; Layer: Commands (Priority 04)
 ;;; Author   : Haseeb
-;;; Commands : TS, A3SERIES, VPCLIPRECTANGLE (VR), ZOOMANNO (ZA, ZANNO)
+;;; Commands : TS, A3SERIES, VPCLIPRECTANGLE (VR), VPCLIPDELETE (VD), ZOOMANNO (ZA, ZANNO)
 ;;; ==========================================================================
 
 (vl-load-com)
@@ -402,6 +402,105 @@
       )
     )
     (princ "\n[VR] Command must be used in Paper Space layout.")
+  )
+  (princ)
+)
+
+;; VPCLIPDELETE : Delete clipping boundary polygon from viewport(s) via VPCLIP
+(defun c:VPCLIPDELETE ( / *error* doc oldCmdecho ssPre i ent sel vpEnt vpList
+                          clipEnt count skipped )
+
+  (defun *error* (msg)
+    (if oldCmdecho (setvar 'cmdecho oldCmdecho))
+    (sssetfirst nil nil)
+    (if (boundp 'CadSetup:UndoReset)
+      (CadSetup:UndoReset)
+      (if doc (vla-endundomark doc))
+    )
+    (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
+      (princ (strcat "\n[VD] Error: " msg))
+    )
+    (princ)
+  )
+
+  ;; Ensure execution is in Paper Space (Layout mode)
+  (if (and (= (getvar 'tilemode) 0) (= (getvar 'cvport) 1))
+    (progn
+      ;; Check pre-selection (PICKFIRST)
+      (setq ssPre  (ssget "_I")
+            vpList nil)
+      (if ssPre
+        (progn
+          (repeat (setq i (sslength ssPre))
+            (setq ent (ssname ssPre (setq i (1- i))))
+            (setq vpEnt (CadSetup:GetViewportEntity ent))
+            (if (and vpEnt (not (vl-position vpEnt vpList)))
+              (setq vpList (cons vpEnt vpList))
+            )
+          )
+          (sssetfirst nil nil)
+        )
+      )
+
+      ;; Interactive selection if nothing valid was pre-selected
+      (while (and (not vpList)
+                  (setq sel (entsel "\nSelect clipped viewport or clipping boundary to delete clip: ")))
+        (setq vpEnt (CadSetup:GetViewportEntity (car sel)))
+        (if vpEnt
+          (setq vpList (list vpEnt))
+          (princ "\n[VD] Selected object is not a valid viewport or clipping boundary. Try again.")
+        )
+      )
+
+      ;; Run VPCLIP -> Delete on each clipped viewport
+      (if vpList
+        (progn
+          (setq doc (vla-get-activedocument (vlax-get-acad-object)))
+          (if (boundp 'CadSetup:UndoStart)
+            (CadSetup:UndoStart)
+            (vla-startundomark doc)
+          )
+          (setq oldCmdecho (getvar 'cmdecho))
+          (setvar 'cmdecho 0)
+
+          (setq count   0
+                skipped 0)
+          (foreach vpEnt vpList
+            (setq clipEnt (cdr (assoc 340 (entget vpEnt))))
+            (if clipEnt
+              (progn
+                (command "_.vpclip" vpEnt "_Delete")
+                (while (> (getvar 'cmdactive) 0) (command ""))
+                (setq count (1+ count))
+              )
+              (setq skipped (1+ skipped))
+            )
+          )
+
+          (setvar 'cmdecho oldCmdecho)
+          (if (boundp 'CadSetup:UndoEnd)
+            (CadSetup:UndoEnd)
+            (vla-endundomark doc)
+          )
+
+          (cond
+            ((and (> count 0) (= skipped 0))
+             (princ (strcat "\n[VD] Deleted clipping boundary from " (itoa count)
+                            (if (= count 1) " viewport." " viewports.")))
+            )
+            ((and (> count 0) (> skipped 0))
+             (princ (strcat "\n[VD] Deleted clipping boundary from " (itoa count)
+                            (if (= count 1) " viewport" " viewports")
+                            " (" (itoa skipped) " not clipped, skipped)."))
+            )
+            (t
+             (princ "\n[VD] Selected viewport is not clipped.")
+            )
+          )
+        )
+      )
+    )
+    (princ "\n[VD] Command must be used in Paper Space layout.")
   )
   (princ)
 )

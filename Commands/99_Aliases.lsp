@@ -106,6 +106,7 @@
 (defun c:REG   () (initcommandversion) (command "_.REGEN")     (princ)) ; REG   -> Regenerate active viewport display cache
 (defun c:REA   () (initcommandversion) (command "_.REGENALL")  (princ)) ; REA   -> Regenerate all viewports and model tabs
 (defun c:VR    () (c:VPCLIPRECTANGLE))                                  ; VR    -> Copy Viewport & Clip with Rectangle (VPCLIPRECTANGLE)
+(defun c:VD    () (c:VPCLIPDELETE))                                     ; VD    -> Delete viewport clipping boundary (VPCLIPDELETE)
 (defun c:ZA    () (c:ZOOMANNO))                                         ; ZA    -> Dynamic Annotative Scale from Zoom (ZOOMANNO)
 (defun c:ZANNO () (c:ZOOMANNO))                                         ; ZANNO -> Dynamic Annotative Scale from Zoom (ZOOMANNO)
 

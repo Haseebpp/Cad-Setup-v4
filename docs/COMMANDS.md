@@ -4,9 +4,9 @@
 
 ## Summary
 
-- **AutoLISP Commands (c:*):** 334 (209 module commands + 125 consolidated aliases in `Commands/99_Aliases.lsp`)
+- **AutoLISP Commands (c:*):** 350 (218 module commands + 132 consolidated aliases in `Commands/99_Aliases.lsp`)
 - **.NET AutoCAD Commands ([CommandMethod]):** 2
-- **.NET AutoLISP Bridges ([LispFunction]):** 45
+- **.NET AutoLISP Bridges ([LispFunction]):** 53
 
 ---
 
@@ -64,11 +64,12 @@
 | `BIP` | L74 | selectable bounding-box corner/center or custom base point (Default = BottomLeft). |
 | `DB` | L134 | Zero-prompt Block In-Place at Bottom-Left (Current UCS) |
 | `GB` | L169 | Zero-prompt Block In-Place anchored at World Origin (0,0,0) |
-| `DSL` | L362 | via 0.5x Distance Multiplier + optional Top-Right Rotation grip). |
-| `UB` | L1105 | If multiple blocks are selected, all instances of the same block definition receive the same update name. |
-| `UNIQUEBLOCK` | L1169 | Alias for `UB` |
-| `UNIQUE-BLOCK` | L1170 | Alias for `UB` |
-| `UBLK` | L1171 | Alias for `UB` |
+| `CUTPASTEBLOCK` | L201 | Minimal raw CUTBASE + PASTEBLOCK macro at a picked base point |
+| `DSL` | L371 | via 0.5x Distance Multiplier + optional Top-Right Rotation grip). |
+| `UB` | L1114 | If multiple blocks are selected, all instances of the same block definition receive the same update name. |
+| `UNIQUEBLOCK` | L1178 | Alias for `UB` |
+| `UNIQUE-BLOCK` | L1179 | Alias for `UB` |
+| `UBLK` | L1180 | Alias for `UB` |
 
 ### `Commands/03_Blocks/02_Group-Isolate.lsp`
 
@@ -133,7 +134,8 @@
 | `TS` | L15 | Toggle Layout between Dark Mode and Presentation White Paper (with Plot Styles) |
 | `A3SERIES` | L75 | Generate A3 Scaled Reference Frames Diagonally (1:1 to 1:50) |
 | `VPCLIPRECTANGLE` | L245 | Copy Viewport and Clip with User-Drawn Rectangle |
-| `ZOOMANNO` | L417 | Keyword options: [Current/Window/Object] <Current> |
+| `VPCLIPDELETE` | L410 | Delete clipping boundary polygon from viewport(s) via VPCLIP |
+| `ZOOMANNO` | L516 | Keyword options: [Current/Window/Object] <Current> |
 
 ### `Commands/05_Selection-Filters.lsp`
 
@@ -190,13 +192,14 @@
 | `FL0` | L1277 | Flatten Selected Objects to 2D (Z = 0) |
 | `HSCALE` | L1308 | HSC / HSCALE : Multiply Hatch Scale by an Input Factor |
 | `HROT` | L1460 | Rotate Selected Hatches (Relative Delta or Absolute Angle) |
-| `PUA` | L1624 | PUA / QA : Deep Purge & Database Audit |
-| `FIXSELECT` | L1654 | Restore Noun/Verb, Additive Selection, and Highlights |
-| `FIXBOX` | L1675 | Restore File, Command & Attribute Dialog Boxes |
-| `WF` | L1694 | Wipeout Frame Toggle (Cycle: Visible & Printable -> Draft -> Hidden) |
-| `WIPEOUTRECTANGLE` | L1730 | WR / WIPEOUTRECTANGLE : Interactively draw a rectangle and convert to wipeout |
-| `LOAD-STYLES` | L1814 | LOAD-STYLES / LST : Loads production text and dimension styles on demand |
-| `TESSELLATE` | L1953 | Non-mutating extraction, atomic undo, locked-layer guard, property & 2D/3D preservation. |
+| `HBOUND` | L1624 | newly created boundary polylines on completion. |
+| `PUA` | L1749 | PUA / QA : Deep Purge & Database Audit |
+| `FIXSELECT` | L1779 | Restore Noun/Verb, Additive Selection, and Highlights |
+| `FIXBOX` | L1800 | Restore File, Command & Attribute Dialog Boxes |
+| `WF` | L1819 | Wipeout Frame Toggle (Cycle: Visible & Printable -> Draft -> Hidden) |
+| `WIPEOUTRECTANGLE` | L1855 | WR / WIPEOUTRECTANGLE : Interactively draw a rectangle and convert to wipeout |
+| `LOAD-STYLES` | L1939 | LOAD-STYLES / LST : Loads production text and dimension styles on demand |
+| `TESSELLATE` | L2078 | Non-mutating extraction, atomic undo, locked-layer guard, property & 2D/3D preservation. |
 
 ### `Commands/07_Copy-Utilities.lsp`
 
@@ -303,23 +306,23 @@
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `A2D-BUILD` | L2406 | â€” |
-| `A2B` | L2407 | â€” |
-| `A2D-UPDATE` | L2408 | â€” |
-| `A2D-REBUILD` | L2409 | â€” |
-| `A2BR` | L2410 | â€” |
-| `A2D-SET-ORIGIN` | L2481 | â€” |
-| `A2SET-ORIGIN` | L2812 | Alias for `A2D-SET-ORIGIN` |
-| `A2ORG` | L2813 | Alias for `A2D-SET-ORIGIN` |
+| `A2D-BUILD` | L2454 | â€” |
+| `A2B` | L2455 | â€” |
+| `A2D-UPDATE` | L2456 | â€” |
+| `A2D-REBUILD` | L2457 | â€” |
+| `A2BR` | L2458 | â€” |
+| `A2D-SET-ORIGIN` | L2529 | â€” |
+| `A2SET-ORIGIN` | L2860 | Alias for `A2D-SET-ORIGIN` |
+| `A2ORG` | L2861 | Alias for `A2D-SET-ORIGIN` |
 
 ### `Commands/10_Auto2DProjector/13_RGBToLayer/13f_R2L_Hooks_Commands.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `A2D-R2L` | L1018 | â€” |
-| `A2R2L` | L1188 | Alias for `A2D-R2L` |
-| `RGB2LAYER` | L1194 | â€” |
-| `R2L` | L1829 | Alias for `RGB2LAYER` |
+| `A2D-R2L` | L1040 | â€” |
+| `A2R2L` | L1210 | Alias for `A2D-R2L` |
+| `RGB2LAYER` | L1216 | â€” |
+| `R2L` | L1855 | Alias for `RGB2LAYER` |
 
 ### `Commands/10_Auto2DProjector/14_A2D_Stage_Settings_MText.lsp`
 
@@ -332,11 +335,11 @@
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `A2D-CLEAN` | L464 | â€” |
-| `A2CLEAN` | L858 | Alias for `A2D-CLEAN` |
-| `A2D-CLIENT-CLEAN` | L859 | Alias for `A2D-CLEAN` |
-| `HATCH2LAYER` | L867 | â€” |
-| `H2L` | L931 | Alias for `HATCH2LAYER` |
+| `A2D-CLEAN` | L466 | â€” |
+| `A2CLEAN` | L860 | Alias for `A2D-CLEAN` |
+| `A2D-CLIENT-CLEAN` | L861 | Alias for `A2D-CLEAN` |
+| `HATCH2LAYER` | L869 | â€” |
+| `H2L` | L933 | Alias for `HATCH2LAYER` |
 
 ### `Commands/11_PolyConverter.lsp`
 
@@ -359,14 +362,25 @@
 | `JJ` | L189 | Batch convert & join lines/arcs to 2D Polyline |
 | `PC` | L210 | Batch force Close polyline contours |
 | `PO` | L229 | Batch force Open polyline contours |
-| `SS` | L252 | Select Similar (if objects selected) or restore Previous selection |
-| `IS` | L264 | â€” |
-| `HO` | L271 | â€” |
-| `UN` | L597 | Smart Step-Out Unisolate |
-| `UNA` | L600 | Smart Cascade Unisolate All |
-| `DD` | L607 | Smart Dim: DIMCONTINUE (1 dim selected, sets style), QDIM (other selection), or modern DIM (none) |
-| `QS` | L752 | Quick Save (suspended -REFEDIT safe) |
-| `SVC` | L753 | Save incremental copy without changing active drawing |
+| `AC` | L248 | Continue tangent arc from last curve or [Select/Undo] (DIMCONTINUE-style) |
+| `SS` | L436 | Select Similar (if objects selected) or restore Previous selection |
+| `IS` | L448 | â€” |
+| `HO` | L455 | â€” |
+| `UN` | L781 | Smart Step-Out Unisolate |
+| `UNA` | L784 | Smart Cascade Unisolate All |
+| `DD` | L791 | Smart Dim: DIMCONTINUE (1 dim selected, sets style), QDIM (other selection), or modern DIM (none) |
+| `QS` | L936 | Quick Save (suspended -REFEDIT safe) |
+| `SVC` | L937 | Save incremental copy without changing active drawing |
+| `SMARTMATCH` | L1309 | SMARTMATCH (Q) -> Dynamic Match Properties macro |
+
+### `Commands/13_SolidCraftLink/01_SC_Commands.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `SC-IMPORT` | L16 | â€” |
+| `SC-SYNC` | L96 | â€” |
+| `SC-INFO` | L174 | â€” |
+| `SC-EXPORT` | L236 | â€” |
 
 ### `Core/00_Init.lsp`
 
@@ -394,124 +408,131 @@
 | `CI` | L17 | Draw Circle |
 | `A` | L18 | Draw 3-Point Arc |
 | `H` | L19 | Open Hatch Ribbon / Fill boundaries |
-| `WI` | L20 | Create polygonal mask/wipeout |
-| `BO` | L21 | Create region/polyline boundary |
-| `D` | L24 | Measure linear distance & angle |
-| `T` | L25 | Dynamic real-time quick measure |
-| `AA` | L26 | Calculate area and perimeter |
-| `V` | L29 | Move objects |
-| `MP` | L30 | Move previously selected set |
-| `C` | L31 | Copy objects |
-| `CP` | L32 | Copy previously selected set |
-| `CS` | L33 | Copy polyline segment with live drag (COPYSEG) |
-| `CPYSEG` | L34 | Copy polyline segment with live drag (COPYSEG) |
-| `CPY` | L35 | Copy polyline segment with live drag (COPYSEG) |
-| `COPY-SEG` | L36 | Copy polyline segment with live drag (COPYSEG) |
-| `CPY-SEG` | L37 | Copy polyline segment with live drag (COPYSEG) |
-| `RR` | L38 | Rotate objects around a basepoint |
-| `HR` | L39 | Rotate hatch patterns in selection (HROT) |
-| `HROTATE` | L40 | Rotate hatch patterns in selection (HROT) |
-| `SC` | L41 | Scale objects uniformly |
-| `HSC` | L42 | Multiply hatch scale of selected hatches (HSCALE) |
-| `AL` | L44 | Align 2D/3D objects with source/target points |
-| `AR` | L45 | Modern Associative Array Ribbon |
-| `AR1` | L46 | Force legacy non-associative array |
-| `AR2` | L47 | Force modern associative ribbon array |
-| `VO` | L48 | Paste clipboard to original coordinates |
-| `VB` | L49 | Paste clipboard as an anonymous block |
-| `S` | L52 | Stretch crossing-window selection |
-| `DS` | L53 | Multi-boundary dynamic stretch (DYNSTRETCH) |
-| `DSTRETCH` | L54 | Multi-boundary dynamic stretch (DYNSTRETCH) |
-| `WRAP` | L55 | Visual concave-hull & corridor-snap shrinkwrap |
-| `O` | L56 | Offset curves by parallel distance |
-| `TR` | L57 | Trim geometry to cutting edges |
-| `EX` | L58 | Extend geometry to boundary edges |
-| `F` | L59 | Round/fillet corners |
-| `F0` | L60 | Alias for FF (zero-radius fillet) |
-| `CH` | L61 | Bevel/chamfer edges |
-| `CH0` | L62 | Alias for CC (zero-distance chamfer) |
-| `J` | L63 | Join collinear/coincident entities |
-| `X` | L64 | Break compound object into primitives |
-| `E` | L65 | Delete selected objects |
-| `OK` | L66 | Clean duplicate/overlapping lines |
-| `BR` | L67 | Break entity between 2 pick points |
-| `QSL` | L70 | Quick Select filter dialog |
-| `SV` | L71 | Select visible Model Space objects in Viewport (SELVP) |
-| `Q` | L74 | Painter tool: Match source properties |
-| `LI` | L75 | Isolate layers of selected entities |
-| `LU` | L76 | Restore layers hidden by LAYISO |
-| `LO` | L77 | Turn off layer of picked object |
-| `LON` | L78 | Turn ON all layers in drawing |
-| `LF` | L79 | Freeze layer of picked object |
-| `LTH` | L80 | Thaw ALL frozen layers |
-| `LLK` | L81 | Lock layer of picked object |
-| `LUK` | L82 | Unlock layer of picked object |
-| `LM` | L83 | Match layer of selected object to target |
-| `LC` | L84 | Set picked object's layer to Current |
-| `LCC` | L85 | Move selected entities to current working layer |
-| `LW` | L86 | Interactive Layer Walk diagnostic dialog |
-| `LMR` | L87 | Merge all items on layer into target layer |
-| `LD` | L88 | Force-purge layer and all nested entities |
-| `B` | L91 | Open Block Definition creation dialog |
-| `I` | L92 | Launch Modern Block Insertion palette |
-| `G` | L93 | Quick Block In-Place at World Origin (GB) |
-| `BL` | L94 | Joinery Block Palette |
-| `8` | L95 | Workflow Key 8: Joinery Block Palette |
-| `RH` | L96 | Flip block horizontally in place (RBH) |
-| `RV` | L97 | Flip block vertically in place (RBV) |
-| `XX` | L98 | Recursively explode selected blocks until none remain |
-| `ZE` | L101 | Zoom Extents (fits all geometry to screen) |
-| `ZW` | L102 | Zoom to user-defined rectangle Window |
-| `ZP` | L103 | Zoom to Previous viewport state |
-| `ZS` | L104 | Zoom to selected Object bounds |
-| `REG` | L105 | Regenerate active viewport display cache |
-| `REA` | L106 | Regenerate all viewports and model tabs |
-| `VR` | L107 | Copy Viewport & Clip with Rectangle (VPCLIPRECTANGLE) |
-| `ZA` | L108 | Dynamic Annotative Scale from Zoom (ZOOMANNO) |
-| `ZANNO` | L109 | Dynamic Annotative Scale from Zoom (ZOOMANNO) |
-| `DA` | L112 | Aligned dimension (follows curve angle) |
-| `DDD` | L113 | Alias for DD (Smart Dim) |
-| `DQ` | L114 | Quick Dimension (QDIM) |
-| `QD` | L115 | Quick Dimension (QDIM) |
-| `DR` | L116 | Radial dimension for arcs and circles |
-| `DDI` | L117 | Diameter dimension for circles |
-| `DAN` | L118 | Angular dimension between two vectors |
-| `DC` | L119 | Chain-continue from previous dimension extension line |
-| `DE` | L120 | Edit dimension text / orientation |
-| `TE` | L121 | Edit MText, DText, or Dimension string |
-| `CA` | L122 | Advanced Annotative Scale Manager (CANNO) |
-| `CL` | L125 | Close current active drawing window |
-| `0` | L128 | Workflow Key 0: Layer 0 & ByLayer Normalizer |
-| `BY0` | L129 | Mnemonic alias for Layer 0 & ByLayer Normalizer |
-| `1` | L130 | Workflow Key 1: Help Line & Guide Points |
-| `1M` | L131 | Switch Help Line Mode (0=Points, 1=Lines, 2=Xlines) |
-| `HLM` | L132 | Switch Help Line Mode |
-| `1X` | L133 | Toggle Help Line Mode between 1 (Lines) and 2 (Xlines) |
-| `1XX` | L134 | Set HLMODE=2 (Infinite Xlines) & launch HL |
-| `2` | L135 | Workflow Key 2: Viewport Boundary |
-| `3` | L136 | Workflow Key 3: Structural Grid Generator |
-| `GLS` | L137 | Single Structural Grid Line |
-| `GL1` | L138 | Single Structural Grid Line |
-| `4` | L139 | Workflow Key 4: Drafting & Annotations Suite (R-ANNO-*) |
-| `5` | L140 | Workflow Key 5: Materials & Elements Suite (R-MAT-*) |
-| `-` | L141 | R-Layer Selector |
-| `R-` | L142 | R-Layer Selector |
-| `RLAY` | L143 | R-Layer Selector |
-| `/` | L144 | Toggle 01-HELP-LINE layer ON/OFF |
-| `THL` | L145 | Toggle 01-HELP-LINE layer ON/OFF |
-| `RL` | L146 | Load/Sync standard layers from database |
-| `RELOAD-LAYERS` | L147 | Load/Sync standard layers from database |
-| `DCL` | L148 | Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR |
-| `DEFAULT-LAYERS` | L149 | Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR |
-| `BLL` | L150 | Draw model-space layer legend |
-| `LAYER-LEGEND` | L151 | Draw model-space layer legend |
-| `RSV` | L152 | Re-apply recommended system variables |
-| `WR` | L153 | Draw rectangle and convert to wipeout |
-| `QA` | L154 | Deep purge and audit |
-| `LST` | L155 | Load standard text & dim styles |
-| `TESS` | L156 | Tessellate curves/polylines to faceted polylines |
-| `2PL` | L157 | Universal entity-to-LWPOLYLINE converter (ANY2PL) |
-| `CADSETTINGS` | L158 | Open CAD-SETTINGS dialog |
+| `HG` | L20 | Generate associative polyline boundaries for hatches (HBOUND) |
+| `WI` | L21 | Create polygonal mask/wipeout |
+| `BO` | L22 | Create region/polyline boundary |
+| `D` | L25 | Measure linear distance & angle |
+| `T` | L26 | Dynamic real-time quick measure |
+| `AA` | L27 | Calculate area and perimeter |
+| `V` | L30 | Move objects |
+| `MP` | L31 | Move previously selected set |
+| `C` | L32 | Copy objects |
+| `CP` | L33 | Copy previously selected set |
+| `CS` | L34 | Copy polyline segment with live drag (COPYSEG) |
+| `CPYSEG` | L35 | Copy polyline segment with live drag (COPYSEG) |
+| `CPY` | L36 | Copy polyline segment with live drag (COPYSEG) |
+| `COPY-SEG` | L37 | Copy polyline segment with live drag (COPYSEG) |
+| `CPY-SEG` | L38 | Copy polyline segment with live drag (COPYSEG) |
+| `RR` | L39 | Rotate objects around a basepoint |
+| `HR` | L40 | Rotate hatch patterns in selection (HROT) |
+| `HROTATE` | L41 | Rotate hatch patterns in selection (HROT) |
+| `SC` | L42 | Scale objects uniformly |
+| `HSC` | L43 | Multiply hatch scale of selected hatches (HSCALE) |
+| `AL` | L45 | Align 2D/3D objects with source/target points |
+| `AR` | L46 | Modern Associative Array Ribbon |
+| `AR1` | L47 | Force legacy non-associative array |
+| `AR2` | L48 | Force modern associative ribbon array |
+| `VO` | L49 | Paste clipboard to original coordinates |
+| `VB` | L50 | Paste clipboard as an anonymous block |
+| `S` | L53 | Stretch crossing-window selection |
+| `DS` | L54 | Multi-boundary dynamic stretch (DYNSTRETCH) |
+| `DSTRETCH` | L55 | Multi-boundary dynamic stretch (DYNSTRETCH) |
+| `WRAP` | L56 | Visual concave-hull & corridor-snap shrinkwrap |
+| `O` | L57 | Offset curves by parallel distance |
+| `TR` | L58 | Trim geometry to cutting edges |
+| `EX` | L59 | Extend geometry to boundary edges |
+| `F` | L60 | Round/fillet corners |
+| `F0` | L61 | Alias for FF (zero-radius fillet) |
+| `CH` | L62 | Bevel/chamfer edges |
+| `CH0` | L63 | Alias for CC (zero-distance chamfer) |
+| `J` | L64 | Join collinear/coincident entities |
+| `X` | L65 | Break compound object into primitives |
+| `E` | L66 | Delete selected objects |
+| `OK` | L67 | Clean duplicate/overlapping lines |
+| `BR` | L68 | Break entity between 2 pick points |
+| `QSL` | L71 | Quick Select filter dialog |
+| `SV` | L72 | Select visible Model Space objects in Viewport (SELVP) |
+| `Q` | L75 | Smart Match Properties (reverse 1+, Last, Nested/Xref, Layer-only) |
+| `LI` | L76 | Isolate layers of selected entities |
+| `LU` | L77 | Restore layers hidden by LAYISO |
+| `LO` | L78 | Turn off layer of picked object |
+| `LON` | L79 | Turn ON all layers in drawing |
+| `LF` | L80 | Freeze layer of picked object |
+| `LTH` | L81 | Thaw ALL frozen layers |
+| `LLK` | L82 | Lock layer of picked object |
+| `LUK` | L83 | Unlock layer of picked object |
+| `LM` | L84 | Match layer of selected object to target |
+| `LC` | L85 | Set picked object's layer to Current |
+| `LCC` | L86 | Move selected entities to current working layer |
+| `LW` | L87 | Interactive Layer Walk diagnostic dialog |
+| `LMR` | L88 | Merge all items on layer into target layer |
+| `LD` | L89 | Force-purge layer and all nested entities |
+| `B` | L92 | Open Block Definition creation dialog |
+| `I` | L93 | Launch Modern Block Insertion palette |
+| `G` | L94 | Quick Block In-Place at World Origin (GB) |
+| `CPB` | L95 | Cut with base point and paste as block at same point (CUTPASTEBLOCK) |
+| `BL` | L96 | Joinery Block Palette |
+| `8` | L97 | Workflow Key 8: Joinery Block Palette |
+| `RH` | L98 | Flip block horizontally in place (RBH) |
+| `RV` | L99 | Flip block vertically in place (RBV) |
+| `XX` | L100 | Recursively explode selected blocks until none remain |
+| `ZE` | L103 | Zoom Extents (fits all geometry to screen) |
+| `ZW` | L104 | Zoom to user-defined rectangle Window |
+| `ZP` | L105 | Zoom to Previous viewport state |
+| `ZS` | L106 | Zoom to selected Object bounds |
+| `REG` | L107 | Regenerate active viewport display cache |
+| `REA` | L108 | Regenerate all viewports and model tabs |
+| `VR` | L109 | Copy Viewport & Clip with Rectangle (VPCLIPRECTANGLE) |
+| `VD` | L110 | Delete viewport clipping boundary (VPCLIPDELETE) |
+| `ZA` | L111 | Dynamic Annotative Scale from Zoom (ZOOMANNO) |
+| `ZANNO` | L112 | Dynamic Annotative Scale from Zoom (ZOOMANNO) |
+| `DA` | L115 | Aligned dimension (follows curve angle) |
+| `DDD` | L116 | Alias for DD (Smart Dim) |
+| `DQ` | L117 | Quick Dimension (QDIM) |
+| `QD` | L118 | Quick Dimension (QDIM) |
+| `DR` | L119 | Radial dimension for arcs and circles |
+| `DDI` | L120 | Diameter dimension for circles |
+| `DAN` | L121 | Angular dimension between two vectors |
+| `DC` | L122 | Chain-continue from previous dimension extension line |
+| `DE` | L123 | Edit dimension text / orientation |
+| `TE` | L124 | Edit MText, DText, or Dimension string |
+| `CA` | L125 | Advanced Annotative Scale Manager (CANNO) |
+| `CL` | L128 | Close current active drawing window |
+| `0` | L131 | Workflow Key 0: Layer 0 & ByLayer Normalizer |
+| `BY0` | L132 | Mnemonic alias for Layer 0 & ByLayer Normalizer |
+| `1` | L133 | Workflow Key 1: Help Line & Guide Points |
+| `1M` | L134 | Switch Help Line Mode (0=Points, 1=Lines, 2=Xlines) |
+| `HLM` | L135 | Switch Help Line Mode |
+| `1X` | L136 | Toggle Help Line Mode between 1 (Lines) and 2 (Xlines) |
+| `1XX` | L137 | Set HLMODE=2 (Infinite Xlines) & launch HL |
+| `2` | L138 | Workflow Key 2: Viewport Boundary |
+| `3` | L139 | Workflow Key 3: Structural Grid Generator |
+| `GLS` | L140 | Single Structural Grid Line |
+| `GL1` | L141 | Single Structural Grid Line |
+| `4` | L142 | Workflow Key 4: Drafting & Annotations Suite (R-ANNO-*) |
+| `5` | L143 | Workflow Key 5: Materials & Elements Suite (R-MAT-*) |
+| `-` | L144 | R-Layer Selector |
+| `R-` | L145 | R-Layer Selector |
+| `RLAY` | L146 | R-Layer Selector |
+| `/` | L147 | Toggle 01-HELP-LINE layer ON/OFF |
+| `THL` | L148 | Toggle 01-HELP-LINE layer ON/OFF |
+| `RL` | L149 | Load/Sync standard layers from database |
+| `RELOAD-LAYERS` | L150 | Load/Sync standard layers from database |
+| `DCL` | L151 | Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR |
+| `DEFAULT-LAYERS` | L152 | Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR |
+| `BLL` | L153 | Draw model-space layer legend |
+| `LAYER-LEGEND` | L154 | Draw model-space layer legend |
+| `RSV` | L155 | Re-apply recommended system variables |
+| `WR` | L156 | Draw rectangle and convert to wipeout |
+| `QA` | L157 | Deep purge and audit |
+| `LST` | L158 | Load standard text & dim styles |
+| `TESS` | L159 | Tessellate curves/polylines to faceted polylines |
+| `2PL` | L160 | Universal entity-to-LWPOLYLINE converter (ANY2PL) |
+| `CADSETTINGS` | L161 | Open CAD-SETTINGS dialog |
+| `SCI` | L164 | Import SolidCraft .sc/.solidcraft (Stage or BlockOnly) |
+| `SCS` | L165 | Re-export & sync all SolidCraft-linked assemblies |
+| `SCINF` | L166 | Inspect extracted SolidCraft materials, BOM & metadata |
+| `SCEXP` | L167 | Headless export .sc/.solidcraft -> .step + .sc.json |
 
 ---
 
@@ -526,12 +547,13 @@
 
 | LISP Function | Source Module | Line |
 | :--- | :--- | ---: |
-| `CadSetup:A2dFilterValidSolids` | `DotNet/DotNet_A2dEngine.cs` | L63 |
-| `CadSetup:A2dSectionSlice` | `DotNet/DotNet_A2dEngine.cs` | L100 |
-| `CadSetup:A2dColorizeSolprof` | `DotNet/DotNet_A2dEngine.cs` | L259 |
-| `CadSetup:A2dBuildElevFill` | `DotNet/DotNet_A2dEngine.cs` | L405 |
-| `CadSetup:A2dTagTempDebris` | `DotNet/DotNet_A2dEngine.cs` | L614 |
-| `CadSetup:A2dSweepTempDebris` | `DotNet/DotNet_A2dEngine.cs` | L641 |
+| `CadSetup:A2dFilterValidSolids` | `DotNet/DotNet_A2dEngine.cs` | L65 |
+| `CadSetup:A2dSectionSlice` | `DotNet/DotNet_A2dEngine.cs` | L102 |
+| `CadSetup:A2dColorizeSolprof` | `DotNet/DotNet_A2dEngine.cs` | L261 |
+| `CadSetup:A2dBuildElevFill` | `DotNet/DotNet_A2dEngine.cs` | L407 |
+| `CadSetup:A2dTagTempDebris` | `DotNet/DotNet_A2dEngine.cs` | L616 |
+| `CadSetup:A2dSweepTempDebris` | `DotNet/DotNet_A2dEngine.cs` | L643 |
+| `CadSetup:A2dHatchFromRegion` | `DotNet/DotNet_A2dEngine.cs` | L756 |
 | `CadSetup:NetRefIbEnter` | `DotNet/DotNet_IsolateBlock.cs` | L2508 |
 | `CadSetup:NetRefIbBeforeClose` | `DotNet/DotNet_IsolateBlock.cs` | L2517 |
 | `CadSetup:NetRefIbResolvePending` | `DotNet/DotNet_IsolateBlock.cs` | L2526 |
@@ -562,10 +584,17 @@
 | `CadSetup:NetKbHasStack` | `DotNet/DotNet_KbBlockEdit.cs` | L2066 |
 | `CadSetup:NetKbStatus` | `DotNet/DotNet_KbBlockEdit.cs` | L2078 |
 | `CadSetup:NetAddLayersToGroup` | `DotNet/DotNet_LayerGroup.cs` | L37 |
-| `CadSetup:StepPickFile` | `DotNet/DotNet_StepLink.cs` | L77 |
-| `CadSetup:StepFileExists` | `DotNet/DotNet_StepLink.cs` | L137 |
-| `CadSetup:StepReadLink` | `DotNet/DotNet_StepLink.cs` | L153 |
-| `CadSetup:StepImportOrReplace` | `DotNet/DotNet_StepLink.cs` | L214 |
+| `CadSetup:ScSetCliPath` | `DotNet/DotNet_SolidCraftLink.cs` | L73 |
+| `CadSetup:ScSetScriptPath` | `DotNet/DotNet_SolidCraftLink.cs` | L87 |
+| `CadSetup:ScPickFile` | `DotNet/DotNet_SolidCraftLink.cs` | L104 |
+| `CadSetup:ScExport` | `DotNet/DotNet_SolidCraftLink.cs` | L159 |
+| `CadSetup:ScReadLink` | `DotNet/DotNet_SolidCraftLink.cs` | L291 |
+| `CadSetup:ScWriteLink` | `DotNet/DotNet_SolidCraftLink.cs` | L343 |
+| `CadSetup:ScFormatInfo` | `DotNet/DotNet_SolidCraftLink.cs` | L396 |
+| `CadSetup:StepPickFile` | `DotNet/DotNet_StepLink.cs` | L83 |
+| `CadSetup:StepFileExists` | `DotNet/DotNet_StepLink.cs` | L143 |
+| `CadSetup:StepReadLink` | `DotNet/DotNet_StepLink.cs` | L159 |
+| `CadSetup:StepImportOrReplace` | `DotNet/DotNet_StepLink.cs` | L220 |
 | `CadSetup:NetSetDebug` | `DotNet/DotNet_UiHelpers.cs` | L79 |
 | `CadSetup:NetGetDebug` | `DotNet/DotNet_UiHelpers.cs` | L103 |
 | `CadSetup:NetGetClipboardText` | `DotNet/DotNet_UiHelpers.cs` | L113 |

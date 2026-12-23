@@ -3,65 +3,69 @@
 ;;; ============================================================================
 ;;; Suite      : Auto2DProjector Modular Drafting Software (Level 6 Extension)
 ;;; Commands   :
-;;;   A2D-CFG (Alias: A2CFG) - Create or reset a staged assembly's editable
-;;;                            Assembly Drawing Settings MText from A2D_Settings.csv
+;;;   A2D-STAGE-CFG (Alias: A2S-CFG) - Create or reset a staged assembly's editable
+;;;                                    Assembly Drawing Settings MText from A2D_Settings.lsp
 ;;; Integration:
 ;;;   A2S (A2D-STAGE) - Always creates (or preserves on re-stage) a beautified,
 ;;;                     tab-spaced Assembly Drawing Settings MText on A2D-STAGE
 ;;;                     above the R2L Table card to the right of each 3D preview.
 ;;;   A2B (A2D-BUILD) - Zero-prompt: reads the Assembly Settings MText as a scoped
-;;;                     per-assembly override on top of Config/A2D_Settings.csv
-;;;                     (never mutating the CSV!), triggers sheet rebuild when
+;;;                     per-assembly override on top of Config/A2D_Settings.lsp
+;;;                     (never mutating the config!), triggers sheet rebuild when
 ;;;                     sheet/scale settings change, and auto-refreshes card
 ;;;                     colors & tab alignment in-place when valid.
-;;;   A2CLR           - Cleans up Assembly Settings MTexts along with gizmos & R2L.
+;;;   A2S-CLEAR       - Cleans up Assembly Settings MTexts along with gizmos & R2L.
 ;;; ============================================================================
 
 (vl-load-com)
 
 (if (not (boundp '*A2D-STAGE-CFG-STACK*)) (setq *A2D-STAGE-CFG-STACK* nil))
 
-;; Schema of live per-assembly editable drawing settings:
-;;   ('HEADING "Section Title")
-;;   ('KEY "TEXT_KEY" 'cfg-sym 'TYPE constraint "Hint text")
-;; Add future assembly-level A2B settings here — parser & MText renderer pick them up automatically!
-(setq *A2D-STAGE-CFG-SCHEMA*
-  '(
-    (HEADING "2D VIEWS & VISUALS")
-    (KEY "SHOW_HIDDEN"      show-hidden            BOOL  nil
-         "T | nil  - Project hidden occluded lines (A2D-HIDDEN)")
-    (KEY "HIDDEN_TRANSP"    hidden-transparency    INT   (0 90)
-         "0..90  - A2D-HIDDEN layer transparency (%)")
-    (KEY "ELEV_FILL"        enable-elev-fill       BOOL  nil
-         "T | nil  - Generate A2D-ELEVATION solid-color fills")
-    (KEY "ELEV_FILL_MODE"   elev-fill-mode         ENUM  ("OCCLUDED" "PAINTER")
-         "OCCLUDED | PAINTER  - 2D subtraction vs back-to-front")
-    (KEY "ELEV_FILL_TRANSP" elev-fill-transparency INT   (0 90)
-         "0..90  - A2D-ELEVATION layer transparency (%)")
-    (KEY "COLOR_MODE"       color-mode             ENUM  ("SOLID_COLOR" "BYLAYER")
-         "SOLID_COLOR | BYLAYER  - Preserve 3D RGB colors vs ByLayer")
+;; Schema loaded from Schemas/A2D_StageCard_Schema.lsp (fallback defined only if absent)
+(if (and (not (boundp '*A2D-STAGE-CFG-SCHEMA*))
+         (fboundp 'a2d:safe-load-config-lsp)
+         (fboundp 'a2d:schema-path))
+  (a2d:safe-load-config-lsp (a2d:schema-path "A2D_StageCard_Schema.lsp"))
+)
+(if (not (boundp '*A2D-STAGE-CFG-SCHEMA*))
+  (setq *A2D-STAGE-CFG-SCHEMA*
+    '(
+      (HEADING "2D VIEWS & VISUALS")
+      (KEY "SHOW_HIDDEN"      show-hidden            BOOL  nil
+           "T | nil  - Project hidden occluded lines (A2D-HIDDEN)")
+      (KEY "HIDDEN_TRANSP"    hidden-transparency    INT   (0 90)
+           "0..90  - A2D-HIDDEN layer transparency (%)")
+      (KEY "ELEV_FILL"        enable-elev-fill       BOOL  nil
+           "T | nil  - Generate A2D-ELEVATION solid-color fills")
+      (KEY "ELEV_FILL_MODE"   elev-fill-mode         ENUM  ("OCCLUDED" "PAINTER")
+           "OCCLUDED | PAINTER  - 2D subtraction vs back-to-front")
+      (KEY "ELEV_FILL_TRANSP" elev-fill-transparency INT   (0 90)
+           "0..90  - A2D-ELEVATION layer transparency (%)")
+      (KEY "COLOR_MODE"       color-mode             ENUM  ("SOLID_COLOR" "BYLAYER")
+           "SOLID_COLOR | BYLAYER  - Preserve 3D RGB colors vs ByLayer")
 
-    (HEADING "SHEET, SCALE & 3D PRESENTATION")
-    (KEY "PAPER_SIZE"       paper-id               PAPER nil
-         "ISO_A1_L | ISO_A2_L | ISO_A3_L | ISO_A0_L | ISO_A3_P | ISO_A4_L | CUSTOM")
-    (KEY "SCALE_MODE"       scale-mode             ENUM  ("AUTO" "FIXED")
-         "AUTO | FIXED  - Auto-fit engineering scale vs locked scale")
-    (KEY "FIXED_SCALE"      fixed-scale            SCALE nil
-         "1:1 | 1:2 | 1:5 | 1:10 | 1:20 | 1:25 | 1:50 | 1:100 (when FIXED)")
-    (KEY "CREATE_2D_SHEETS" enable-2d-sheets       BOOL  nil
-         "T | nil  - Generate <Base>_2D viewport layout(s)")
-    (KEY "CREATE_3D_SHEET"  enable-3d-sheet        BOOL  nil
-         "T | nil  - Generate <Base>_3D presentation layout")
-    (KEY "VS_3D_PRIMARY"    vs-3d-primary          STR   nil
-         "Shaded with edges | Conceptual | Realistic | Shaded | X-Ray | Wireframe")
-    (KEY "SHEET_2D_SUFFIX"  sheet-2d-suffix        STR   nil
-         "Layout suffix for 2D sheets (e.g. _2D)")
+      (HEADING "SHEET, SCALE & 3D PRESENTATION")
+      (KEY "PAPER_SIZE"       paper-id               PAPER nil
+           "ISO_A1_L | ISO_A2_L | ISO_A3_L | ISO_A0_L | ISO_A3_P | ISO_A4_L | CUSTOM")
+      (KEY "SCALE_MODE"       scale-mode             ENUM  ("AUTO" "FIXED")
+           "AUTO | FIXED  - Auto-fit engineering scale vs locked scale")
+      (KEY "FIXED_SCALE"      fixed-scale            SCALE nil
+           "1:1 | 1:2 | 1:5 | 1:10 | 1:20 | 1:25 | 1:50 | 1:100 (when FIXED)")
+      (KEY "CREATE_2D_SHEETS" enable-2d-sheets       BOOL  nil
+           "T | nil  - Generate <Base>_2D viewport layout(s)")
+      (KEY "CREATE_3D_SHEET"  enable-3d-sheet        BOOL  nil
+           "T | nil  - Generate <Base>_3D presentation layout")
+      (KEY "VS_3D_PRIMARY"    vs-3d-primary          STR   nil
+           "Shaded with edges | Conceptual | Realistic | Shaded | X-Ray | Wireframe")
+      (KEY "SHEET_2D_SUFFIX"  sheet-2d-suffix        STR   nil
+           "Layout suffix for 2D sheets (e.g. _2D)")
 
-    (HEADING "LAYOUT SPACING")
-    (KEY "MS_MODEL_GAP"     ms-model-gap-ratio     REAL  (0.2 5.0)
-         "0.2..5.0  - Gap ratio between 3D model and 2D views")
-    (KEY "PACK_GAP_MM"      pack-gap-mm            REAL  (4.0 40.0)
-         "4.0..40.0  - Minimum gap between packed views on sheet (mm)")
+      (HEADING "LAYOUT SPACING")
+      (KEY "MS_MODEL_GAP"     ms-model-gap-ratio     REAL  (0.2 5.0)
+           "0.2..5.0  - Gap ratio between 3D model and 2D views")
+      (KEY "PACK_GAP_MM"      pack-gap-mm            REAL  (4.0 40.0)
+           "4.0..40.0  - Minimum gap between packed views on sheet (mm)")
+    )
   )
 )
 
@@ -210,8 +214,8 @@
 ;; Format the beautified multi-color Assembly Drawing Settings MText card
 (defun a2d:cfg-format-mtext (cfgAlist txtH rawNameOrNil stepLinkStrOrNil /
                              tab fontReg fontBold colTitle colHint colLink colRule colSubRule colCat colKey
-                             charW maxKey maxVal item sKey fv dispStr ruleChars heavyRule thinRule
-                             tab1 tab2 stopStr titleStr lines prevKind _StyleCell)
+                             maxKey maxVal maxHint item sKey sHint fv dispStr ruler ruleChars heavyRule thinRule
+                             stopStr titleStr lines prevKind _StyleCell)
   (setq tab        (chr 9)
         fontReg    "\\fConsolas|b0|i0|c0|p49;"
         fontBold   "\\fConsolas|b1|i0|c0|p49;"
@@ -224,60 +228,67 @@
         colCat     (_R2L:RgbToMTextCode 95 235 195)   ;; Mint-teal section heading
         colKey     (_R2L:RgbToMTextCode 140 210 255)  ;; Crisp sky-blue setting key
         maxKey     18
-        maxVal     18)
+        maxVal     18
+        maxHint    36)
 
   (defun _StyleCell (boldP colorCode txt)
     (strcat "{" (if boldP fontBold fontReg) colorCode (_R2L:EscapeMTextLiteral txt) "}")
   )
 
-  ;; Measure max key & value widths for exact Consolas tab stops
+  ;; Measure max key, value & hint widths dynamically for exact Consolas tab stops
   (foreach item *A2D-STAGE-CFG-SCHEMA*
     (if (eq (car item) 'KEY)
       (progn
         (setq sKey    (nth 1 item)
+              sHint   (if (nth 5 item) (nth 5 item) "")
               fv      (a2d:cfg-format-val-and-color item cfgAlist)
               dispStr (nth 0 fv))
         (if (> (strlen sKey) maxKey)    (setq maxKey (strlen sKey)))
         (if (> (strlen dispStr) maxVal) (setq maxVal (strlen dispStr)))
+        (if (> (strlen sHint) maxHint)  (setq maxHint (strlen sHint)))
       )
     )
   )
 
-  (setq charW     (* (max 0.1 (float txtH)) 0.88)
-        tab1      (* (+ maxKey 3.5) charW)
-        tab2      (+ tab1 (* (+ maxVal 3.5) charW))
-        stopStr   (strcat "\\pxt" (rtos tab1 2 2) "," (rtos tab2 2 2) ";")
-        ruleChars (min 120 (+ maxKey maxVal 64))
-        heavyRule (strcat "; " (_R2L:RepeatChar "=" ruleChars))
-        thinRule  (strcat "; " (_R2L:RepeatChar "-" ruleChars))
-        titleStr  (strcat "; AUTO2DPROJECTOR  |  ASSEMBLY DRAWING SETTINGS"
+  ;; Smart dynamic tab ruler (+6 chars headroom on Key & Value for tight, clean layout)
+  (setq ruler     (_R2L:BuildTabRuler (list maxKey maxVal) '(6.0 6.0))
+        stopStr   (nth 0 ruler)
+        titleStr  (strcat "AUTO2DPROJECTOR  |  ASSEMBLY DRAWING SETTINGS"
                           (if (and rawNameOrNil (= (type rawNameOrNil) 'STR) (> (strlen rawNameOrNil) 0))
                             (strcat "  [ " rawNameOrNil " ]")
-                            "")))
+                            ""))
+        ruleChars (max (fix (+ (* 1.25 (strlen titleStr)) 1))
+                       (if (and stepLinkStrOrNil (= (type stepLinkStrOrNil) 'STR))
+                         (+ 12 (strlen stepLinkStrOrNil))
+                         0)
+                       (fix (+ (nth 1 ruler) maxHint 1)))
+        *R2L-LastTabBoxChars* ruleChars
+        heavyRule (_R2L:RepeatChar "\\U+2501" ruleChars)
+        thinRule  (_R2L:RepeatChar "\\U+2500" ruleChars))
 
   (setq lines
     (list
-      (strcat stopStr fontReg "{" fontBold "\\H1.25x;" colTitle (_R2L:EscapeMTextLiteral titleStr) "}")
-      (strcat "{" fontReg "\\H0.85x;" colHint "; Per-assembly A2B overrides (seeded from A2D_Settings.csv)  |  Double-click to edit  ->  Run A2B}")
+      (strcat "\\pxqc;" fontReg "{" fontBold "\\H1.25x;" colTitle (_R2L:EscapeMTextLiteral titleStr) "}")
+      (strcat "{" fontReg "\\H0.85x;" colHint "Per-assembly A2B overrides (seeded from A2D_Settings.lsp)  |  Double-click to edit  ->  Run A2B}")
     )
   )
   (if (and stepLinkStrOrNil (= (type stepLinkStrOrNil) 'STR) (> (strlen stepLinkStrOrNil) 0))
     (setq lines
       (append lines
         (list (strcat "{" fontBold "\\H0.88x;" colLink
-                      (_R2L:EscapeMTextLiteral (strcat "; STEP_LINK: " stepLinkStrOrNil))
+                      (_R2L:EscapeMTextLiteral (strcat "STEP_LINK: " stepLinkStrOrNil))
                       "}"))))
   )
-  (setq lines (append lines (list (strcat "{" fontReg colRule heavyRule "}"))))
+  (setq lines (append lines (list (strcat "\\pxql;" fontReg "{" fontReg colRule heavyRule "}"))))
   (setq lines (reverse lines) prevKind 'HEADER)
 
   (foreach item *A2D-STAGE-CFG-SCHEMA*
     (if (eq (car item) 'HEADING)
       (progn
-        (if (eq prevKind 'ROW)
-          (setq lines (cons (strcat "{" fontReg colSubRule thinRule "}") lines))
-        )
-        (setq lines    (cons (_StyleCell T colCat (strcat "; --- " (nth 1 item) " ---")) lines)
+        (setq lines
+          (cons (strcat (if (eq prevKind 'HEADER) stopStr "")
+                        (_R2L:FormatSectionRule (nth 1 item) ruleChars fontReg fontBold colSubRule colCat))
+                lines)
               prevKind 'HEADING)
       )
       (progn
@@ -286,7 +297,7 @@
         (setq lines
           (cons (strcat (_StyleCell T colKey sKey) tab
                         (_StyleCell T (nth 1 fv) (nth 0 fv)) tab
-                        (_StyleCell nil colHint (strcat "; " (nth 5 item))))
+                        (_StyleCell nil colHint (nth 5 item)))
                 lines)
               prevKind 'ROW)
       )
@@ -431,9 +442,9 @@
   (vl-catch-all-apply 'vla-put-AttachmentPoint   (list mtObj 1))
   (vl-catch-all-apply 'vla-put-InsertionPoint    (list mtObj (vlax-3d-point (float (car insPt)) (float (cadr insPt)) (float (caddr insPt)))))
   (vl-catch-all-apply 'vla-put-Height            (list mtObj txtH))
-  (vl-catch-all-apply 'vla-put-Width             (list mtObj 0.0))
+  (_R2L:FitMTextTabBoxWidth mtObj txtH)
   (vl-catch-all-apply 'vla-put-LineSpacingStyle  (list mtObj 1))
-  (vl-catch-all-apply 'vla-put-LineSpacingFactor (list mtObj 1.35))
+  (vl-catch-all-apply 'vla-put-LineSpacingFactor (list mtObj 1.22))
   (_R2L:SetEntityColorRgb mtObj (+ (* 245 65536) (* 230 256) 200))
   (_R2L:ApplyMTextBackgroundMask mtObj)
 
@@ -450,7 +461,7 @@
                     bodyStr (a2d:cfg-format-mtext cfgAlist txtH rawName stepLinkStr))
               (vl-catch-all-apply 'vla-put-Height     (list mtObj txtH))
               (vl-catch-all-apply 'vla-put-TextString (list mtObj bodyStr))
-              (vl-catch-all-apply 'vla-put-Width      (list mtObj 0.0))
+              (_R2L:FitMTextTabBoxWidth mtObj txtH)
               (_R2L:ApplyMTextBackgroundMask mtObj)
             )
           )
@@ -603,13 +614,13 @@
           (setq newBody (a2d:cfg-format-mtext *A2D-CFG* curH rawName
                           (if (fboundp 'stage:step-link-label) (stage:step-link-label ownerHandle) nil)))
           (vl-catch-all-apply 'vla-put-TextString (list mtObj newBody))
-          (vl-catch-all-apply 'vla-put-Width      (list mtObj 0.0))
+          (_R2L:FitMTextTabBoxWidth mtObj curH)
           (_R2L:ApplyMTextBackgroundMask mtObj)
           (if (and meta (fboundp 'stage:set-meta) (fboundp 'stage:meta-set))
             (stage:set-meta mtObj (stage:meta-set meta 'parent-handle curSheetSig))
           )
         )
-        (princ (strcat "\n  [A2D-CFG WARN] " (itoa invalidCount)
+        (princ (strcat "\n  [A2D-STAGE-CFG WARN] " (itoa invalidCount)
                        " invalid setting(s) in Assembly Settings MText ("
                        (_R2L:JoinStrings ", " invalidKeys)
                        ") — left unformatted so edits stay intact."))
@@ -659,7 +670,7 @@
           )
           (setq newBody (a2d:cfg-format-mtext mergedCfg curH curRaw stepLinkStr))
           (vl-catch-all-apply 'vla-put-TextString (list mtObj newBody))
-          (vl-catch-all-apply 'vla-put-Width      (list mtObj 0.0))
+          (_R2L:FitMTextTabBoxWidth mtObj curH)
           (_R2L:ApplyMTextBackgroundMask mtObj)
           T
         )
@@ -671,11 +682,11 @@
 )
 
 ;;; --------------------------------------------------------------------------
-;;; 4. HELPER COMMAND: A2D-CFG (ALIAS: A2CFG)
+;;; 4. HELPER COMMAND: A2D-STAGE-CFG (ALIAS: A2S-CFG)
 ;;;    Create or reset a staged assembly's Assembly Drawing Settings MText.
 ;;; --------------------------------------------------------------------------
 
-(defun c:A2D-CFG ( / *error* doc mspace oldCmd oldOs oldLay autoActive
+(defun c:A2D-STAGE-CFG ( / *error* doc mspace oldCmd oldOs oldLay autoActive
                      allGizmos ownerMap g meta own
                      selOwner selMeta rawName membersCsv es vlaObj
                      existRec existPos existH ents asmBB minP maxP center3d)
@@ -693,13 +704,13 @@
     (if autoActive (progn (setq autoActive nil) (a2d:end-auto-cfg)))
     (if (fboundp 'a2d:undo-reset) (a2d:undo-reset doc))
     (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
-      (princ (strcat "\n[A2D-CFG Error]: " msg))
+      (princ (strcat "\n[A2D-STAGE-CFG Error]: " msg))
     )
     (princ)
   )
 
   (if (not (fboundp 'stage:collect-gizmos))
-    (princ "\n[A2D-CFG] Auto2DProjector Stage Engine (12_A2D_Stage_Engine.lsp) is not loaded.")
+    (princ "\n[A2D-STAGE-CFG] Auto2DProjector Stage Engine (12_A2D_Stage_Engine.lsp) is not loaded.")
     (progn
       (setq allGizmos (stage:collect-gizmos nil nil)
             ownerMap  nil)
@@ -714,19 +725,19 @@
 
       (cond
         ((null ownerMap)
-         (princ "\n[A2D-CFG] No staged assemblies found. Run A2D-STAGE (A2S) first."))
+         (princ "\n[A2D-STAGE-CFG] No staged assemblies found. Run A2D-STAGE (A2S) first."))
         (T
          (if (= (length ownerMap) 1)
            (setq selOwner (car (car ownerMap))
                  selMeta  (cdr (car ownerMap)))
            (progn
-             (setq es (entsel "\n[A2D-CFG] Select any staging gizmo or MText card of the target assembly: "))
+             (setq es (entsel "\n[A2D-STAGE-CFG] Select any staging gizmo or MText card of the target assembly: "))
              (if (and es
                       (setq vlaObj (vl-catch-all-apply 'vlax-ename->vla-object (list (car es))))
                       (setq meta   (stage:read-meta vlaObj)))
                (setq selOwner (cdr (assoc 'owner meta))
                      selMeta  meta)
-               (princ "\n[A2D-CFG] Cancelled or invalid staging object.")
+               (princ "\n[A2D-STAGE-CFG] Cancelled or invalid staging object.")
              )
            )
          )
@@ -748,7 +759,7 @@
                    asmBB      (geom:group-bbox ents))
              (if (vl-catch-all-error-p existH) (setq existH nil))
              (if (null asmBB)
-               (princ "\n[A2D-CFG] Could not resolve source 3D assembly bounds.")
+               (princ "\n[A2D-STAGE-CFG] Could not resolve source 3D assembly bounds.")
                (progn
                  (setq minP     (car asmBB)
                        maxP     (cadr asmBB)
@@ -764,7 +775,7 @@
                  (vl-catch-all-apply 'setvar (list "OSMODE"  oldOs))
                  (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
                  (if (fboundp 'a2d:undo-end) (a2d:undo-end doc))
-                 (princ (strcat "\n[A2D-CFG OK] "
+                 (princ (strcat "\n[A2D-STAGE-CFG OK] "
                                 (if existRec "Reset" "Placed")
                                 " editable Assembly Drawing Settings MText from Config/A2D_Settings.csv for ["
                                 rawName "]. Edit & run A2B."))
@@ -779,9 +790,9 @@
   )
   (princ)
 )
-(defun c:A2CFG () (c:A2D-CFG))
+(defun c:A2S-CFG () (c:A2D-STAGE-CFG))
 
 (if (and (boundp '*CadSetup-Debug*) *CadSetup-Debug*)
-  (princ "\n[14_A2D_Stage_Settings_MText.lsp] Assembly Drawing Settings MText module loaded (A2D-CFG / A2CFG).")
+  (princ "\n[14_A2D_Stage_Settings_MText.lsp] Assembly Drawing Settings MText module loaded (A2D-STAGE-CFG / A2S-CFG).")
 )
 (princ)

@@ -8,20 +8,20 @@ a2d_main_dialog : dialog {
   fixed_width = true;
   alignment = centered;
 
-  // ZONE 1: Top CSV Profile & Excel Sync Bar
+  // ZONE 1: Top LISP Config & Profile Sync Bar
   : boxed_row {
-    label = "CSV Configuration & Profiles (Live Two-Way Sync)";
+    label = "LISP Configuration & Profiles (Live Two-Way Sync)";
     : popup_list {
       key = "pop_profile";
       label = "Profile:";
       width = 28;
       fixed_width = true;
     }
-    : button { key = "btn_save_csv";   label = "Save CSV";      width = 12; fixed_width = true; }
-    : button { key = "btn_reload_csv"; label = "Reload CSV";    width = 13; fixed_width = true; }
-    : button { key = "btn_open_excel"; label = "Open in Excel"; width = 15; fixed_width = true; }
-    : button { key = "btn_import_csv"; label = "Import CSV..."; width = 14; fixed_width = true; }
-    : button { key = "btn_export_csv"; label = "Export CSV..."; width = 14; fixed_width = true; }
+    : button { key = "btn_save_cfg";   label = "Save Config";      width = 14; fixed_width = true; }
+    : button { key = "btn_reload_cfg"; label = "Reload Config";    width = 15; fixed_width = true; }
+    : button { key = "btn_open_cfg";   label = "Open Config";      width = 14; fixed_width = true; }
+    : button { key = "btn_import_cfg"; label = "Import Config..."; width = 16; fixed_width = true; }
+    : button { key = "btn_export_cfg"; label = "Export Config..."; width = 16; fixed_width = true; }
   }
 
   // Main 3-Column Workspace

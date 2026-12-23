@@ -1,7 +1,7 @@
 ;;; ============================================================================
 ;;; 13f_R2L_Hooks_Commands.lsp - Stage MText Hooks, A2B Sync & R2L Commands
 ;;; Suite    : Auto2DProjector Modular Drafting Software
-;;; Commands : A2D-R2L (A2R2L), RGB2LAYER (R2L)
+;;; Commands : A2D-STAGE-R2L (A2S-R2L), RGB2LAYER (R2L)
 ;;; Requires : 13a..13e
 ;;; ============================================================================
 
@@ -177,9 +177,9 @@
   (vl-catch-all-apply 'vla-put-AttachmentPoint   (list mtObj 1))
   (vl-catch-all-apply 'vla-put-InsertionPoint    (list mtObj (vlax-3d-point (float (car insPt)) (float (cadr insPt)) (float (caddr insPt)))))
   (vl-catch-all-apply 'vla-put-Height            (list mtObj txtH))
-  (vl-catch-all-apply 'vla-put-Width             (list mtObj 0.0))
+  (_R2L:FitMTextTabBoxWidth mtObj txtH)
   (vl-catch-all-apply 'vla-put-LineSpacingStyle  (list mtObj 1))
-  (vl-catch-all-apply 'vla-put-LineSpacingFactor (list mtObj 1.35))
+  (vl-catch-all-apply 'vla-put-LineSpacingFactor (list mtObj 1.22))
   (_R2L:SetEntityColorRgb mtObj (+ (* 220 65536) (* 232 256) 248))
   (_R2L:ApplyMTextBackgroundMask mtObj)
 
@@ -198,7 +198,7 @@
                     bodyStr (_R2L:FormatMTextTable entries txtH rawName effSettings))
               (vl-catch-all-apply 'vla-put-Height     (list mtObj txtH))
               (vl-catch-all-apply 'vla-put-TextString (list mtObj bodyStr))
-              (vl-catch-all-apply 'vla-put-Width      (list mtObj 0.0))
+              (_R2L:FitMTextTabBoxWidth mtObj txtH)
               (_R2L:ApplyMTextBackgroundMask mtObj)
             )
           )
@@ -430,7 +430,7 @@
                   )
                   (setq newBody (_R2L:FormatMTextTable entries mtCurH mtRawName r2lSettings))
                   (vl-catch-all-apply 'vla-put-TextString (list mtObj newBody))
-                  (vl-catch-all-apply 'vla-put-Width      (list mtObj 0.0))
+                  (_R2L:FitMTextTabBoxWidth mtObj mtCurH)
                   (_R2L:ApplyMTextBackgroundMask mtObj)
                   (if (and mtMeta (fboundp 'stage:set-meta) (fboundp 'stage:meta-set))
                     (stage:set-meta mtObj (stage:meta-set mtMeta 'view-key (if createHatches "1" "0")))
@@ -904,7 +904,7 @@
           )
           (setq bodyStr (_R2L:FormatMTextTable entries curH newRawName r2lSettings))
           (vl-catch-all-apply 'vla-put-TextString (list mtObj bodyStr))
-          (vl-catch-all-apply 'vla-put-Width      (list mtObj 0.0))
+          (_R2L:FitMTextTabBoxWidth mtObj curH)
           (_R2L:ApplyMTextBackgroundMask mtObj)
           T
         )
@@ -1033,11 +1033,11 @@
 )
 
 ;;; --------------------------------------------------------------------------
-;;; 8. HELPER COMMAND: A2D-R2L (ALIAS: A2R2L)
+;;; 8. HELPER COMMAND: A2D-STAGE-R2L (ALIAS: A2S-R2L)
 ;;;    Add or replace the editable R2L MText for any staged assembly anytime.
 ;;; --------------------------------------------------------------------------
 
-(defun c:A2D-R2L ( / *error* doc mspace oldCmd oldOs oldLay
+(defun c:A2D-STAGE-R2L ( / *error* doc mspace oldCmd oldOs oldLay
                      allGizmos ownerMap g meta own
                      selOwner selMeta rawName membersCsv es vlaObj
                      existRec existPlain existPos existH dlgRes
@@ -1058,13 +1058,13 @@
     (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
     (if (fboundp 'a2d:undo-reset) (a2d:undo-reset doc))
     (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
-      (princ (strcat "\n[A2D-R2L Error]: " msg))
+      (princ (strcat "\n[A2D-STAGE-R2L Error]: " msg))
     )
     (princ)
   )
 
   (if (not (fboundp 'stage:collect-gizmos))
-    (princ "\n[A2D-R2L] Auto2DProjector Stage Engine (12_A2D_Stage_Engine.lsp) is not loaded.")
+    (princ "\n[A2D-STAGE-R2L] Auto2DProjector Stage Engine (12_A2D_Stage_Engine.lsp) is not loaded.")
     (progn
       (setq allGizmos (stage:collect-gizmos nil nil)
             ownerMap  nil)
@@ -1079,19 +1079,19 @@
 
       (cond
         ((null ownerMap)
-         (princ "\n[A2D-R2L] No staged assemblies found. Run A2D-STAGE (A2S) first."))
+         (princ "\n[A2D-STAGE-R2L] No staged assemblies found. Run A2D-STAGE (A2S) first."))
         (T
          (if (= (length ownerMap) 1)
            (setq selOwner (car (car ownerMap))
                  selMeta  (cdr (car ownerMap)))
            (progn
-             (setq es (entsel "\n[A2D-R2L] Select any staging gizmo or MText card of the target assembly: "))
+             (setq es (entsel "\n[A2D-STAGE-R2L] Select any staging gizmo or MText card of the target assembly: "))
              (if (and es
                       (setq vlaObj (vl-catch-all-apply 'vlax-ename->vla-object (list (car es))))
                       (setq meta   (stage:read-meta vlaObj)))
                (setq selOwner (cdr (assoc 'owner meta))
                      selMeta  meta)
-               (princ "\n[A2D-R2L] Cancelled or invalid staging object.")
+               (princ "\n[A2D-STAGE-R2L] Cancelled or invalid staging object.")
              )
            )
          )
@@ -1137,7 +1137,7 @@
                    dlgRes   (_R2L:ShowDialogForEnts 'STAGE existPlain (not (null existPlain)) scanPair))
              (cond
                ((or (null dlgRes) (eq dlgRes 'SKIP))
-                (princ "\n[A2D-R2L] Unchanged."))
+                (princ "\n[A2D-STAGE-R2L] Unchanged."))
                (T
                 (setq asmBB       (geom:group-bbox ents)
                       finRows     (nth 0 dlgRes)
@@ -1148,7 +1148,7 @@
                       afAdded     0
                       afAci       0)
                 (if (null asmBB)
-                  (princ "\n[A2D-R2L] Could not resolve source 3D assembly bounds.")
+                  (princ "\n[A2D-STAGE-R2L] Could not resolve source 3D assembly bounds.")
                   (progn
                     (if (and (_R2L:SettingGet finSettings "AUTO_FILL_MISSING" nil) scanPair)
                       (progn
@@ -1190,7 +1190,7 @@
                     (vl-catch-all-apply 'setvar (list "OSMODE"  oldOs))
                     (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
                     (if (fboundp 'a2d:undo-end) (a2d:undo-end doc))
-                    (princ (strcat "\n[A2D-R2L OK] Placed editable RGB-to-Layer MText ("
+                    (princ (strcat "\n[A2D-STAGE-R2L OK] Placed editable RGB-to-Layer MText ("
                                    (itoa (length finRows)) " layer(s)"
                                    (if (> afAdded 0) (strcat ", +" (itoa afAdded) " auto-filled") "")
                                    (if (> afAci 0) (strcat ", " (itoa afAci) " ACI->RGB") "")
@@ -1207,7 +1207,7 @@
   )
   (princ)
 )
-(defun c:A2R2L () (c:A2D-R2L))
+(defun c:A2S-R2L () (c:A2D-STAGE-R2L))
 
 ;;; --------------------------------------------------------------------------
 ;;; 9. STANDALONE COMMAND: RGB2LAYER (ALIAS: R2L)
@@ -1855,6 +1855,6 @@
 (defun c:R2L () (c:RGB2LAYER))
 
 (if (and (boundp '*CadSetup-Debug*) *CadSetup-Debug*)
-  (princ "\n[13_A2D_RGB_To_Layer.lsp] Auto2DProjector RGB-to-Layer module loaded (RGB2LAYER / R2L / A2D-R2L / A2R2L).")
+  (princ "\n[13_A2D_RGB_To_Layer.lsp] Auto2DProjector RGB-to-Layer module loaded (RGB2LAYER / R2L / A2D-STAGE-R2L / A2S-R2L).")
 )
 (princ)

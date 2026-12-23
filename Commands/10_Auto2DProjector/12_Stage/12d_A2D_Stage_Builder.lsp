@@ -1,7 +1,7 @@
 ;;; ============================================================================
 ;;; 12d_A2D_Stage_Builder.lsp - Incremental 2D/3D Build & Sheet Packer (A2B/A2BR)
 ;;; Suite    : Auto2DProjector Modular Drafting Software
-;;; Commands : A2D-BUILD (A2B, A2D-UPDATE), A2D-REBUILD (A2BR), A2D-SET-ORIGIN (A2ORG)
+;;; Commands : A2D-BUILD (A2B, A2D-UPDATE), A2D-REBUILD (A2BR), A2D-STAGE-SET-ORIGIN (A2S-SET-ORIGIN)
 ;;; Requires : 12a..12c, DotNet_A2dEngine.cs (optional acceleration)
 ;;; ============================================================================
 
@@ -1277,7 +1277,7 @@
 
           ;; 3. Build Canonical State Signatures & Atomic Stage-1 Pre-Pass!
           ;;    Uses translation-invariant 3D extents + orientation/scale (and origin-relative section p0)
-          ;;    so A2ORG shifts the 3D origin & 2D Canonical Grid with ZERO SOLPROF/ACIS regeneration!
+          ;;    so A2S-SET-ORIGIN shifts the 3D origin & 2D Canonical Grid with ZERO SOLPROF/ACIS regeneration!
           (setq stepLinkInfo (stage:read-step-link ownerHandle)
                 sig3d  (strcat (stage:vec-sig (v- maxP minP) 1)
                                (stage:assembly-xform-sig ents)
@@ -2458,7 +2458,7 @@
 (defun c:A2BR () (stage:run-build T))
 
 ;; ============================================================================
-;; COMMAND 9: A2D-SET-ORIGIN (Aliases: A2SET-ORIGIN / A2ORG)
+;; COMMAND 9: A2D-STAGE-SET-ORIGIN (Alias: A2S-SET-ORIGIN)
 ;; Intentionally re-anchor a staged 3D assembly's origin:
 ;;   - Press Enter to adopt the 3D assembly's current moved/rotated/scaled location, OR
 ;;   - Pick a new 3D base point to move the assembly (and co-move gizmos/cards) there.
@@ -2526,7 +2526,7 @@
   shiftedCnt
 )
 
-(defun c:A2D-SET-ORIGIN ( / *error* doc mspace oldCmd oldOs oldLay lockedLayers
+(defun c:A2D-STAGE-SET-ORIGIN ( / *error* doc mspace oldCmd oldOs oldLay lockedLayers
                             stagedOwners targetRec ssPick ent obj meta own done sel
                             ownerHandle rawName membersCsv ents oMeta
                             oldAnchor3d curBB curCtr curBasePt pickUcs newBaseWcs moveVec
@@ -2552,7 +2552,7 @@
     (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
     (a2d:undo-reset doc)
     (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
-      (princ (strcat "\n[A2D-SET-ORIGIN Error]: " msg))
+      (princ (strcat "\n[A2D-STAGE-SET-ORIGIN Error]: " msg))
     )
     (princ)
   )
@@ -2560,7 +2560,7 @@
   (setq stagedOwners (stage:collect-staged-owners))
   (cond
     ((null stagedOwners)
-      (princ "\n[A2D-SET-ORIGIN] No staged assemblies found on layer A2D-STAGE. Run A2S first.")
+      (princ "\n[A2D-STAGE-SET-ORIGIN] No staged assemblies found on layer A2D-STAGE. Run A2S first.")
     )
     (T
       ;; 1. Resolve target staged assembly (auto-select if 1, else PickFirst or interactive pick)
@@ -2586,7 +2586,7 @@
             (progn
               (setq done nil)
               (while (null done)
-                (setq sel (entsel "\n[A2D-SET-ORIGIN] Pick staged 3D assembly, gizmo, or CFG/R2L card: "))
+                (setq sel (entsel "\n[A2D-STAGE-SET-ORIGIN] Pick staged 3D assembly, gizmo, or CFG/R2L card: "))
                 (cond
                   ((null sel) (setq done T))
                   ((listp sel)
@@ -2612,14 +2612,14 @@
       )
 
       (if (null targetRec)
-        (princ "\n[A2D-SET-ORIGIN] Cancelled.")
+        (princ "\n[A2D-STAGE-SET-ORIGIN] Cancelled.")
         (progn
           (setq ownerHandle (nth 0 targetRec)
                 rawName     (nth 1 targetRec)
                 membersCsv  (nth 2 targetRec)
                 ents        (stage:resolve-assembly-ents ownerHandle membersCsv))
           (if (null ents)
-            (princ (strcat "\n[A2D-SET-ORIGIN ERR] Could not resolve 3D geometry for [" rawName "]."))
+            (princ (strcat "\n[A2D-STAGE-SET-ORIGIN ERR] Could not resolve 3D geometry for [" rawName "]."))
             (progn
               (setq curBB       (geom:group-bbox ents)
                     curCtr      (if curBB (v* (v+ (car curBB) (cadr curBB)) 0.5) '(0.0 0.0 0.0))
@@ -2636,7 +2636,7 @@
               (if (null curBasePt) (setq curBasePt curCtr))
 
               (setq pickUcs (getpoint (trans curBasePt 0 1)
-                              (strcat "\n[A2D-SET-ORIGIN] Pick new 3D origin point for [" rawName
+                              (strcat "\n[A2D-STAGE-SET-ORIGIN] Pick new 3D origin point for [" rawName
                                       "] <Enter to adopt current location>: ")))
 
               (a2d:undo-start doc)
@@ -2845,7 +2845,7 @@
               (a2d:undo-end doc)
               (vl-catch-all-apply 'vla-Regen (list doc acActiveViewport))
 
-              (princ (strcat "\n[A2D-SET-ORIGIN OK] Updated origin for [" rawName "]"
+              (princ (strcat "\n[A2D-STAGE-SET-ORIGIN OK] Updated origin for [" rawName "]"
                              " (delta: " (rtos dx 2 1) ", " (rtos dy 2 1) ", " (rtos dz 2 1) ")"
                              " | Shifted " (itoa nShifted2d) " canonical 2D ent(s)"
                              " & " (itoa nShiftedVp) " Paper Space viewport(s) in-place (zero regeneration)."))
@@ -2857,7 +2857,6 @@
   )
   (princ)
 )
-(defun c:A2SET-ORIGIN () (c:A2D-SET-ORIGIN))
-(defun c:A2ORG () (c:A2D-SET-ORIGIN))
+(defun c:A2S-SET-ORIGIN () (c:A2D-STAGE-SET-ORIGIN))
 
 (princ)

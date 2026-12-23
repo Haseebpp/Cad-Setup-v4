@@ -862,7 +862,7 @@
   )
 )
 
-;; _R2L:MergeEntriesByTolerance - Material-safe perceptual RGB merger for R2L/A2R2L/A2B.
+;; _R2L:MergeEntriesByTolerance - Material-safe perceptual RGB merger for R2L/A2S-R2L/A2B.
 ;; Merges closest RGB rows ONLY within the same base material family (_R2L:BaseMaterialKey)
 ;; when CIE Lab perceptual distance <= rgbTol, re-numbers surviving collision suffixes cleanly
 ;; (-02, -03, ...), and drops emptied category headings.
@@ -1501,7 +1501,7 @@
 )
 
 ;; _R2L:RunAutoFillScan - Unified Auto-Fill helper supporting PICKSET, flat entity list, or
-;; ('DUAL ents3d ents2d) (used by A2R2L so BOTH 3D source + existing 2D views are scanned!).
+;; ('DUAL ents3d ents2d) (used by A2S-R2L so BOTH 3D source + existing 2D views are scanned!).
 ;; Returns (list genRows aciStampedCount scannedCount)
 (defun _R2L:RunAutoFillScan (doc scanTarget existingLookup existingRows existingNamesU
                              includeBlocksP stampAciSolidsP isStageP rgbTol /

@@ -6,11 +6,11 @@ A modular 6-layer horizontal architecture for AutoCAD AutoLISP, DCL, and `.NET 1
 
 ## 1. Six-Layer Horizontal Hierarchy
 
-`Autorun.lsp` reads centralized settings from `config/settings.lsp` (plus optional `config/settings.local.lsp`) and loads every runtime layer strictly from low to high dependency order:
+`Autorun.lsp` initializes runtime defaults and loads every runtime layer strictly from low to high dependency order:
 
 ```mermaid
 flowchart TD
-    CFG["config/settings.lsp<br/>(+ optional settings.local.lsp)"] --> L0
+    AUTO["Autorun.lsp<br/>(Root Discovery & Runtime Defaults)"] --> L0
     subgraph Execution ["Sequential Load Order (Core -> DotNet)"]
         L0["Layer 0: Core/<br/>Init, Path Resolution, Re-entrant Undo"]
         L1["Layer 1: Helpers/<br/>ActiveX, Geometry, Graphics, Layers, Selection, Strings"]
@@ -27,12 +27,12 @@ flowchart TD
 ## 2. Startup & Hot-Reload Lifecycle
 
 1. **Root Discovery:** `CadSetup:GetDir` locates `Autorun.lsp` via `(findfile "Autorun.lsp")`—zero hardcoded repository paths.
-2. **Configuration Load (`CadSetup:LoadConfig`):** Loads `config/settings.lsp` and gitignored `config/settings.local.lsp` (if present) for `.NET` TFM, auto-build toggle, ignored folders, and debug verbosity.
+2. **Runtime Defaults:** `Autorun.lsp` initializes `.NET` TFM, auto-build toggle, ignored folders, debug verbosity, and optional SolidCraft CLI path.
 3. **Unified Alphabetical Recursive Loader (`CadSetup:LoadFolder`):** Merges `*.lsp` files and non-ignored subdirectories into a single case-insensitive alphabetical queue, ensuring:
    - `Commands/03_Blocks/` loads strictly between `02_Layers.lsp` and `04_Layout-Views.lsp`.
    - `Commands/10_Auto2DProjector/` (`00_`..`11_`, `12_Stage/`, `13_RGBToLayer/`, `14_`, `15_`) loads in numeric order.
    - `Commands/99_Aliases.lsp` always loads last.
-   - Non-code directories (`_Archive`, `Config`, `Logs`, `UI`, `templates`, `tests`, `bin`, `obj`, `.*`) are always skipped.
+   - Non-code directories (`_Archive`, `Config`, `Logs`, `Patterns`, `UI`, `templates`, `tests`, `bin`, `obj`, `.*`) are always skipped.
 4. **On-Demand `.NET 10` Compilation (`CadSetup:LoadDotNet`):**
    - Computes a source stamp (`mtime + size`) per `DotNet/DotNet_*.cs`.
    - If the source changed and `.NET` SDK is installed, runs `dotnet build <file>.cs` (importing `DotNet/Directory.Build.props`, which auto-detects AutoCAD 2028..2025 or honors `CADSETUP_ACAD_DIR`) into a timestamped folder `DotNet/bin/<Module>/<yyyymmddhhmmss>/`.
@@ -48,13 +48,12 @@ flowchart TD
 | :--- | :--- | :--- |
 | [`Autorun.lsp`](../Autorun.lsp) | Entry Point | `LOAD-COMMAND-SUITES`, `RCS`, `DOTNET-BUILD` (`DNB`), `DOTNET-REBUILD`, `DOTNET-STATUS` |
 | [`AGENTS.md`](../AGENTS.md) | AI Context | High-signal rules, module map, contracts, and CAD gotchas for AI agents |
-| `config/` | Configuration & Assets | `settings.lsp`, `settings.local.lsp.example`, `patterns/{MARBLE2,ENDGRAIN}.pat` |
 | `setup/` | Install & Verify | `Install-CadSetup.ps1`, `Register-MButtonOrbit.ps1`, `Generate-CommandIndex.ps1`, `Verify-CadSetup.ps1` |
 | `tests/` | Headless Tests | `Run-AcCoreTests.ps1` (AutoCAD `accoreconsole.exe` integration smoke tests) |
 | `templates/` | Boilerplate | `Command_Template.lsp` (Pattern A/B), `DotNet_Template.cs` |
 | `Core/` | Level 0 | `00_Init.lsp` (`CAD-SETUP-DEBUG` + `.NET` sync, repo path resolvers), `01_Undo-Manager.lsp` |
 | `Helpers/` | Level 1 | `Help_ActiveX`, `Help_Geometry`, `Help_Graphics`, `Help_Layers`, `Help_Selection`, `Help_Strings` |
-| `Database/` | Level 2 (Pure Data) | `Db_Layers` (46 layers), `Db_RealisticLayers`, `Db_SysVars`, `Db_Presets`, `Db_Blocks` |
+| `Database/` | Level 2 (Pure Data) | `Db_Layers` (46 layers), `Db_RealisticLayers`, `Db_SysVars`, `Db_Presets`, `Db_Blocks`, `patterns/{MARBLE2,ENDGRAIN}.pat` |
 | `Commands/` | Level 3 | `00_`–`12_` command suites, `03_Blocks/`, `10_Auto2DProjector/`, `99_Aliases.lsp` |
 | `UI/` | Level 4 | Static `.dcl` dialogs + `*-CTRL.lsp` controllers (`CAD-SETTINGS`, `BLOCK-PALETTE`, `GRID-GENERATOR`, `LAYER-SELECTOR`) |
 | `DotNet/` | Level 5 | `Directory.Build.props` + 8 `DotNet_*.cs` acceleration/native-API plugins (including `DotNet_UiHelpers.cs`) |
@@ -68,8 +67,8 @@ flowchart TD
 - **`03_`–`07_`**: Projection (`SOLPROF` + `DotNet_A2dEngine` acceleration + `03_B1..B3` elevation solid-color fills), ACIS sections, `XCLIP` detail boxes, density-scaled dimensions, non-crossing `MLEADER`s.
 - **`08_`–`11_`**: Simulated annealing sheet packer, Model/Paper Space XRecord (`A2D_VIEW_META`) & viewport builder, `A2D-AUTO`/`A2D-STEP` orchestrator, 4-zone DCL UI controller.
 - **`12_Stage/` (`12a`–`12d`)**: Interactive 3D staging gizmos (`A2D_STAGE_META`), live STEP link (`DotNet_StepLink`), crash recovery (`A2REC`), and incremental builder (`A2B` / `A2BR`).
-- **`13_RGBToLayer/` (`13a`–`13f`)**: RGB-to-Layer sync, adaptive realistic material classifier, live editable MText table, crash-proof region hatch engine (`RGB2LAYER`/`R2L`, `A2R2L`).
-- **`14_`–`15_`**: Per-assembly editable settings MText card (`A2CFG`) and complete client-delivery footprint cleaner (`A2D-CLEAN` / `A2CLEAN`, `HATCH2LAYER` / `H2L`).
+- **`13_RGBToLayer/` (`13a`–`13f`)**: RGB-to-Layer sync, adaptive realistic material classifier, live editable MText table, crash-proof region hatch engine (`RGB2LAYER`/`R2L`, `A2D-STAGE-R2L`/`A2S-R2L`).
+- **`14_`–`15_`**: Per-assembly editable settings MText card (`A2D-STAGE-CFG`/`A2S-CFG`) and complete client-delivery footprint cleaner (`A2D-CLEAN` / `A2CLEAN`, `HATCH2LAYER` / `H2L`).
 
 ---
 

@@ -25,6 +25,3 @@ obj/
 Thumbs.db
 Desktop.ini
 .vs/
-
-# Local per-machine config overrides
-config/settings.local.lsp

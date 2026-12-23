@@ -27,49 +27,32 @@
 )
 
 ;; ===========================================================================
-;; 1b. CENTRALIZED CONFIGURATION LOADER
+;; 1b. RUNTIME CONFIGURATION DEFAULTS
 ;; ===========================================================================
 
-;; Fallback defaults (overridden by config\settings.lsp and config\settings.local.lsp)
+;; Target Framework Moniker for DotNet\*.cs single-file builds:
+;;   "net10.0-windows" for AutoCAD 2027 (.NET 10)
+;;   "net8.0-windows"  for AutoCAD 2025-2026 (.NET 8)
 (if (not (boundp '*CadSetup-DotNet-TFM*))
   (setq *CadSetup-DotNet-TFM* "net10.0-windows")
 )
+;; Automatically compile modified DotNet\*.cs files when the .NET SDK is available
 (if (not (boundp '*CadSetup-DotNet-AutoBuild*))
   (setq *CadSetup-DotNet-AutoBuild* T)
 )
+;; Subdirectory names (uppercase) skipped during recursive AutoLISP loading
 (if (not (boundp '*CadSetup-Ignore-Dirs*))
   (setq *CadSetup-Ignore-Dirs*
-    '("." ".." "_ARCHIVE" "CONFIG" "LOGS" "UI" "TEMPLATES" "TESTS" ".GIT" "BIN" "OBJ"))
+    '("." ".." "_ARCHIVE" "CONFIG" "SCHEMAS" "LOGS" "PATTERNS" "UI" "TEMPLATES" "TESTS" ".GIT" "BIN" "OBJ"))
 )
-
-;; Loads config\settings.lsp and optional gitignored config\settings.local.lsp
-(defun CadSetup:LoadConfig ( / baseDir cfgDir cfgFile localFile res )
-  (if (and (setq baseDir (CadSetup:GetDir))
-           (vl-file-directory-p (setq cfgDir (strcat baseDir "\\config"))))
-    (progn
-      (setq cfgFile (strcat cfgDir "\\settings.lsp"))
-      (if (findfile cfgFile)
-        (progn
-          (setq res (vl-catch-all-apply 'load (list cfgFile)))
-          (if (vl-catch-all-error-p res)
-            (princ (strcat "\n[CadSetup WARN] Failed loading config\\settings.lsp: "
-                           (vl-catch-all-error-message res)))
-          )
-        )
-      )
-      (setq localFile (strcat cfgDir "\\settings.local.lsp"))
-      (if (findfile localFile)
-        (progn
-          (setq res (vl-catch-all-apply 'load (list localFile)))
-          (if (vl-catch-all-error-p res)
-            (princ (strcat "\n[CadSetup WARN] Failed loading config\\settings.local.lsp: "
-                           (vl-catch-all-error-message res)))
-          )
-        )
-      )
-    )
-  )
-  (princ)
+;; Default startup diagnostic verbosity (toggle anytime via CAD-SETUP-DEBUG / CS-DEBUG)
+(if (not (boundp '*CadSetup-Debug*))
+  (setq *CadSetup-Debug* nil)
+)
+;; Optional explicit path to solidcraft-cli.exe for Commands\13_SolidCraftLink
+;; (leave nil to auto-detect Program Files\SolidCraft\solidcraft-cli.exe or PATH)
+(if (not (boundp '*CadSetup-SolidCraft-Cli*))
+  (setq *CadSetup-SolidCraft-Cli* nil)
 )
 
 ;; ===========================================================================
@@ -81,7 +64,7 @@
   (setq upper      (strcase dirName)
         ignoreList (if (boundp '*CadSetup-Ignore-Dirs*)
                      *CadSetup-Ignore-Dirs*
-                     '("." ".." "_ARCHIVE" "CONFIG" "LOGS" "UI" "TEMPLATES" "TESTS" ".GIT" "BIN" "OBJ")))
+                     '("." ".." "_ARCHIVE" "CONFIG" "SCHEMAS" "LOGS" "PATTERNS" "UI" "TEMPLATES" "TESTS" ".GIT" "BIN" "OBJ")))
   (or (member dirName '("." ".."))
       (= (substr dirName 1 1) ".")
       (member upper ignoreList))
@@ -173,7 +156,7 @@
 ;;   while Autorun runs once per drawing.
 ;; - Without a .NET SDK the build step is skipped and the newest committed DLL loads.
 
-;; Note: *CadSetup-DotNet-TFM* is defined in config\settings.lsp (with fallback above)
+;; Note: *CadSetup-DotNet-TFM* is defined in Section 1b above
 
 (defun CadSetup:DotNet-Pad (n w / s)
   (setq s (itoa n))
@@ -455,8 +438,6 @@
 ;; Returns list: (totalLoaded totalErrors)
 (defun LOAD-COMMAND-SUITES ( / res1 res2 res3 res4 res5 res6 totalLoaded totalErrors )
   (vl-load-com)
-  ;; 0. Centralized Config Layer (settings.lsp + optional settings.local.lsp)
-  (CadSetup:LoadConfig)
 
   (if *CadSetup-Debug*
     (progn

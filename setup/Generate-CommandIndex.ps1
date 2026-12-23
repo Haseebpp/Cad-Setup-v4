@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Generates (or checks for drift in) docs\COMMANDS.md from all active AutoLISP
     commands, consolidated aliases, and .NET CommandMethod / LispFunction exports.
@@ -82,8 +82,7 @@ function Extract-LispDesc([string[]]$lines, [int]$idx, [string]$cmdName) {
 $lspFiles = Get-ChildItem -Path $repoRoot -Recurse -Filter '*.lsp' | Where-Object {
     $rel = $_.FullName.Substring($repoRoot.Length + 1)
     $rel -notmatch '^(Roaming|Temp|ErrorReports|templates|tests|docs)\\' -and
-    $rel -notmatch '\\(_Archive|Config|Logs|UI|templates|tests|bin|obj)\\' -and
-    $rel -notmatch '^config\\settings\.local\.lsp$'
+    $rel -notmatch '\\(_Archive|Config|Schemas|Logs|Patterns|UI|templates|tests|bin|obj)\\'
 } | Sort-Object { $_.FullName.Substring($repoRoot.Length + 1).Replace('\', '/') }
 
 $primaryGroups = [System.Collections.Generic.List[object]]::new()

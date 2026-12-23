@@ -4,7 +4,7 @@
 
 ## Summary
 
-- **AutoLISP Commands (c:*):** 350 (218 module commands + 132 consolidated aliases in `Commands/99_Aliases.lsp`)
+- **AutoLISP Commands (c:*):** 353 (220 module commands + 133 consolidated aliases in `Commands/99_Aliases.lsp`)
 - **.NET AutoCAD Commands ([CommandMethod]):** 2
 - **.NET AutoLISP Bridges ([LispFunction]):** 53
 
@@ -16,13 +16,13 @@
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `RELOAD-COMMAND-SUITES` | L506 | â€” |
-| `RCS` | L511 | Alias for `RELOAD-COMMAND-SUITES` |
-| `LOAD-COMMANDS` | L512 | Alias for `RELOAD-COMMAND-SUITES` |
-| `DOTNET-BUILD` | L524 | â€” |
-| `DNB` | L525 | Alias for `DOTNET-BUILD` |
-| `DOTNET-REBUILD` | L526 | â€” |
-| `DOTNET-STATUS` | L528 | â€” |
+| `RELOAD-COMMAND-SUITES` | L487 | — |
+| `RCS` | L492 | Alias for `RELOAD-COMMAND-SUITES` |
+| `LOAD-COMMANDS` | L493 | Alias for `RELOAD-COMMAND-SUITES` |
+| `DOTNET-BUILD` | L505 | — |
+| `DNB` | L506 | Alias for `DOTNET-BUILD` |
+| `DOTNET-REBUILD` | L507 | — |
+| `DOTNET-STATUS` | L509 | — |
 
 ### `Commands/00_System-Variables.lsp`
 
@@ -34,18 +34,18 @@
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `HLMODE` | L463 | â€” |
+| `HLMODE` | L463 | — |
 | `TOGGLE-HLMODE-1-2` | L507 | Rapid toggle between Mode 1 (Lines) and Mode 2 (Xlines) |
 | `HL-XLINES` | L523 | Set HLMODE to 2 (Infinite Xlines) and launch HL drafting |
-| `HL` | L537 | â€” |
-| `VP` | L677 | â€” |
+| `HL` | L537 | — |
+| `VP` | L677 | — |
 | `GRID-GENERATOR-DIALOG` | L1594 | Dialog Controller Bridge: c:GRID-GENERATOR-DIALOG (UI lives in UI/GRID-GENERATOR-CTRL.lsp) |
 | `GL` | L1653 | Main Command Entry Point: GL |
 | `AD` | L2257 | c:AD - Key [4] Drafting & Annotations Layer Suite (R-ANNO-*) |
 | `LL` | L2270 | c:LL - Legacy alias for [4] Drafting & Annotations (R-ANNO-*) |
 | `ML` | L2273 | c:ML - Key [5] Materials & Elements Layer Suite (R-MAT-*) |
 | `HD` | L2286 | c:HD - Legacy alias for [5] Materials & Elements (R-MAT-*) |
-| `L0` | L2301 | â€” |
+| `L0` | L2301 | — |
 | ``` | L2355 | c:` Main Entry Point for Workflow Key '`' / '-' (All R-* Layers) |
 
 ### `Commands/02_Layers.lsp`
@@ -121,11 +121,11 @@
 | Command | Line | Description |
 | :--- | ---: | :--- |
 | `RB` | L124 | Command Shortcuts (short aliases RH, RV consolidated in 99_Aliases.lsp) |
-| `RBH` | L125 | â€” |
-| `RBV` | L126 | â€” |
+| `RBH` | L125 | — |
+| `RBV` | L126 | — |
 | `EXPLODE-BLOCKS` | L208 | EXPLODE-BLOCKS (XX) : Recursively explode blocks in selection until no blocks remain |
 | `EXPLODEBLOCKS` | L324 | Alias for `EXPLODE-BLOCKS` |
-| `BLOCK-PALETTE` | L567 | â€” |
+| `BLOCK-PALETTE` | L567 | — |
 
 ### `Commands/04_Layout-Views.lsp`
 
@@ -142,42 +142,44 @@
 | Command | Line | Description |
 | :--- | ---: | :--- |
 | `SD` | L15 | Dimensions: SD = Isolate, SDI = Exclude |
-| `SDI` | L16 | â€” |
+| `SDI` | L16 | — |
 | `SL` | L19 | Leaders (Standard & Multileader): SL = Isolate, SLI = Exclude |
-| `SLI` | L20 | â€” |
+| `SLI` | L20 | — |
 | `SDL` | L23 | Dimensions & Leaders (Standard & Multileader): SDL = Isolate, SDLI = Exclude |
-| `SDLI` | L24 | â€” |
+| `SDLI` | L24 | — |
 | `SB` | L27 | Block References: SB = Isolate, SBI = Exclude |
-| `SBI` | L28 | â€” |
+| `SBI` | L28 | — |
 | `SHT` | L31 | Hatches: SHT / SH = Isolate, SHTI / SHI = Exclude |
-| `SHTI` | L32 | â€” |
+| `SHTI` | L32 | — |
 | `SH` | L33 | Alias for `SHT` |
 | `SHI` | L34 | Alias for `SHTI` |
 | `ST` | L37 | Text (Single-Line & MText): ST = Isolate, STI = Exclude |
-| `STI` | L38 | â€” |
+| `STI` | L38 | — |
 | `SX` | L41 | External References (Xrefs): SX = Isolate, SXI = Exclude |
-| `SXI` | L42 | â€” |
+| `SXI` | L42 | — |
 | `SP` | L45 | Polylines (2D/3D & Lightweight): SP = Isolate, SPI = Exclude |
-| `SPI` | L46 | â€” |
+| `SPI` | L46 | — |
 | `SLN` | L49 | Lines: SLN = Isolate, SLNI = Exclude |
-| `SLNI` | L50 | â€” |
+| `SLNI` | L50 | — |
 | `SCIR` | L53 | Circles & Arcs: SCIR = Isolate, SCIRI = Exclude |
-| `SCIRI` | L54 | â€” |
-| `SVP` | L57 | Viewports: SVP = Isolate, SVPI = Exclude |
-| `SVPI` | L58 | â€” |
-| `STB` | L61 | Tables: STB = Isolate, STBI = Exclude |
-| `STBI` | L62 | â€” |
-| `SW` | L65 | Wipeouts: SW = Isolate, SWI = Exclude |
-| `SWI` | L66 | â€” |
-| `SR` | L69 | Regions: SR = Isolate, SRI = Exclude |
-| `SRI` | L70 | â€” |
-| `SA` | L73 | All Annotations: SA = Isolate, SAI = Exclude |
-| `SAI` | L74 | â€” |
-| `SVERT` | L77 | Vertical / Taller Objects (Height > Width): SVERT = Isolate, SVERTI = Exclude |
-| `SVERTI` | L78 | â€” |
-| `SHOR` | L81 | Horizontal / Wider Objects (Width > Height): SHOR = Isolate, SHORI = Exclude |
-| `SHORI` | L82 | â€” |
-| `SELVP` | L90 | Select all visible Model Space objects inside a Layout viewport boundary (_CP) |
+| `SCIRI` | L54 | — |
+| `SVP` | L57 | Viewports: SVP / SV = Isolate, SVPI / SVI = Exclude |
+| `SVPI` | L58 | — |
+| `SV` | L59 | Alias for `SVP` |
+| `SVI` | L60 | Alias for `SVPI` |
+| `STB` | L63 | Tables: STB = Isolate, STBI = Exclude |
+| `STBI` | L64 | — |
+| `SW` | L67 | Wipeouts: SW = Isolate, SWI = Exclude |
+| `SWI` | L68 | — |
+| `SR` | L71 | Regions: SR = Isolate, SRI = Exclude |
+| `SRI` | L72 | — |
+| `SA` | L75 | All Annotations: SA = Isolate, SAI = Exclude |
+| `SAI` | L76 | — |
+| `SVERT` | L79 | Vertical / Taller Objects (Height > Width): SVERT = Isolate, SVERTI = Exclude |
+| `SVERTI` | L80 | — |
+| `SHOR` | L83 | Horizontal / Wider Objects (Width > Height): SHOR = Isolate, SHORI = Exclude |
+| `SHORI` | L84 | — |
+| `SELVP` | L92 | Select all visible Model Space objects inside a Layout viewport boundary (_CP) |
 
 ### `Commands/06_Utilities.lsp`
 
@@ -188,18 +190,19 @@
 | `FH` | L181 | Flip Horizontally across World Y-axis through selection bounding center |
 | `FV` | L184 | Flip Vertically across World X-axis through selection bounding center |
 | `CTRANS` | L193 | Recursively applies transparency across nested blocks and sub-entities |
-| `CANNO` | L821 | â€” |
-| `FL0` | L1277 | Flatten Selected Objects to 2D (Z = 0) |
-| `HSCALE` | L1308 | HSC / HSCALE : Multiply Hatch Scale by an Input Factor |
-| `HROT` | L1460 | Rotate Selected Hatches (Relative Delta or Absolute Angle) |
-| `HBOUND` | L1624 | newly created boundary polylines on completion. |
-| `PUA` | L1749 | PUA / QA : Deep Purge & Database Audit |
-| `FIXSELECT` | L1779 | Restore Noun/Verb, Additive Selection, and Highlights |
-| `FIXBOX` | L1800 | Restore File, Command & Attribute Dialog Boxes |
-| `WF` | L1819 | Wipeout Frame Toggle (Cycle: Visible & Printable -> Draft -> Hidden) |
-| `WIPEOUTRECTANGLE` | L1855 | WR / WIPEOUTRECTANGLE : Interactively draw a rectangle and convert to wipeout |
-| `LOAD-STYLES` | L1939 | LOAD-STYLES / LST : Loads production text and dimension styles on demand |
-| `TESSELLATE` | L2078 | Non-mutating extraction, atomic undo, locked-layer guard, property & 2D/3D preservation. |
+| `CANNO` | L821 | — |
+| `SVCA` | L1312 | — |
+| `FL0` | L1630 | Flatten Selected Objects to 2D (Z = 0) |
+| `HSCALE` | L1661 | HSC / HSCALE : Multiply Hatch Scale by an Input Factor |
+| `HROT` | L1813 | Rotate Selected Hatches (Relative Delta or Absolute Angle) |
+| `HBOUND` | L1977 | newly created boundary polylines on completion. |
+| `PUA` | L2102 | PUA / QA : Deep Purge & Database Audit |
+| `FIXSELECT` | L2132 | Restore Noun/Verb, Additive Selection, and Highlights |
+| `FIXBOX` | L2153 | Restore File, Command & Attribute Dialog Boxes |
+| `WF` | L2172 | Wipeout Frame Toggle (Cycle: Visible & Printable -> Draft -> Hidden) |
+| `WIPEOUTRECTANGLE` | L2208 | WR / WIPEOUTRECTANGLE : Interactively draw a rectangle and convert to wipeout |
+| `LOAD-STYLES` | L2292 | LOAD-STYLES / LST : Loads production text and dimension styles on demand |
+| `TESSELLATE` | L2431 | Non-mutating extraction, atomic undo, locked-layer guard, property & 2D/3D preservation. |
 
 ### `Commands/07_Copy-Utilities.lsp`
 
@@ -212,20 +215,20 @@
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `DYNSTRETCH` | L1157 | â€” |
+| `DYNSTRETCH` | L1157 | — |
 | `DYNAMICSTRETCH` | L1480 | Alias for `DYNSTRETCH` |
 
 ### `Commands/09_Shrinkwrap.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `SHRINKWRAPVIS` | L1641 | â€” |
+| `SHRINKWRAPVIS` | L1641 | — |
 
 ### `Commands/10_Auto2DProjector/00_A2D_Config.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `A2D-RELOAD` | L660 | Standalone hot-reload command for Auto2DProjector modules + CSV configs |
+| `A2D-RELOAD` | L962 | Standalone hot-reload command for Auto2DProjector modules + LISP configs |
 
 ### `Commands/10_Auto2DProjector/03_A2D_Projection_Engine.lsp`
 
@@ -268,8 +271,8 @@
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `AUTO2DNATIVE` | L928 | â€” |
-| `A2D-AUTO` | L929 | â€” |
+| `AUTO2DNATIVE` | L928 | — |
+| `A2D-AUTO` | L929 | — |
 | `A2D-STEP` | L933 | Walks through each drafting stage with live command-line options & Model Space previews. |
 
 ### `Commands/10_Auto2DProjector/11_A2D_UI_Controller.lsp`
@@ -283,62 +286,61 @@
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `A2D-RECOVER` | L167 | â€” |
-| `A2REC` | L172 | Alias for `A2D-RECOVER` |
-| `A2D-STAGE` | L182 | â€” |
-| `A2S` | L290 | Alias for `A2D-STAGE` |
-| `A2D-STAGE-NEW` | L296 | â€” |
-| `A2S-NEW` | L332 | Alias for `A2D-STAGE-NEW` |
-| `A2D-STEP-SYNC` | L338 | â€” |
-| `A2S-SYNC` | L407 | Alias for `A2D-STEP-SYNC` |
-| `A2D-ADD-SEC` | L413 | â€” |
-| `A2SEC` | L576 | Alias for `A2D-ADD-SEC` |
-| `A2D-ADD-DET` | L583 | â€” |
-| `A2DET` | L676 | Alias for `A2D-ADD-DET` |
-| `A2D-FLIP-SEC` | L682 | â€” |
-| `A2FLIP` | L745 | Alias for `A2D-FLIP-SEC` |
-| `A2D-ADD-VIEW` | L751 | â€” |
-| `A2VIEW` | L830 | Alias for `A2D-ADD-VIEW` |
-| `A2D-CLEAR-STAGE` | L836 | â€” |
-| `A2CLR` | L880 | Alias for `A2D-CLEAR-STAGE` |
+| `A2D-RECOVER` | L168 | — |
+| `A2REC` | L173 | Alias for `A2D-RECOVER` |
+| `A2D-STAGE` | L183 | — |
+| `A2S` | L291 | Alias for `A2D-STAGE` |
+| `A2D-STAGE-NEW` | L297 | — |
+| `A2S-NEW` | L333 | Alias for `A2D-STAGE-NEW` |
+| `A2D-STAGE-SYNC` | L339 | — |
+| `A2S-SYNC` | L408 | Alias for `A2D-STAGE-SYNC` |
+| `A2D-STAGE-ADD-SEC` | L414 | — |
+| `A2S-ADD-SEC` | L577 | Alias for `A2D-STAGE-ADD-SEC` |
+| `A2D-STAGE-ADD-DET` | L584 | — |
+| `A2S-ADD-DET` | L677 | Alias for `A2D-STAGE-ADD-DET` |
+| `A2D-STAGE-FLIP-SEC` | L683 | — |
+| `A2S-FLIP-SEC` | L746 | Alias for `A2D-STAGE-FLIP-SEC` |
+| `A2D-STAGE-ADD-VIEW` | L752 | — |
+| `A2S-ADD-VIEW` | L831 | Alias for `A2D-STAGE-ADD-VIEW` |
+| `A2D-STAGE-CLEAR` | L837 | — |
+| `A2S-CLEAR` | L881 | Alias for `A2D-STAGE-CLEAR` |
 
 ### `Commands/10_Auto2DProjector/12_Stage/12d_A2D_Stage_Builder.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `A2D-BUILD` | L2454 | â€” |
-| `A2B` | L2455 | â€” |
-| `A2D-UPDATE` | L2456 | â€” |
-| `A2D-REBUILD` | L2457 | â€” |
-| `A2BR` | L2458 | â€” |
-| `A2D-SET-ORIGIN` | L2529 | â€” |
-| `A2SET-ORIGIN` | L2860 | Alias for `A2D-SET-ORIGIN` |
-| `A2ORG` | L2861 | Alias for `A2D-SET-ORIGIN` |
+| `A2D-BUILD` | L2454 | — |
+| `A2B` | L2455 | — |
+| `A2D-UPDATE` | L2456 | — |
+| `A2D-REBUILD` | L2457 | — |
+| `A2BR` | L2458 | — |
+| `A2D-STAGE-SET-ORIGIN` | L2529 | — |
+| `A2S-SET-ORIGIN` | L2860 | Alias for `A2D-STAGE-SET-ORIGIN` |
 
 ### `Commands/10_Auto2DProjector/13_RGBToLayer/13f_R2L_Hooks_Commands.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `A2D-R2L` | L1040 | â€” |
-| `A2R2L` | L1210 | Alias for `A2D-R2L` |
-| `RGB2LAYER` | L1216 | â€” |
+| `A2D-STAGE-R2L` | L1040 | — |
+| `A2S-R2L` | L1210 | Alias for `A2D-STAGE-R2L` |
+| `RGB2LAYER` | L1216 | — |
 | `R2L` | L1855 | Alias for `RGB2LAYER` |
 
 ### `Commands/10_Auto2DProjector/14_A2D_Stage_Settings_MText.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `A2D-CFG` | L678 | â€” |
-| `A2CFG` | L782 | Alias for `A2D-CFG` |
+| `A2D-STAGE-CFG` | L689 | — |
+| `A2S-CFG` | L793 | Alias for `A2D-STAGE-CFG` |
 
 ### `Commands/10_Auto2DProjector/15_A2D_Client_Clean.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `A2D-CLEAN` | L466 | â€” |
+| `A2D-CLEAN` | L466 | — |
 | `A2CLEAN` | L860 | Alias for `A2D-CLEAN` |
 | `A2D-CLIENT-CLEAN` | L861 | Alias for `A2D-CLEAN` |
-| `HATCH2LAYER` | L869 | â€” |
+| `HATCH2LAYER` | L869 | — |
 | `H2L` | L933 | Alias for `HATCH2LAYER` |
 
 ### `Commands/11_PolyConverter.lsp`
@@ -364,8 +366,8 @@
 | `PO` | L229 | Batch force Open polyline contours |
 | `AC` | L248 | Continue tangent arc from last curve or [Select/Undo] (DIMCONTINUE-style) |
 | `SS` | L436 | Select Similar (if objects selected) or restore Previous selection |
-| `IS` | L448 | â€” |
-| `HO` | L455 | â€” |
+| `IS` | L448 | — |
+| `HO` | L455 | — |
 | `UN` | L781 | Smart Step-Out Unisolate |
 | `UNA` | L784 | Smart Cascade Unisolate All |
 | `DD` | L791 | Smart Dim: DIMCONTINUE (1 dim selected, sets style), QDIM (other selection), or modern DIM (none) |
@@ -377,10 +379,10 @@
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `SC-IMPORT` | L16 | â€” |
-| `SC-SYNC` | L96 | â€” |
-| `SC-INFO` | L174 | â€” |
-| `SC-EXPORT` | L236 | â€” |
+| `SC-IMPORT` | L16 | — |
+| `SC-SYNC` | L96 | — |
+| `SC-INFO` | L174 | — |
+| `SC-EXPORT` | L236 | — |
 
 ### `Core/00_Init.lsp`
 
@@ -393,7 +395,7 @@
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `CAD-SETTINGS` | L9 | â€” |
+| `CAD-SETTINGS` | L9 | — |
 
 ---
 
@@ -451,7 +453,7 @@
 | `OK` | L67 | Clean duplicate/overlapping lines |
 | `BR` | L68 | Break entity between 2 pick points |
 | `QSL` | L71 | Quick Select filter dialog |
-| `SV` | L72 | Select visible Model Space objects in Viewport (SELVP) |
+| `VS` | L72 | Select visible Model Space objects in Viewport (SELVP) |
 | `Q` | L75 | Smart Match Properties (reverse 1+, Last, Nested/Xref, Layer-only) |
 | `LI` | L76 | Isolate layers of selected entities |
 | `LU` | L77 | Restore layers hidden by LAYISO |
@@ -497,42 +499,43 @@
 | `DE` | L123 | Edit dimension text / orientation |
 | `TE` | L124 | Edit MText, DText, or Dimension string |
 | `CA` | L125 | Advanced Annotative Scale Manager (CANNO) |
-| `CL` | L128 | Close current active drawing window |
-| `0` | L131 | Workflow Key 0: Layer 0 & ByLayer Normalizer |
-| `BY0` | L132 | Mnemonic alias for Layer 0 & ByLayer Normalizer |
-| `1` | L133 | Workflow Key 1: Help Line & Guide Points |
-| `1M` | L134 | Switch Help Line Mode (0=Points, 1=Lines, 2=Xlines) |
-| `HLM` | L135 | Switch Help Line Mode |
-| `1X` | L136 | Toggle Help Line Mode between 1 (Lines) and 2 (Xlines) |
-| `1XX` | L137 | Set HLMODE=2 (Infinite Xlines) & launch HL |
-| `2` | L138 | Workflow Key 2: Viewport Boundary |
-| `3` | L139 | Workflow Key 3: Structural Grid Generator |
-| `GLS` | L140 | Single Structural Grid Line |
-| `GL1` | L141 | Single Structural Grid Line |
-| `4` | L142 | Workflow Key 4: Drafting & Annotations Suite (R-ANNO-*) |
-| `5` | L143 | Workflow Key 5: Materials & Elements Suite (R-MAT-*) |
-| `-` | L144 | R-Layer Selector |
-| `R-` | L145 | R-Layer Selector |
-| `RLAY` | L146 | R-Layer Selector |
-| `/` | L147 | Toggle 01-HELP-LINE layer ON/OFF |
-| `THL` | L148 | Toggle 01-HELP-LINE layer ON/OFF |
-| `RL` | L149 | Load/Sync standard layers from database |
-| `RELOAD-LAYERS` | L150 | Load/Sync standard layers from database |
-| `DCL` | L151 | Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR |
-| `DEFAULT-LAYERS` | L152 | Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR |
-| `BLL` | L153 | Draw model-space layer legend |
-| `LAYER-LEGEND` | L154 | Draw model-space layer legend |
-| `RSV` | L155 | Re-apply recommended system variables |
-| `WR` | L156 | Draw rectangle and convert to wipeout |
-| `QA` | L157 | Deep purge and audit |
-| `LST` | L158 | Load standard text & dim styles |
-| `TESS` | L159 | Tessellate curves/polylines to faceted polylines |
-| `2PL` | L160 | Universal entity-to-LWPOLYLINE converter (ANY2PL) |
-| `CADSETTINGS` | L161 | Open CAD-SETTINGS dialog |
-| `SCI` | L164 | Import SolidCraft .sc/.solidcraft (Stage or BlockOnly) |
-| `SCS` | L165 | Re-export & sync all SolidCraft-linked assemblies |
-| `SCINF` | L166 | Inspect extracted SolidCraft materials, BOM & metadata |
-| `SCEXP` | L167 | Headless export .sc/.solidcraft -> .step + .sc.json |
+| `VSCA` | L126 | Sync annotative scales of objects inside selected viewport(s) (SVCA) |
+| `CL` | L129 | Close current active drawing window |
+| `0` | L132 | Workflow Key 0: Layer 0 & ByLayer Normalizer |
+| `BY0` | L133 | Mnemonic alias for Layer 0 & ByLayer Normalizer |
+| `1` | L134 | Workflow Key 1: Help Line & Guide Points |
+| `1M` | L135 | Switch Help Line Mode (0=Points, 1=Lines, 2=Xlines) |
+| `HLM` | L136 | Switch Help Line Mode |
+| `1X` | L137 | Toggle Help Line Mode between 1 (Lines) and 2 (Xlines) |
+| `1XX` | L138 | Set HLMODE=2 (Infinite Xlines) & launch HL |
+| `2` | L139 | Workflow Key 2: Viewport Boundary |
+| `3` | L140 | Workflow Key 3: Structural Grid Generator |
+| `GLS` | L141 | Single Structural Grid Line |
+| `GL1` | L142 | Single Structural Grid Line |
+| `4` | L143 | Workflow Key 4: Drafting & Annotations Suite (R-ANNO-*) |
+| `5` | L144 | Workflow Key 5: Materials & Elements Suite (R-MAT-*) |
+| `-` | L145 | R-Layer Selector |
+| `R-` | L146 | R-Layer Selector |
+| `RLAY` | L147 | R-Layer Selector |
+| `/` | L148 | Toggle 01-HELP-LINE layer ON/OFF |
+| `THL` | L149 | Toggle 01-HELP-LINE layer ON/OFF |
+| `RL` | L150 | Load/Sync standard layers from database |
+| `RELOAD-LAYERS` | L151 | Load/Sync standard layers from database |
+| `DCL` | L152 | Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR |
+| `DEFAULT-LAYERS` | L153 | Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR |
+| `BLL` | L154 | Draw model-space layer legend |
+| `LAYER-LEGEND` | L155 | Draw model-space layer legend |
+| `RSV` | L156 | Re-apply recommended system variables |
+| `WR` | L157 | Draw rectangle and convert to wipeout |
+| `QA` | L158 | Deep purge and audit |
+| `LST` | L159 | Load standard text & dim styles |
+| `TESS` | L160 | Tessellate curves/polylines to faceted polylines |
+| `2PL` | L161 | Universal entity-to-LWPOLYLINE converter (ANY2PL) |
+| `CADSETTINGS` | L162 | Open CAD-SETTINGS dialog |
+| `SCI` | L165 | Import SolidCraft .sc/.solidcraft (Stage or BlockOnly) |
+| `SCS` | L166 | Re-export & sync all SolidCraft-linked assemblies |
+| `SCINF` | L167 | Inspect extracted SolidCraft materials, BOM & metadata |
+| `SCEXP` | L168 | Headless export .sc/.solidcraft -> .step + .sc.json |
 
 ---
 

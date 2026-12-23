@@ -1,7 +1,7 @@
 ;;; ============================================================================
-;;; 00_A2D_Config.lsp - Configuration, CSV Engine, Profiles & Package Reloader
+;;; 00_A2D_Config.lsp - Configuration, LISP Table Engine, Profiles & Reloader
 ;;; Suite  : Auto2DProjector Modular Drafting Software
-;;; Role   : Level 0 - Config & CSV Seam
+;;; Role   : Level 0 - Config & Pure-Data LISP Seam
 ;;; ============================================================================
 
 (vl-load-com)
@@ -11,7 +11,7 @@
 ;;; ----------------------------------------------------------------------------
 (setq *A2D-CFG*
   (list
-    ;; Sheet & Scale geometry in millimeters (synced with A2D_PaperSizes.csv)
+    ;; Sheet & Scale geometry in millimeters (synced with Config/A2D_PaperSizes.lsp)
     (cons 'paper-id           "ISO_A1_L")
     (cons 'custom-sheet-w     841.0)
     (cons 'custom-sheet-h     594.0)
@@ -116,10 +116,29 @@
     ("ZONE"    "A2D-ZONE"    40  "245;185;60"  "DASHED"     18 0 1 "3-Level Assembly & 2D Canonical Grid Zone Boxes (Hidden by Default)"))
 )
 
-(setq *A2D-SETTINGS-SCHEMA* nil)
+(setq *A2D-SETTINGS-DATA* nil)
+(setq *A2D-SETTINGS-SCHEMA-DATA* nil)
+(setq *A2D-SETTINGS-PROFILES* '("Current" "Profile_Auto_Balanced" "Profile_Shop_Dense" "Profile_Research_Lab"))
 (setq *A2D-PROFILES* '("Current" "Profile_Auto_Balanced" "Profile_Shop_Dense" "Profile_Research_Lab"))
 (setq *A2D-ACTIVE-PROFILE* "Current")
 (setq *A2D-CFG-STACK* nil)
+(setq *A2D-BOOL-KEYS*
+  '(auto-cluster-loose auto-report-log auto-telemetry-csv auto-paper-select
+    auto-pdf-setup auto-adaptive-views auto-add-asym-views show-hidden
+    enable-elev-fill enable-2d-sheets enable-3d-sheet auto-adaptive-budget
+    auto-sections auto-details auto-adaptive-dim enable-leaders
+    leader-dedup leader-bom-table))
+
+;; Fallback stage baseline seeding data (overwritten by Config/A2D_Stage.lsp)
+(setq *A2D-STAGE-SEED-CONFIG*
+  '((seed-mode    "PROMPT"   "")
+    (seed-default "Baseline" "")))
+(setq *A2D-STAGE-VIEWS-DATA*
+  '(("FRONT"  T "") ("TOP" T "") ("RIGHT" T "") ("LEFT" T "")
+    ("BACK"   T "") ("BOTTOM" T "") ("ISO" T "")))
+(setq *A2D-STAGE-SECTIONS-DATA*
+  '(("X" 0.50 nil T "")
+    ("Y" 0.50 nil T "")))
 
 (defun a2d:cfg (key) (cdr (assoc key *A2D-CFG*)))
 
@@ -160,6 +179,11 @@
 (defun a2d:config-path (fileName / root)
   (setq root (a2d:root-dir))
   (if root (strcat root "\\Config\\" fileName) nil)
+)
+
+(defun a2d:schema-path (fileName / root)
+  (setq root (a2d:root-dir))
+  (if root (strcat root "\\Schemas\\" fileName) nil)
 )
 
 (defun a2d:ui-path (fileName / root)
@@ -282,32 +306,10 @@
 )
 
 ;;; ----------------------------------------------------------------------------
-;;; SECTION 3: RFC-4180 CSV PARSER / WRITER & PROFILE MANAGEMENT
+;;; SECTION 3: PURE-DATA LISP CONFIG LOADER, WRITER & PROFILE MANAGEMENT
 ;;; ----------------------------------------------------------------------------
 
-(defun a2d:csv-split-line (line / i len ch nxt inQ field fields)
-  (setq i 1 len (strlen line) inQ nil field "" fields nil)
-  (while (<= i len)
-    (setq ch (substr line i 1))
-    (cond
-      (inQ
-        (if (= ch "\"")
-          (if (and (< i len) (= (substr line (1+ i) 1) "\""))
-            (setq field (strcat field "\"") i (1+ i))
-            (setq inQ nil)
-          )
-          (setq field (strcat field ch))
-        )
-      )
-      ((= ch "\"") (setq inQ T))
-      ((= ch ",")  (setq fields (cons field fields) field ""))
-      (T           (setq field (strcat field ch)))
-    )
-    (setq i (1+ i))
-  )
-  (reverse (cons field fields))
-)
-
+;; Retained for Logs/a2d-auto_telemetry.csv in 10_A2D_Orchestrator.lsp
 (defun a2d:csv-escape (val / s i ch out needsQ)
   (setq s (vl-princ-to-string val)
         needsQ (or (vl-string-search "," s)
@@ -327,152 +329,296 @@
   )
 )
 
-(defun a2d:csv-read (path / fp line rows)
-  (if (and path (findfile path) (setq fp (open path "r")))
+;; Normalize LISP T/nil (or 1/0) to integer 1/0 for internal engine compatibility
+(defun a2d:bool->int (val)
+  (cond
+    ((eq val T) 1)
+    ((null val) 0)
+    ((numberp val) (if (/= val 0) 1 0))
+    ((= (type val) 'STR)
+     (if (member (strcase (vl-string-trim " \t" val)) '("T" "1" "TRUE" "YES" "ON")) 1 0))
+    (T 0)
+  )
+)
+
+;; Look up a key's schema row in *A2D-SETTINGS-SCHEMA-DATA*: (Key Category Type Constraint Default)
+(defun a2d:settings-schema-find (keySym)
+  (if (and keySym (boundp '*A2D-SETTINGS-SCHEMA-DATA*) (listp *A2D-SETTINGS-SCHEMA-DATA*))
+    (assoc keySym *A2D-SETTINGS-SCHEMA-DATA*)
+    nil
+  )
+)
+
+;; Detect whether a settings table row represents a boolean key (schema-first, with fallback)
+(defun a2d:settings-row-bool-p (rec / keySym sRow v i isBool)
+  (setq keySym (car rec)
+        sRow   (a2d:settings-schema-find keySym)
+        isBool (cond
+                 (sRow (eq (nth 2 sRow) 'BOOL))
+                 ((member keySym *A2D-BOOL-KEYS*) T)
+                 (T nil)))
+  (if (and (null sRow) (not isBool))
     (progn
-      (setq rows nil)
-      (while (setq line (read-line fp))
-        (setq line (vl-string-right-trim "\r\n" line))
-        (if (/= (vl-string-trim " \t" line) "")
-          (setq rows (cons (a2d:csv-split-line line) rows))
+      (setq i 1)
+      (while (and (not isBool) (<= i 4) (< i (length rec)))
+        (setq v (nth i rec))
+        (if (or (eq v T) (null v)) (setq isBool T))
+        (setq i (1+ i))
+      )
+    )
+  )
+  isBool
+)
+
+;; Validate a hand-edited Config/A2D_Settings.lsp value against *A2D-SETTINGS-SCHEMA-DATA*.
+;; Returns normalized runtime value (BOOL -> 1/0). Warns & falls back to schema Default if invalid.
+(defun a2d:validate-setting-value (keySym rawVal / sRow typ lim defVal ok errReason u parts a b)
+  (setq sRow (a2d:settings-schema-find keySym))
+  (if (null sRow)
+    (if (member keySym *A2D-BOOL-KEYS*) (a2d:bool->int rawVal) rawVal)
+    (progn
+      (setq typ    (nth 2 sRow)
+            lim    (nth 3 sRow)
+            defVal (nth 4 sRow)
+            ok     T
+            errReason nil)
+      (cond
+        ((eq typ 'BOOL)
+         (if (or (eq rawVal T) (null rawVal) (and (numberp rawVal) (or (= rawVal 0) (= rawVal 1))))
+           (setq rawVal (a2d:bool->int rawVal))
+           (setq ok nil errReason "expected T or nil")
+         ))
+        ((eq typ 'INT)
+         (if (and (numberp rawVal)
+                  (or (null lim) (and (>= rawVal (nth 0 lim)) (<= rawVal (nth 1 lim)))))
+           (setq rawVal (fix rawVal))
+           (setq ok nil errReason (if lim (strcat "expected INT in [" (itoa (nth 0 lim)) ".." (itoa (nth 1 lim)) "]") "expected INT"))
+         ))
+        ((eq typ 'REAL)
+         (if (and (numberp rawVal)
+                  (or (null lim) (and (>= (float rawVal) (float (nth 0 lim))) (<= (float rawVal) (float (nth 1 lim))))))
+           (setq rawVal (float rawVal))
+           (setq ok nil errReason (if lim (strcat "expected REAL in [" (rtos (nth 0 lim) 2 3) ".." (rtos (nth 1 lim) 2 3) "]") "expected REAL"))
+         ))
+        ((eq typ 'ENUM)
+         (if (and (= (type rawVal) 'STR)
+                  (setq u (strcase (vl-string-trim " \t" rawVal)))
+                  (or (null lim) (member u lim)))
+           (setq rawVal u)
+           (setq ok nil errReason "invalid ENUM option")
+         ))
+        ((eq typ 'PAPER)
+         (if (and (= (type rawVal) 'STR)
+                  (setq u (strcase (vl-string-trim " \t" rawVal)))
+                  (or (null *A2D-PAPERS*) (assoc u *A2D-PAPERS*)))
+           (setq rawVal u)
+           (setq ok nil errReason "unknown PaperID")
+         ))
+        ((eq typ 'SCALE)
+         (if (= (type rawVal) 'STR)
+           (progn
+             (setq parts (a2d:split-delim (vl-string-trim " \t" rawVal) ":"))
+             (cond
+               ((and (= (length parts) 2)
+                     (> (setq a (atof (nth 0 parts))) 0.0)
+                     (> (setq b (atof (nth 1 parts))) 0.0))
+                (setq rawVal (vl-string-trim " \t" rawVal)))
+               ((and (= (length parts) 1) (> (atof rawVal) 0.0))
+                (setq rawVal (vl-string-trim " \t" rawVal)))
+               (T (setq ok nil errReason "expected scale like 1:10"))
+             )
+           )
+           (setq ok nil errReason "expected scale string")
+         ))
+        ((eq typ 'STR)
+         (if (= (type rawVal) 'STR)
+           (setq rawVal rawVal)
+           (setq ok nil errReason "expected string")
+         ))
+      )
+      (if ok
+        rawVal
+        (progn
+          (princ (strcat "\n[A2D CFG WARN] " (strcase (vl-symbol-name keySym) T)
+                         " = " (vl-prin1-to-string rawVal)
+                         " (" errReason "); using default " (vl-prin1-to-string defVal) "."))
+          (if (eq typ 'BOOL) (a2d:bool->int defVal) defVal)
         )
       )
-      (close fp)
-      (reverse rows)
+    )
+  )
+)
+
+;; Load all pure-data Schemas/*.lsp files (called before Config/*.lsp)
+(defun a2d:load-all-schemas ()
+  (a2d:safe-load-config-lsp (a2d:schema-path "A2D_Settings_Schema.lsp"))
+  (a2d:safe-load-config-lsp (a2d:schema-path "A2D_StageCard_Schema.lsp"))
+  (a2d:safe-load-config-lsp (a2d:schema-path "A2D_R2L_Schema.lsp"))
+  T
+)
+
+;; Safe file loader for pure-data Config/*.lsp files
+(defun a2d:safe-load-config-lsp (path / res)
+  (if (and path (findfile path))
+    (progn
+      (setq res (vl-catch-all-apply 'load (list path)))
+      (if (vl-catch-all-error-p res)
+        (progn
+          (princ (strcat "\n[A2D CFG ERR] " path ": " (vl-catch-all-error-message res)))
+          nil
+        )
+        T
+      )
     )
     nil
   )
 )
 
-(defun a2d:csv-write (path rows / fp row line first)
-  (if (and path (setq fp (open path "w")))
+;; Load Config/A2D_PaperSizes.lsp -> *A2D-PAPERS*
+(defun a2d:load-papers-lsp ( / p rec out)
+  (setq p (a2d:config-path "A2D_PaperSizes.lsp"))
+  (if (and (a2d:safe-load-config-lsp p)
+           (boundp '*A2D-PAPERS-DATA*)
+           (listp *A2D-PAPERS-DATA*))
     (progn
-      (foreach row rows
-        (setq line "" first T)
-        (foreach cell row
-          (setq line (strcat line (if first "" ",") (a2d:csv-escape cell))
-                first nil)
+      (setq out nil)
+      (foreach rec *A2D-PAPERS-DATA*
+        (if (>= (length rec) 11)
+          (setq out
+            (cons
+              (list (strcase (vl-princ-to-string (nth 0 rec)))
+                    (vl-princ-to-string (nth 1 rec))
+                    (float (nth 2 rec))
+                    (float (nth 3 rec))
+                    (vl-princ-to-string (nth 4 rec))
+                    (float (nth 5 rec))
+                    (float (nth 6 rec))
+                    (float (nth 7 rec))
+                    (float (nth 8 rec))
+                    (vl-princ-to-string (nth 9 rec))
+                    (vl-princ-to-string (nth 10 rec)))
+              out))
         )
-        (write-line line fp)
       )
-      (close fp)
+      (if out (setq *A2D-PAPERS* (reverse out)))
       T
     )
     nil
   )
 )
 
-(defun a2d:parse-typed-val (rawVal typStr)
-  (cond
-    ((or (= typStr "INT") (= typStr "BOOL")) (atoi rawVal))
-    ((= typStr "REAL") (atof rawVal))
-    (T rawVal)
-  )
-)
-
-(defun a2d:format-typed-val (val typStr)
-  (cond
-    ((or (= typStr "INT") (= typStr "BOOL")) (itoa (fix val)))
-    ((= typStr "REAL") (rtos (float val) 2 4))
-    (T (if val (vl-princ-to-string val) ""))
-  )
-)
-
-(defun a2d:load-papers-csv ( / p rows rec)
-  (setq p (a2d:config-path "A2D_PaperSizes.csv"))
-  (if (setq rows (a2d:csv-read p))
+;; Load Config/A2D_Layers.lsp -> *A2D-LAYERS* (normalizing Plot & FreezeIn3D T/nil -> 1/0)
+(defun a2d:load-layers-lsp ( / p rec out)
+  (setq p (a2d:config-path "A2D_Layers.lsp"))
+  (if (and (a2d:safe-load-config-lsp p)
+           (boundp '*A2D-LAYERS-DATA*)
+           (listp *A2D-LAYERS-DATA*))
     (progn
-      (setq *A2D-PAPERS* nil)
-      (foreach rec (cdr rows)
-        (if (>= (length rec) 11)
-          (setq *A2D-PAPERS*
-            (cons
-              (list (strcase (nth 0 rec))
-                    (nth 1 rec)
-                    (atof (nth 2 rec))
-                    (atof (nth 3 rec))
-                    (nth 4 rec)
-                    (atof (nth 5 rec))
-                    (atof (nth 6 rec))
-                    (atof (nth 7 rec))
-                    (atof (nth 8 rec))
-                    (nth 9 rec)
-                    (nth 10 rec))
-              *A2D-PAPERS*))
-        )
-      )
-      (setq *A2D-PAPERS* (reverse *A2D-PAPERS*))
-    )
-  )
-)
-
-(defun a2d:load-layers-csv ( / p rows rec)
-  (setq p (a2d:config-path "A2D_Layers.csv"))
-  (if (setq rows (a2d:csv-read p))
-    (progn
-      (setq *A2D-LAYERS* nil)
-      (foreach rec (cdr rows)
+      (setq out nil)
+      (foreach rec *A2D-LAYERS-DATA*
         (if (>= (length rec) 9)
-          (setq *A2D-LAYERS*
+          (setq out
             (cons
-              (list (strcase (nth 0 rec))
-                    (nth 1 rec)
-                    (atoi (nth 2 rec))
-                    (nth 3 rec)
-                    (nth 4 rec)
-                    (atoi (nth 5 rec))
-                    (atoi (nth 6 rec))
-                    (atoi (nth 7 rec))
-                    (nth 8 rec))
-              *A2D-LAYERS*))
+              (list (strcase (vl-princ-to-string (nth 0 rec)))
+                    (vl-princ-to-string (nth 1 rec))
+                    (fix (nth 2 rec))
+                    (vl-princ-to-string (nth 3 rec))
+                    (vl-princ-to-string (nth 4 rec))
+                    (fix (nth 5 rec))
+                    (a2d:bool->int (nth 6 rec))
+                    (a2d:bool->int (nth 7 rec))
+                    (vl-princ-to-string (nth 8 rec)))
+              out))
         )
       )
-      (setq *A2D-LAYERS* (reverse *A2D-LAYERS*))
-    )
-  )
-)
-
-(defun a2d:read-settings-table (path colName / rows hdr colIdx profs c idx rec keyStr typStr val outCfg)
-  (if (setq rows (a2d:csv-read path))
-    (progn
-      (setq hdr    (car rows)
-            colIdx nil
-            profs  nil
-            idx    0)
-      (foreach c hdr
-        (if (or (= (strcase c) "CURRENT") (wcmatch (strcase c) "PROFILE_*"))
-          (setq profs (cons (cons c idx) profs))
-        )
-        (if (and colName (= (strcase c) (strcase colName))) (setq colIdx idx))
-        (setq idx (1+ idx))
-      )
-      (if (null colIdx)
-        (progn
-          (setq idx 0)
-          (foreach c hdr
-            (if (= (strcase c) "CURRENT") (setq colIdx idx))
-            (setq idx (1+ idx))
-          )
-        )
-      )
-      (if (null colIdx) (setq colIdx 4))
-      (setq outCfg nil)
-      (foreach rec (cdr rows)
-        (if (> (length rec) colIdx)
-          (progn
-            (setq keyStr (nth 1 rec)
-                  typStr (strcase (nth 3 rec))
-                  val    (nth colIdx rec))
-            (if (and keyStr (/= keyStr ""))
-              (setq outCfg (cons (cons (read keyStr) (a2d:parse-typed-val val typStr)) outCfg))
-            )
-          )
-        )
-      )
-      (list rows (mapcar 'car (reverse profs)) (reverse outCfg))
+      (if out (setq *A2D-LAYERS* (reverse out)))
+      T
     )
     nil
   )
+)
+
+;; Load Config/A2D_Stage.lsp (baseline seeding prompt, views & sections)
+(defun a2d:load-stage-lsp ( / p)
+  (setq p (a2d:config-path "A2D_Stage.lsp"))
+  (a2d:safe-load-config-lsp p)
+)
+
+;; Stage baseline accessors (read from Config/A2D_Stage.lsp with safe defaults)
+(defun a2d:stage-seed-mode ( / row v)
+  (setq row (if (boundp '*A2D-STAGE-SEED-CONFIG*) (assoc 'seed-mode *A2D-STAGE-SEED-CONFIG*) nil)
+        v   (if row (strcase (vl-string-trim " \t" (vl-princ-to-string (nth 1 row)))) "PROMPT"))
+  (if (member v '("PROMPT" "BASELINE" "AUTOKDE")) v "PROMPT")
+)
+
+(defun a2d:stage-seed-default ( / row v)
+  (setq row (if (boundp '*A2D-STAGE-SEED-CONFIG*) (assoc 'seed-default *A2D-STAGE-SEED-CONFIG*) nil)
+        v   (if row (strcase (vl-string-trim " \t" (vl-princ-to-string (nth 1 row)))) "BASELINE"))
+  (if (= v "AUTOKDE") "AutoKDE" "Baseline")
+)
+
+(defun a2d:stage-baseline-views ( / row out)
+  (setq out nil)
+  (if (and (boundp '*A2D-STAGE-VIEWS-DATA*) (listp *A2D-STAGE-VIEWS-DATA*))
+    (foreach row *A2D-STAGE-VIEWS-DATA*
+      (if (and (>= (length row) 2) (= (a2d:bool->int (nth 1 row)) 1))
+        (setq out (cons (strcase (vl-princ-to-string (nth 0 row))) out))
+      )
+    )
+  )
+  (if out (reverse out) '("FRONT" "TOP" "RIGHT" "LEFT" "BACK" "BOTTOM" "ISO"))
+)
+
+(defun a2d:stage-baseline-sections ( / row ax ratio flip out)
+  (setq out nil)
+  (if (and (boundp '*A2D-STAGE-SECTIONS-DATA*) (listp *A2D-STAGE-SECTIONS-DATA*))
+    (foreach row *A2D-STAGE-SECTIONS-DATA*
+      (if (and (>= (length row) 4) (= (a2d:bool->int (nth 3 row)) 1))
+        (progn
+          (setq ax    (strcase (vl-princ-to-string (nth 0 row)))
+                ratio (if (numberp (nth 1 row)) (max 0.0 (min 1.0 (float (nth 1 row)))) 0.5)
+                flip  (= (a2d:bool->int (nth 2 row)) 1))
+          (if (member ax '("X" "Y" "Z"))
+            (setq out (cons (list ax ratio flip) out))
+          )
+        )
+      )
+    )
+  )
+  (if out (reverse out) '(("X" 0.50 nil) ("Y" 0.50 nil)))
+)
+
+;; Extract profile column values from *A2D-SETTINGS-DATA* into a cfg alist
+(defun a2d:extract-settings-profile (tableData profList profName /
+                                     colIdx idx pName rec keySym rawVal val outCfg isBool)
+  (setq colIdx nil idx 1)
+  (foreach pName profList
+    (if (and (null colIdx) profName (= (strcase pName) (strcase profName)))
+      (setq colIdx idx)
+    )
+    (setq idx (1+ idx))
+  )
+  (if (null colIdx) (setq colIdx 1))
+  (setq outCfg nil)
+  (foreach rec tableData
+    (if (> (length rec) colIdx)
+      (progn
+        (setq keySym (car rec)
+              isBool (a2d:settings-row-bool-p rec)
+              rawVal (nth colIdx rec))
+        (if (and isBool (not (member keySym *A2D-BOOL-KEYS*)))
+          (setq *A2D-BOOL-KEYS* (cons keySym *A2D-BOOL-KEYS*))
+        )
+        (if (and keySym (= (type keySym) 'SYM))
+          (progn
+            (setq val (a2d:validate-setting-value keySym rawVal))
+            (setq outCfg (cons (cons keySym val) outCfg))
+          )
+        )
+      )
+    )
+  )
+  (reverse outCfg)
 )
 
 (defun a2d:merge-cfg-alist (baseCfg overrideCfg / res pair existing)
@@ -486,49 +632,185 @@
   res
 )
 
-(defun a2d:write-settings-table (targetPath sourcePath cfgAlist schemaFallback /
-                                 rows hdr curIdx idx newRows rec keySym pair val rowCopy c i)
-  (setq rows (if sourcePath (a2d:csv-read sourcePath) nil))
-  (if (null rows) (setq rows schemaFallback))
-  (if rows
+;; Format a LISP value literal for aligned Config/A2D_Settings.lsp output
+(defun a2d:lisp-escape-str (s / i len ch out)
+  (setq out "\"" i 1 len (strlen s))
+  (while (<= i len)
+    (setq ch (substr s i 1))
+    (cond
+      ((= ch "\\") (setq out (strcat out "\\\\")))
+      ((= ch "\"") (setq out (strcat out "\\\"")))
+      (T           (setq out (strcat out ch)))
+    )
+    (setq i (1+ i))
+  )
+  (strcat out "\"")
+)
+
+(defun a2d:format-lisp-cell (val isBool / s)
+  (cond
+    (isBool
+     (if (= (a2d:bool->int val) 1) "T" "nil"))
+    ((eq val T) "T")
+    ((null val) "nil")
+    ((= (type val) 'STR) (a2d:lisp-escape-str val))
+    ((= (type val) 'INT) (itoa val))
+    ((= (type val) 'REAL)
+     (setq s (rtos val 2 4))
+     (if (and (vl-string-search "." s) (> (strlen s) 1))
+       (progn
+         (while (and (> (strlen s) 2) (= (substr s (strlen s) 1) "0")
+                     (/= (substr s (1- (strlen s)) 1) "."))
+           (setq s (substr s 1 (1- (strlen s))))
+         )
+         s
+       )
+       (strcat s ".0")
+     ))
+    (T (vl-princ-to-string val))
+  )
+)
+
+(defun a2d:pad-right (str width / pad)
+  (setq pad (- width (strlen str)))
+  (if (> pad 0)
     (progn
-      (setq hdr (car rows) curIdx 4 idx 0)
-      (foreach c hdr
-        (if (= (strcase c) "CURRENT") (setq curIdx idx))
-        (setq idx (1+ idx))
+      (while (> pad 0)
+        (setq str (strcat str " ")
+              pad (1- pad))
       )
-      (setq newRows (list hdr))
-      (foreach rec (cdr rows)
-        (setq keySym (read (nth 1 rec))
+      str
+    )
+    (strcat str " ")
+  )
+)
+
+(defun a2d:settings-category-of (keySym / sRow)
+  (setq sRow (a2d:settings-schema-find keySym))
+  (if sRow
+    (nth 1 sRow)
+    (cdr (assoc keySym
+           '((auto-select-mode   . "AutoPipeline")
+             (paper-id           . "Sheet")
+             (views-enabled      . "Views")
+             (auto-gci-w-entropy . "AutoMath")
+             (auto-sections      . "Sections")
+             (auto-details       . "Details")
+             (dim-density        . "Dims")
+             (enable-leaders     . "Leaders")
+             (voxel-res          . "Optimizer"))))
+  )
+)
+
+;; Write *A2D-SETTINGS-DATA* (with updated Current values from cfgAlist) as aligned .lsp
+(defun a2d:write-settings-lsp (targetPath cfgAlist tableData profList /
+                               fp updatedRows rec keySym isBool pair newCur newRec
+                               wKey wC1 wC2 wC3 wC4 sKey s1 s2 s3 s4 sDesc
+                               catName prevCat line p item)
+  (if (and targetPath tableData (setq fp (open targetPath "w")))
+    (progn
+      ;; Build updated rows and measure column widths for clean space-padded alignment
+      (setq updatedRows nil
+            wKey 26 wC1 32 wC2 28 wC3 23 wC4 32)
+      (foreach rec tableData
+        (setq keySym (car rec)
+              isBool (a2d:settings-row-bool-p rec)
               pair   (assoc keySym cfgAlist)
-              val    (if pair (cdr pair) nil))
-        (if (and (not (null val)) (> (length rec) curIdx))
-          (progn
-            (setq rowCopy nil i 0)
-            (foreach cell rec
-              (setq rowCopy (cons (if (= i curIdx) (a2d:format-typed-val val (strcase (nth 3 rec))) cell) rowCopy))
-              (setq i (1+ i))
-            )
-            (setq newRows (cons (reverse rowCopy) newRows))
-          )
-          (setq newRows (cons rec newRows))
-        )
+              newCur (if pair
+                       (if isBool (= (a2d:bool->int (cdr pair)) 1) (cdr pair))
+                       (nth 1 rec))
+              newRec (list keySym
+                           newCur
+                           (nth 2 rec)
+                           (nth 3 rec)
+                           (nth 4 rec)
+                           (if (>= (length rec) 6) (nth 5 rec) ""))
+              sKey   (strcase (vl-symbol-name keySym) T)
+              s1     (a2d:format-lisp-cell (nth 1 newRec) isBool)
+              s2     (a2d:format-lisp-cell (nth 2 newRec) isBool)
+              s3     (a2d:format-lisp-cell (nth 3 newRec) isBool)
+              s4     (a2d:format-lisp-cell (nth 4 newRec) isBool))
+        (if (> (+ (strlen sKey) 2) wKey) (setq wKey (+ (strlen sKey) 2)))
+        (if (> (+ (strlen s1) 2)   wC1)  (setq wC1  (+ (strlen s1) 2)))
+        (if (> (+ (strlen s2) 2)   wC2)  (setq wC2  (+ (strlen s2) 2)))
+        (if (> (+ (strlen s3) 2)   wC3)  (setq wC3  (+ (strlen s3) 2)))
+        (if (> (+ (strlen s4) 2)   wC4)  (setq wC4  (+ (strlen s4) 2)))
+        (setq updatedRows (cons (list newRec isBool sKey s1 s2 s3 s4) updatedRows))
       )
-      (setq newRows (reverse newRows))
-      (if (a2d:csv-write targetPath newRows) newRows nil)
+      (setq updatedRows (reverse updatedRows))
+
+      (write-line ";;; ==========================================================================" fp)
+      (write-line ";;; A2D_Settings.lsp - Master Auto2DProjector Settings & Profiles Dictionary" fp)
+      (write-line ";;; Suite : Auto2DProjector Modular Drafting Software" fp)
+      (write-line ";;; Role  : Config (Pure Data - Hot-Reloaded on A2D / A2S / A2B / A2D-RELOAD)" fp)
+      (write-line ";;; ==========================================================================" fp)
+      (write-line "" fp)
+      (write-line ";; ===========================================================================" fp)
+      (write-line ";; MASTER SETTINGS TABLE" fp)
+      (write-line ";; Columns: (Key | Current | Profile_Auto_Balanced | Profile_Shop_Dense | Profile_Research_Lab | Description)" fp)
+      (write-line ";; Booleans use idiomatic LISP T / nil (normalized to 1 / 0 at load time)." fp)
+      (write-line ";; ===========================================================================" fp)
+      (write-line "(setq *A2D-SETTINGS-PROFILES*" fp)
+      (setq line "  '(")
+      (foreach p profList
+        (setq line (strcat line (if (= line "  '(") "" " ") (a2d:lisp-escape-str p)))
+      )
+      (write-line (strcat line ")") fp)
+      (write-line ")" fp)
+      (write-line "" fp)
+      (write-line "(setq *A2D-SETTINGS-DATA* '(" fp)
+
+      (setq prevCat nil)
+      (foreach item updatedRows
+        (setq newRec  (nth 0 item)
+              keySym  (car newRec)
+              sKey    (nth 2 item)
+              s1      (nth 3 item)
+              s2      (nth 4 item)
+              s3      (nth 5 item)
+              s4      (nth 6 item)
+              sDesc   (a2d:lisp-escape-str (if (nth 5 newRec) (vl-princ-to-string (nth 5 newRec)) ""))
+              catName (a2d:settings-category-of keySym))
+        (if (and catName (/= catName prevCat))
+          (progn
+            (write-line "" fp)
+            (write-line (strcat "  ;; " catName) fp)
+            (setq prevCat catName)
+          )
+        )
+        (write-line
+          (strcat "  ("
+                  (a2d:pad-right sKey wKey)
+                  (a2d:pad-right s1   wC1)
+                  (a2d:pad-right s2   wC2)
+                  (a2d:pad-right s3   wC3)
+                  (a2d:pad-right s4   wC4)
+                  sDesc ")")
+          fp)
+      )
+      (write-line "" fp)
+      (write-line "))" fp)
+      (write-line "(princ)" fp)
+      (close fp)
+      (mapcar 'car updatedRows)
     )
     nil
   )
 )
 
-(defun a2d:load-settings-csv ( / p prof parsed)
-  (setq p    (a2d:config-path "A2D_Settings.csv")
+(defun a2d:load-settings-lsp ( / p prof profList parsedCfg)
+  (setq p    (a2d:config-path "A2D_Settings.lsp")
         prof (if *A2D-ACTIVE-PROFILE* *A2D-ACTIVE-PROFILE* "Current"))
-  (if (setq parsed (a2d:read-settings-table p prof))
+  (if (and (a2d:safe-load-config-lsp p)
+           (boundp '*A2D-SETTINGS-DATA*)
+           (listp *A2D-SETTINGS-DATA*))
     (progn
-      (setq *A2D-SETTINGS-SCHEMA* (nth 0 parsed)
-            *A2D-PROFILES*        (nth 1 parsed)
-            *A2D-CFG*             (a2d:merge-cfg-alist *A2D-CFG* (nth 2 parsed)))
+      (setq profList  (if (and (boundp '*A2D-SETTINGS-PROFILES*) (listp *A2D-SETTINGS-PROFILES*))
+                        *A2D-SETTINGS-PROFILES*
+                        '("Current" "Profile_Auto_Balanced" "Profile_Shop_Dense" "Profile_Research_Lab"))
+            *A2D-PROFILES* profList
+            parsedCfg (a2d:extract-settings-profile *A2D-SETTINGS-DATA* profList prof)
+            *A2D-CFG* (a2d:merge-cfg-alist *A2D-CFG* parsedCfg))
       (a2d:apply-paper (a2d:cfg 'paper-id))
       T
     )
@@ -536,20 +818,27 @@
   )
 )
 
-(defun a2d:load-all-csvs ()
-  (a2d:load-papers-csv)
-  (a2d:load-layers-csv)
-  (a2d:load-settings-csv)
+(defun a2d:load-all-configs ()
+  (a2d:load-all-schemas)
+  (a2d:load-papers-lsp)
+  (a2d:load-layers-lsp)
+  (a2d:load-stage-lsp)
+  (a2d:load-settings-lsp)
 )
 
-(defun a2d:load-profile (profName / p parsed)
-  (setq p (a2d:config-path "A2D_Settings.csv"))
-  (if (setq parsed (a2d:read-settings-table p profName))
+(defun a2d:load-profile (profName / p profList parsedCfg)
+  (setq p (a2d:config-path "A2D_Settings.lsp"))
+  (if (and (a2d:safe-load-config-lsp p)
+           (boundp '*A2D-SETTINGS-DATA*)
+           (listp *A2D-SETTINGS-DATA*))
     (progn
-      (setq *A2D-ACTIVE-PROFILE*  profName
-            *A2D-SETTINGS-SCHEMA* (nth 0 parsed)
-            *A2D-PROFILES*        (nth 1 parsed)
-            *A2D-CFG*             (a2d:merge-cfg-alist *A2D-CFG* (nth 2 parsed)))
+      (setq profList             (if (and (boundp '*A2D-SETTINGS-PROFILES*) (listp *A2D-SETTINGS-PROFILES*))
+                                   *A2D-SETTINGS-PROFILES*
+                                   *A2D-PROFILES*)
+            *A2D-ACTIVE-PROFILE* profName
+            *A2D-PROFILES*       profList
+            parsedCfg            (a2d:extract-settings-profile *A2D-SETTINGS-DATA* profList profName)
+            *A2D-CFG*            (a2d:merge-cfg-alist *A2D-CFG* parsedCfg))
       (a2d:apply-paper (a2d:cfg 'paper-id))
       T
     )
@@ -558,12 +847,10 @@
 )
 
 ;; Scoped Config Refresh for A2D-AUTO / A2S / A2B:
-;; Saves previous *A2D-CFG* onto *A2D-CFG-STACK* and reloads Config/A2D_Settings.csv fresh.
+;; Saves previous *A2D-CFG* onto *A2D-CFG-STACK* and reloads all 4 Config/*.lsp files fresh.
 (defun a2d:begin-auto-cfg ()
   (setq *A2D-CFG-STACK* (cons *A2D-CFG* *A2D-CFG-STACK*))
-  (a2d:load-papers-csv)
-  (a2d:load-layers-csv)
-  (a2d:load-settings-csv)
+  (a2d:load-all-configs)
   (a2d:apply-paper (a2d:cfg 'paper-id))
   *A2D-CFG*
 )
@@ -578,31 +865,46 @@
   )
 )
 
-(defun a2d:save-settings-csv (targetPathOrNil / p src written)
-  (setq src (a2d:config-path "A2D_Settings.csv")
-        p   (if targetPathOrNil targetPathOrNil src))
-  (setq written (a2d:write-settings-table p src *A2D-CFG* *A2D-SETTINGS-SCHEMA*))
+(defun a2d:save-settings-lsp (targetPathOrNil / p written)
+  (setq p (if targetPathOrNil targetPathOrNil (a2d:config-path "A2D_Settings.lsp")))
+  (if (null *A2D-SETTINGS-DATA*) (a2d:load-settings-lsp))
+  (setq written (a2d:write-settings-lsp p *A2D-CFG* *A2D-SETTINGS-DATA* *A2D-PROFILES*))
   (if written
     (progn
-      (if (null targetPathOrNil) (setq *A2D-SETTINGS-SCHEMA* written))
+      (if (null targetPathOrNil) (setq *A2D-SETTINGS-DATA* written))
       T
     )
     nil
   )
 )
 
-(defun a2d:import-settings-csv (path / parsed)
-  (if (and path (setq parsed (a2d:read-settings-table path "Current")))
+(defun a2d:import-settings-lsp (path / prevData prevProfs parsedCfg ok)
+  (if (and path (findfile path))
     (progn
-      (setq *A2D-CFG* (a2d:merge-cfg-alist *A2D-CFG* (nth 2 parsed)))
-      (a2d:apply-paper (a2d:cfg 'paper-id))
-      T
+      (setq prevData  *A2D-SETTINGS-DATA*
+            prevProfs *A2D-SETTINGS-PROFILES*
+            ok        nil)
+      (if (and (a2d:safe-load-config-lsp path)
+               (boundp '*A2D-SETTINGS-DATA*)
+               (listp *A2D-SETTINGS-DATA*))
+        (progn
+          (setq parsedCfg (a2d:extract-settings-profile *A2D-SETTINGS-DATA*
+                            (if (listp *A2D-SETTINGS-PROFILES*) *A2D-SETTINGS-PROFILES* *A2D-PROFILES*)
+                            "Current")
+                *A2D-CFG* (a2d:merge-cfg-alist *A2D-CFG* parsedCfg)
+                ok        T)
+          (a2d:apply-paper (a2d:cfg 'paper-id))
+        )
+      )
+      (setq *A2D-SETTINGS-DATA*     prevData
+            *A2D-SETTINGS-PROFILES* prevProfs)
+      ok
     )
     nil
   )
 )
 
-(defun a2d:open-csv-in-excel (fileName / fullPath)
+(defun a2d:open-config-file (fileName / fullPath)
   (setq fullPath (a2d:config-path fileName))
   (if (and fullPath (findfile fullPath))
     (progn
@@ -623,7 +925,7 @@
                       (function (lambda (d)
                         (or (member d '("." ".."))
                             (= (substr d 1 1) ".")
-                            (member (strcase d) '("CONFIG" "LOGS" "UI" "_ARCHIVE" "TESTS")))))
+                            (member (strcase d) '("CONFIG" "SCHEMAS" "LOGS" "UI" "_ARCHIVE" "TESTS")))))
                       (vl-directory-files dirPath nil -1)))
       (setq entries nil)
       (foreach f files (setq entries (cons (cons "FILE" f) entries)))
@@ -656,7 +958,7 @@
   (list ok err)
 )
 
-;; Standalone hot-reload command for Auto2DProjector modules + CSV configs
+;; Standalone hot-reload command for Auto2DProjector modules + LISP configs
 (defun c:A2D-RELOAD ( / *error* root res ok err )
   (defun *error* (msg)
     (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
@@ -671,13 +973,13 @@
       (setq res (a2d:load-dir-recursive root)
             ok  (car res)
             err (cadr res))
-      (a2d:load-all-csvs)
-      (princ (strcat "\n[Auto2DProjector] Reloaded " (itoa ok) " module(s) & CSV configs"
+      (a2d:load-all-configs)
+      (princ (strcat "\n[Auto2DProjector] Reloaded " (itoa ok) " module(s) & LISP configs"
                      (if (> err 0) (strcat " (" (itoa err) " error(s))") " [OK]") "."))
     )
   )
   (princ)
 )
 
-(a2d:load-all-csvs)
+(a2d:load-all-configs)
 (princ)

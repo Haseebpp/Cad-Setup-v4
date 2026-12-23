@@ -260,7 +260,7 @@
 )
 
 ;; Active 2D Canonical Grid Zone Box filter: (list minX minY maxX maxY) or nil (unrestricted).
-;; When bound during A2B/A2BR/A2ORG, all entity collections, deletions, relocations, and
+;; When bound during A2B/A2BR/A2S-SET-ORIGIN, all entity collections, deletions, relocations, and
 ;; retags operate strictly INSIDE this 2D zone box — leaving outside copied blocks untouched
 ;; with their exact blocks and A2D tags intact!
 (if (not (boundp '*A2D-ACTIVE-2D-ZONE*))

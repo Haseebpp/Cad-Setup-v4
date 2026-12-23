@@ -660,13 +660,42 @@
   )
 )
 
+;; _R2L:StripRuleTokens - Strips Unicode/ASCII box-rule tokens (\U+2500, U+2500, ─, ━, -, =)
+(defun _R2L:StripRuleTokens (s / out pos tok)
+  (setq out (if (and s (= (type s) 'STR)) s ""))
+  (foreach tok (list "\\U+2500" "\\U+2501" "\\u+2500" "\\u+2501"
+                     "U+2500" "U+2501" "u+2500" "u+2501"
+                     (strcat (chr 226) (chr 148) (chr 128))
+                     (strcat (chr 226) (chr 148) (chr 129)))
+    (while (setq pos (vl-string-search tok out))
+      (setq out (strcat (substr out 1 pos) " " (substr out (+ pos (strlen tok) 1))))
+    )
+  )
+  (vl-string-trim " \t=-[]" out)
+)
+
+;; _R2L:IsSectionRuleLineP - Returns T if a trimmed non-tabbed line starts with a rule/dash prefix
+(defun _R2L:IsSectionRuleLineP (trimmed / u)
+  (if (and (= (type trimmed) 'STR)
+           (not (vl-string-search (chr 9) trimmed)))
+    (progn
+      (setq u (strcase trimmed))
+      (or (= (vl-string-search "\\U+2500" u) 0)
+          (= (vl-string-search "U+2500" u) 0)
+          (= (vl-string-search (strcat (chr 226) (chr 148) (chr 128)) trimmed) 0)
+          (= (vl-string-search "---" trimmed) 0))
+    )
+    nil
+  )
+)
+
 ;; _R2L:ExtractCategoryHeading - Extracts a clean category heading from a full-line
-;; semicolon comment, skipping generated banners, [ R2L SETTINGS ] header, separator rules,
-;; table column headers, and commented-out LISP forms.
+;; semicolon comment, bracketed heading, or full-width dash section line, skipping generated
+;; banners, R2L SETTINGS header, separator rules, table column headers, and LISP forms.
 (defun _R2L:ExtractCategoryHeading (ln / body bodyU stripped cleaned rawParts toks p tr)
   (if (and ln (= (type ln) 'STR))
     (progn
-      (setq body  (vl-string-trim " \t" (vl-string-left-trim "; \t" ln))
+      (setq body  (_R2L:StripRuleTokens (vl-string-left-trim "; \t" ln))
             bodyU (strcase body))
       (cond
         ((= (strlen body) 0) nil)
@@ -698,10 +727,10 @@
          )
         )
         ;; Skip decorative separator-only lines (e.g. ;; ====== or ;; ------)
-        ((= (strlen (setq stripped (vl-string-trim " \t=-_*~+#:;/\\" body))) 0)
+        ((= (strlen (setq stripped (vl-string-trim " \t=-_*~+#:;/\\[]" body))) 0)
          nil)
         (T
-         (setq cleaned (vl-string-trim " \t=-" body))
+         (setq cleaned (vl-string-trim " \t=-[]" body))
          (if (> (strlen cleaned) 0) cleaned nil)
         )
       )
@@ -746,6 +775,16 @@
           ((= (strlen trimmed) 0) nil)
           ;; Full-line semicolon comment -> category heading (never passed to `read`)
           ((= (substr trimmed 1 1) ";")
+           (if (setq heading (_R2L:ExtractCategoryHeading trimmed))
+             (setq entries (cons (cons 'HEADING heading) entries))
+           )
+          )
+          ;; Bracketed or full-width dash section heading (clean HUD style without '; ')
+          ((or (and (>= (strlen trimmed) 3)
+                    (= (substr trimmed 1 1) "[")
+                    (= (substr trimmed (strlen trimmed) 1) "]")
+                    (not (vl-string-search (chr 9) trimmed)))
+               (_R2L:IsSectionRuleLineP trimmed))
            (if (setq heading (_R2L:ExtractCategoryHeading trimmed))
              (setq entries (cons (cons 'HEADING heading) entries))
            )
@@ -950,8 +989,8 @@
       (if (and en (not (vl-catch-all-error-p en)) (setq ed (entget en)))
         (progn
           (setq cleaned (vl-remove-if '(lambda (p) (member (car p) '(90 63 421 431 45 441))) ed))
-          ;; 90=1 (explicit fill), 63=250 (ACI fallback), 421=RGB(24,28,36), 45=1.45 (border padding)
-          (setq cleaned (append cleaned (list '(90 . 1) '(63 . 250) '(421 . 1580068) '(45 . 1.45) '(441 . 0))))
+          ;; 90=1 (explicit fill), 63=250 (ACI fallback), 421=RGB(24,28,36), 45=1.55 (comfortable border padding)
+          (setq cleaned (append cleaned (list '(90 . 1) '(63 . 250) '(421 . 1580068) '(45 . 1.55) '(441 . 0))))
           (vl-catch-all-apply 'entmod (list cleaned))
           (vl-catch-all-apply 'entupd (list en))
         )
@@ -963,10 +1002,74 @@
 ;; _R2L:FormatMTextTable - Formats [ R2L SETTINGS ] + ordered layer entries into a rich
 ;; multi-colored, Consolas monospace, tab-spaced AutoCAD MText card with independent
 ;; calibrated \pxt...; tab rulers for the top settings block and the 12-column layer table.
+;; _R2L:ActiveStyleWidthFactor - Returns active TEXTSTYLE width factor (DXF 41), defaulting to 1.0
+(defun _R2L:ActiveStyleWidthFactor ( / stRec wf)
+  (setq stRec (tblsearch "STYLE" (getvar "TEXTSTYLE"))
+        wf    (if stRec (cdr (assoc 41 stRec)) nil))
+  (if (and (numberp wf) (> wf 0.05) (< wf 10.0)) (float wf) 1.0)
+)
+
+;; _R2L:BuildTabRuler - Computes AutoCAD MText \pxt...; tab ruler in multiples of txtH.
+;; Measured on AutoCAD 2027: bold Consolas advance is 0.858 * txtH (0.88 safety margin)
+;; and \pxt values are multiples of txtH (active only when MText Width > 0).
+;; Args:
+;;   colWidths : list of max character lengths (integers) for each column before a tab
+;;   gutters   : list of character gutters (reals) matching colWidths (or single number)
+;; Returns: (list stopStr totalChars totalStopUnits)
+(defun _R2L:BuildTabRuler (colWidths gutters / charUnits curPos totalChars stops i len g)
+  (setq charUnits  (* 0.88 (_R2L:ActiveStyleWidthFactor))
+        curPos     0.0
+        totalChars 0
+        stops      nil
+        i          0)
+  (foreach len colWidths
+    (setq g (cond
+              ((listp gutters)
+               (if (< i (length gutters)) (float (nth i gutters)) 6.0))
+              ((numberp gutters) (float gutters))
+              (T 6.0)))
+    (setq curPos     (+ curPos (* (+ (float len) g) charUnits))
+          totalChars (+ totalChars (+ (fix len) (fix g)))
+          stops      (cons (rtos curPos 2 2) stops)
+          i          (1+ i))
+  )
+  (list (strcat "\\pxt" (_R2L:JoinStrings "," (reverse stops)) ";")
+        totalChars
+        curPos)
+)
+
+;; _R2L:FitMTextTabBoxWidth - Sets an exact, tight non-zero MText box width from the
+;; formatter's measured character span (*R2L-LastTabBoxChars*) so AutoCAD always honors
+;; \pxt tab stops (Width=0.0 disables \pxt!), never word-wraps rows, and hugs the bg mask.
+(defun _R2L:FitMTextTabBoxWidth (mtObj txtH / safeH chars finalW)
+  (if (and mtObj (not (vl-catch-all-error-p mtObj)))
+    (progn
+      (setq safeH  (max 0.1 (if (and (numberp txtH) (> txtH 0.0)) (float txtH) 10.0))
+            chars  (if (and (boundp '*R2L-LastTabBoxChars*)
+                            (numberp *R2L-LastTabBoxChars*)
+                            (> *R2L-LastTabBoxChars* 20))
+                     (float *R2L-LastTabBoxChars*)
+                     160.0)
+            finalW (* (+ chars 1.0) 0.86 (_R2L:ActiveStyleWidthFactor) safeH))
+      (vl-catch-all-apply 'vla-put-Width (list mtObj finalW))
+    )
+  )
+)
+
+;; _R2L:FormatSectionRule - Formats a full-width nested section heading:
+;;   ─── TITLE ───────────────────────────────────────────────────────
+(defun _R2L:FormatSectionRule (title ruleChars fontReg fontBold colSubRule colCat / rightCount)
+  (setq rightCount (max 3 (- (fix ruleChars) (+ 5 (strlen title)))))
+  (strcat "{" fontReg colSubRule (_R2L:RepeatChar "\\U+2500" 3) " }"
+          "{" fontBold colCat (_R2L:EscapeMTextLiteral title) "}"
+          "{" fontReg colSubRule " " (_R2L:RepeatChar "\\U+2500" rightCount) "}")
+)
+
 (defun _R2L:FormatMTextTable (entries txtH rawNameOrNil r2lSettings /
                               tab hdrCols maxLens item row cols i cLen rowCount maxDescLen
-                              charW curPos stops stopStrTable stopStrSet setTab1 setTab2
-                              ruleChars heavyRule thinRule
+                              tblGutters setGutters tblRuler setRuler stopStrTable stopStrSet
+                              setMaxKey setMaxVal setMaxHint setRuleChars
+                              ruleChars heavyRule thinRule topTableHeading bodyEntries
                               fontReg fontBold colTitle colHint colRule colHdr colSubRule colCat
                               colKey colValNum colValTr colValEp
                               colLtCont colLtSpec colLwHi colLwMid colLwLo
@@ -988,8 +1091,8 @@
         effEp      (_R2L:SettingGet settings "ENTITY_PROPS"      "BYBLOCK")
         effAutoFill (_R2L:SettingGet settings "AUTO_FILL_MISSING" nil)
         effRgbTol  (_R2L:SettingGet settings "RGB_TOLERANCE"     0)
-        hdrCols    '("; Layer" "ACI" "RGB" "Ltype" "Lwt" "Plot" "Hatch" "HScale" "HRot" "Transp" "Lock" "Description")
-        maxLens    (list 18 4 11 10 4 5 10 6 5 6 5)
+        hdrCols    '("Layer" "ACI" "RGB" "Ltype" "Lwt" "Plot" "Hatch" "HScale" "HRot" "Transp" "Lock" "Description")
+        maxLens    (list 14 4 11 10 4 5 8 6 5 6 5)
         rowCount   0
         maxDescLen 24
         fontReg    "\\fConsolas|b0|i0|c0|p49;"
@@ -1074,37 +1177,59 @@
     )
   )
 
-  ;; Exact Consolas advance width in AutoCAD: adv/capHeight = 1126/1307 = 0.8615 -> 0.88 + 3.5 gutter
-  (setq charW     (* (max 0.1 (float txtH)) 0.88)
-        curPos    0.0
-        stops     nil
-        ruleChars 0)
-  (foreach cLen maxLens
-    (setq curPos    (+ curPos (* (+ cLen 3.5) charW))
-          ruleChars (+ ruleChars (+ cLen 4))
-          stops     (cons (rtos curPos 2 2) stops))
+  ;; Measure max [ R2L SETTINGS ] key, value & hint widths dynamically
+  (setq setMaxKey  18
+        setMaxVal  10
+        setMaxHint 32)
+  (foreach sSpec *R2L-SETTINGS-SCHEMA*
+    (setq sKey  (nth 0 sSpec)
+          sHint (if (nth 2 sSpec) (nth 2 sSpec) ""))
+    (cond
+      ((= sKey "HATCH_SCALE_MULT")  (setq sValStr (_R2L:FormatNumCompact effMult 2)))
+      ((= sKey "HATCH_TRANSP")      (setq sValStr (vl-princ-to-string effTr)))
+      ((= sKey "HATCH_COLOR")       (setq sValStr (vl-princ-to-string effCol)))
+      ((= sKey "CREATE_HATCHES")    (setq sValStr (if effConv "T" "nil")))
+      ((= sKey "AUTO_ALIGN_ANSI31") (setq sValStr (if effAlign "T" "nil")))
+      ((= sKey "OVERWRITE_LAYERS")  (setq sValStr (if effOver "T" "nil")))
+      ((= sKey "ENTITY_PROPS")      (setq sValStr (vl-princ-to-string effEp)))
+      ((= sKey "AUTO_FILL_MISSING") (setq sValStr (if effAutoFill "T" "nil")))
+      ((= sKey "RGB_TOLERANCE")     (setq sValStr (itoa (if (numberp effRgbTol) (fix effRgbTol) 0))))
+      (T                            (setq sValStr ""))
+    )
+    (if (> (strlen sKey) setMaxKey)    (setq setMaxKey (strlen sKey)))
+    (if (> (strlen sValStr) setMaxVal) (setq setMaxVal (strlen sValStr)))
+    (if (> (strlen sHint) setMaxHint)  (setq setMaxHint (strlen sHint)))
   )
-  ;; Dedicated 2-stop ruler for [ R2L SETTINGS ] block: KEY (22 chars) | VALUE (16 chars) | ; hint
-  (setq setTab1      (* 22.0 charW)
-        setTab2      (+ setTab1 (* 16.0 charW))
-        stopStrSet   (strcat "\\pxt" (rtos setTab1 2 2) "," (rtos setTab2 2 2) ";")
-        stopStrTable (strcat "\\pxt" (_R2L:JoinStrings "," (reverse stops)) ";")
-        ruleChars    (min 155 (+ ruleChars (min 42 maxDescLen)))
-        heavyRule    (strcat "; " (_R2L:RepeatChar "=" ruleChars))
-        thinRule     (strcat "; " (_R2L:RepeatChar "-" ruleChars))
-        titleStr     (strcat "; AUTO2DPROJECTOR  |  RGB-TO-LAYER TABLE"
+
+  ;; Smart dynamic tab rulers (in \pxt txtH-multiples):
+  ;;   12-col table: +6 chars on Layer, +5 on Ltype/Hatch, +3 on short fixed columns
+  ;;   Settings block: +6 chars headroom on Key & Value
+  (setq tblGutters   '(6.0 3.0 3.0 5.0 3.0 3.0 5.0 3.0 3.0 3.0 3.0)
+        setGutters   '(6.0 6.0)
+        tblRuler     (_R2L:BuildTabRuler maxLens tblGutters)
+        setRuler     (_R2L:BuildTabRuler (list setMaxKey setMaxVal) setGutters)
+        stopStrTable (nth 0 tblRuler)
+        stopStrSet   (nth 0 setRuler)
+        titleStr     (strcat "AUTO2DPROJECTOR  |  RGB-TO-LAYER TABLE"
                              (if (and rawNameOrNil (= (type rawNameOrNil) 'STR) (> (strlen rawNameOrNil) 0))
                                (strcat "  [ " rawNameOrNil " ]")
                                "")
-                             "  (" (itoa rowCount) " Layers)"))
+                             "  (" (itoa rowCount) " Layers)")
+        setRuleChars (fix (+ (nth 1 setRuler) setMaxHint 1))
+        ruleChars    (max (fix (+ (* 1.25 (strlen titleStr)) 1))
+                          setRuleChars
+                          (fix (+ (nth 1 tblRuler) maxDescLen 1)))
+        *R2L-LastTabBoxChars* ruleChars
+        heavyRule    (_R2L:RepeatChar "\\U+2501" ruleChars)
+        thinRule     (_R2L:RepeatChar "\\U+2500" ruleChars))
 
-  ;; 1. Banner + Top [ R2L SETTINGS ] Section (uses stopStrSet ruler)
+  ;; 1. Centered Header Block + Left-Aligned Top [ R2L SETTINGS ] Section
   (setq lines
     (list
-      (strcat stopStrSet fontReg "{" fontBold "\\H1.25x;" colTitle (_R2L:EscapeMTextLiteral titleStr) "}")
-      (strcat "{" fontReg "\\H0.85x;" colHint "; Tab-spaced editable table  |  Edit settings or layers  ->  Run A2B to sync}")
-      (strcat "{" fontReg colRule heavyRule "}")
-      (_StyleCell T colCat "; --- R2L SETTINGS ---")
+      (strcat "\\pxqc;" fontReg "{" fontBold "\\H1.25x;" colTitle (_R2L:EscapeMTextLiteral titleStr) "}")
+      (strcat "{" fontReg "\\H0.85x;" colHint "Tab-spaced editable table  |  Edit settings or layers  ->  Run A2B to sync}")
+      (strcat "\\pxql;" fontReg "{" fontReg colRule heavyRule "}")
+      (strcat stopStrSet (_R2L:FormatSectionRule "R2L SETTINGS" ruleChars fontReg fontBold colSubRule colCat))
     )
   )
   (setq lines (reverse lines))
@@ -1147,25 +1272,28 @@
     (setq lines
       (cons (strcat (_StyleCell T colKey sKey) tab
                     (_StyleCell T sValCode sValStr) tab
-                    (_StyleCell nil colHint (strcat "; " sHint)))
+                    (_StyleCell nil colHint sHint))
             lines))
   )
 
-  ;; 2. Switch paragraph tab ruler to 12-column stopStrTable for Header + Layer Rows!
-  (setq lines (cons (strcat "{" fontReg colSubRule thinRule "}") lines)
+  ;; 2. Promote first category heading above the 12-column table header for a clean nested look
+  (if (and entries (eq (car (car entries)) 'HEADING))
+    (setq topTableHeading (cdr (car entries))
+          bodyEntries     (cdr entries))
+    (setq topTableHeading "LAYER MAPPING"
+          bodyEntries     entries)
+  )
+  (setq lines (cons (_R2L:FormatSectionRule topTableHeading ruleChars fontReg fontBold colSubRule colCat) lines)
         lines (cons (strcat stopStrTable (_R2L:JoinStrings tab (mapcar '(lambda (h) (_StyleCell T colHdr h)) hdrCols))) lines)
         lines (cons (strcat "{" fontReg colSubRule thinRule "}") lines)
         prevKind 'HEADER)
 
-  ;; 3. Emit category headings & multi-colored 12-column tab-separated data rows
-  (foreach item entries
+  ;; 3. Emit any subsequent category headings & multi-colored 12-column tab-separated data rows
+  (foreach item bodyEntries
     (if (eq (car item) 'HEADING)
       (progn
         (setq hTxt (cdr item))
-        (if (eq prevKind 'ROW)
-          (setq lines (cons "" lines))
-        )
-        (setq lines    (cons (_StyleCell T colCat (strcat "; --- " hTxt " ---")) lines)
+        (setq lines    (cons (_R2L:FormatSectionRule hTxt ruleChars fontReg fontBold colSubRule colCat) lines)
               prevKind 'HEADING)
       )
       (progn
@@ -1199,7 +1327,7 @@
                   (_StyleCell nil numCode   (nth 8 cols))
                   (_StyleCell (> (nth 10 row) 0) trCode (nth 9 cols))
                   (_StyleCell (not (null (nth 11 row))) lockCode (nth 10 cols))
-                  (_StyleCell nil colDesc   (nth 11 cols))
+                  (_StyleCell nil aciCode   (nth 11 cols))
                 )
               rowStr    (_R2L:JoinStrings tab styledCols)
               lines     (cons rowStr lines)

@@ -1,12 +1,12 @@
 ;;; ==========================================================================
-;;; Db_RealisticLayers.lsp - Realistic Material RGB Dictionary for R2L / A2R2L
+;;; Db_RealisticLayers.lsp - Realistic Material RGB Dictionary for R2L / A2S-R2L
 ;;; Layer: Database (Level 2 - Pure Data)
 ;;; ==========================================================================
 ;;; Purpose:
 ;;;   Mirrors the exact 12-column row pattern and AutoCAD ACI / Hatch /
 ;;;   Lineweight / Linetype / Transparency specifications of Db_Layers.lsp
 ;;;   for R-MAT-* material layers ONLY, paired with realistic 3D/render RGB
-;;;   anchor swatches (multiple tones per material family) so R2L, A2R2L,
+;;;   anchor swatches (multiple tones per material family) so R2L, A2S-R2L,
 ;;;   A2S, and A2B can adaptively classify imported realistic-colored models
 ;;;   and transform them into standardized Db_Layers.lsp layers.
 ;;;

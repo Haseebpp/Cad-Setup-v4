@@ -10,13 +10,13 @@ High-signal architecture, conventions, and CAD gotchas for AI agents working in 
 - **CSV (`Commands/10_Auto2DProjector/Config/*.csv`)**: Excel-editable configuration tables for Auto2DProjector.
 - **PowerShell 5.1 (`setup/*.ps1`, `tests/*.ps1`)**: Workstation installer, `MBUTTONORBIT` registry setup, command index generator, static/build verifier, and headless `accoreconsole.exe` integration tests.
 
-Target environment: **AutoCAD 2027 (.NET 10, `net10.0-windows`)** on Windows for the full suite; **AutoCAD 2020–2027** for pure-AutoLISP commands (or AutoCAD 2025–2026 via `net8.0-windows` override in `config/settings.local.lsp`).
+Target environment: **AutoCAD 2027 (.NET 10, `net10.0-windows`)** on Windows for the full suite; **AutoCAD 2020–2027** for pure-AutoLISP commands (or AutoCAD 2025–2026 via `*CadSetup-DotNet-TFM*` set to `"net8.0-windows"` in `Autorun.lsp`).
 
 ## 2. Entry Point & Execution Order
 [`Autorun.lsp`](Autorun.lsp) is added to AutoCAD's `APPLOAD` Startup Suite. On drawing open (or hot reload via `RCS` / `RELOAD-COMMAND-SUITES`):
 1. Discovers repo root dynamically via `(findfile "Autorun.lsp")`.
-2. Loads [`config/settings.lsp`](config/settings.lsp) and optional gitignored `config/settings.local.lsp`.
-3. Recursively loads `.lsp` files in **unified alphabetical order** (files and non-ignored subfolders sorted together by name; skips `_Archive`, `Config`, `Logs`, `UI`, `templates`, `tests`, `bin`, `obj`, and dot-folders) across **6 horizontal layers**:
+2. Initializes runtime configuration defaults (`*CadSetup-DotNet-TFM*`, `*CadSetup-DotNet-AutoBuild*`, `*CadSetup-Ignore-Dirs*`, `*CadSetup-Debug*`, `*CadSetup-SolidCraft-Cli*`).
+3. Recursively loads `.lsp` files in **unified alphabetical order** (files and non-ignored subfolders sorted together by name; skips `_Archive`, `Config`, `Logs`, `Patterns`, `UI`, `templates`, `tests`, `bin`, `obj`, and dot-folders) across **6 horizontal layers**:
    - **Level 0 — `Core/`**: `00_Init.lsp` (`CAD-SETUP-DEBUG` synced to `.NET` `CADSETUP_DEBUG`, `CadSetup:ResolveRepoFile`, `CadSetup:ResolveUiPath`), `01_Undo-Manager.lsp` (re-entrant `CadSetup:UndoStart`/`UndoEnd`/`UndoReset`).
    - **Level 1 — `Helpers/`**: `Help_ActiveX.lsp`, `Help_Geometry.lsp`, `Help_Graphics.lsp`, `Help_Layers.lsp`, `Help_Selection.lsp`, `Help_Strings.lsp`.
    - **Level 2 — `Database/`**: Pure data dictionaries only (`Db_Blocks.lsp`, `Db_Layers.lsp`, `Db_Presets.lsp`, `Db_RealisticLayers.lsp`, `Db_SysVars.lsp`).
@@ -57,7 +57,7 @@ Target environment: **AutoCAD 2027 (.NET 10, `net10.0-windows`)** on Windows for
    - AutoLISP has dynamic scope; any nested `(defun helper ...)` inside another `defun` **must** appear in the outer function's `/ locals` list (except `*error*`).
 4. **Database Purity:** `Database/*.lsp` files must contain only `(setq *CadSetup-*-Data* ...)` and read-only accessor functions—no side effects or `(command ...)`.
 5. **`.NET 10` Single-File Header:** Every `DotNet/DotNet_*.cs` must keep `#:property TargetFramework=net10.0-windows`, `#:property OutputType=Library`, and `#:property PublishAot=false` at lines 1–3. AutoCAD references come from `DotNet/Directory.Build.props`.
-6. **Runtime Folders Untouched:** `Roaming/`, `Temp/`, and `ErrorReports/` are gitignored local AutoCAD runtime directories—do not edit or delete them. Custom hatch patterns (`MARBLE2.pat`, `ENDGRAIN.pat`) live in `config/patterns/`.
+6. **Runtime Folders Untouched:** `Roaming/`, `Temp/`, and `ErrorReports/` are gitignored local AutoCAD runtime directories—do not edit or delete them. Custom hatch patterns (`MARBLE2.pat`, `ENDGRAIN.pat`) live in `Database/patterns/`.
 
 ## 5. How to Add New Functionality
 - **New LISP Command:** Copy [`templates/Command_Template.lsp`](templates/Command_Template.lsp) into `Commands/` with the next numeric prefix, add short aliases to [`Commands/99_Aliases.lsp`](Commands/99_Aliases.lsp), and test in AutoCAD via `RCS`.

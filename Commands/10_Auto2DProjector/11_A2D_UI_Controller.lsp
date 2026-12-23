@@ -719,28 +719,28 @@
         (refresh-lists)
         (refresh-previews)
 
-        ;; Top CSV Bar Callbacks
+        ;; Top LISP Config Bar Callbacks
         (action_tile "pop_profile"
           "(a2d:load-profile (nth (atoi $value) *A2D-PROFILES*))
            (sync-ui-from-cfg) (refresh-previews)
-           (set_tile \"txt_status\" (strcat \"Loaded CSV Profile: \" *A2D-ACTIVE-PROFILE*))")
-        (action_tile "btn_save_csv"
+           (set_tile \"txt_status\" (strcat \"Loaded Profile: \" *A2D-ACTIVE-PROFILE*))")
+        (action_tile "btn_save_cfg"
           "(read-cfg-from-ui)
-           (if (a2d:save-settings-csv nil)
-             (set_tile \"txt_status\" \"Saved all decisions to Config/A2D_Settings.csv [OK]\")
-             (set_tile \"txt_status\" \"Failed writing A2D_Settings.csv!\"))")
-        (action_tile "btn_reload_csv"
-          "(a2d:load-all-csvs) (sync-ui-from-cfg) (refresh-previews)
-           (set_tile \"txt_status\" \"Reloaded all CSV files from Config/ [OK]\")")
-        (action_tile "btn_open_excel"
-          "(a2d:open-csv-in-excel \"A2D_Settings.csv\")
-           (set_tile \"txt_status\" \"Opened A2D_Settings.csv in external editor. Edit, Save, then click Reload CSV.\")")
-        (action_tile "btn_import_csv"
-          "((lambda (p) (if p (progn (a2d:import-settings-csv p) (sync-ui-from-cfg) (refresh-previews) (set_tile \"txt_status\" (strcat \"Imported: \" p)))))
-            (getfiled \"Import A2D Settings CSV\" \"\" \"csv\" 0))")
-        (action_tile "btn_export_csv"
-          "((lambda (p) (if p (progn (read-cfg-from-ui) (a2d:save-settings-csv p) (set_tile \"txt_status\" (strcat \"Exported: \" p)))))
-            (getfiled \"Export Job Settings CSV\" \"A2D_Job.csv\" \"csv\" 1))")
+           (if (a2d:save-settings-lsp nil)
+             (set_tile \"txt_status\" \"Saved all decisions to Config/A2D_Settings.lsp [OK]\")
+             (set_tile \"txt_status\" \"Failed writing Config/A2D_Settings.lsp!\"))")
+        (action_tile "btn_reload_cfg"
+          "(a2d:load-all-configs) (sync-ui-from-cfg) (refresh-previews)
+           (set_tile \"txt_status\" \"Reloaded all LISP config files from Config/ [OK]\")")
+        (action_tile "btn_open_cfg"
+          "(a2d:open-config-file \"A2D_Settings.lsp\")
+           (set_tile \"txt_status\" \"Opened A2D_Settings.lsp in external editor. Edit, Save, then click Reload Config.\")")
+        (action_tile "btn_import_cfg"
+          "((lambda (p) (if p (progn (a2d:import-settings-lsp p) (sync-ui-from-cfg) (refresh-previews) (set_tile \"txt_status\" (strcat \"Imported: \" p)))))
+            (getfiled \"Import A2D Settings LISP\" \"\" \"lsp\" 0))")
+        (action_tile "btn_export_cfg"
+          "((lambda (p) (if p (progn (read-cfg-from-ui) (a2d:save-settings-lsp p) (set_tile \"txt_status\" (strcat \"Exported: \" p)))))
+            (getfiled \"Export Job Settings LISP\" \"A2D_Job.lsp\" \"lsp\" 1))")
 
         ;; Left Column Callbacks
         (foreach k '("pop_paper" "eb_cust_w" "eb_cust_h" "pop_scale_mode" "pop_fixed_scale"

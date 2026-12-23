@@ -74,8 +74,6 @@ powershell -ExecutionPolicy Bypass -File .\setup\Verify-CadSetup.ps1
 
 ---
 
-## 6. Local Configuration Overrides
+## 6. Runtime Configuration
 
-Never commit workstation-specific settings:
-1. Copy [`config/settings.local.lsp.example`](../config/settings.local.lsp.example) to `config/settings.local.lsp` (gitignored).
-2. Override `*CadSetup-DotNet-TFM*` (e.g., `"net8.0-windows"` for AutoCAD 2025–2026), `*CadSetup-DotNet-AutoBuild*`, or `*CadSetup-Debug*` as needed.
+Runtime defaults (`*CadSetup-DotNet-TFM*`, `*CadSetup-DotNet-AutoBuild*`, `*CadSetup-Ignore-Dirs*`, `*CadSetup-Debug*`, `*CadSetup-SolidCraft-Cli*`) are defined directly in [`Autorun.lsp`](../Autorun.lsp) using `(if (not (boundp ...)))`, so any global can be overridden before `Autorun.lsp` loads or toggled at runtime (e.g., `CAD-SETUP-DEBUG`).

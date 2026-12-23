@@ -1,9 +1,10 @@
 ;;; ============================================================================
 ;;; 12c_A2D_Stage_Commands.lsp - Crash Recovery & Interactive Staging Commands
 ;;; Suite    : Auto2DProjector Modular Drafting Software
-;;; Commands : A2D-RECOVER (A2REC), A2D-STAGE (A2S), A2S-NEW, A2S-SYNC,
-;;;            A2D-ADD-SEC (A2SEC), A2D-ADD-DET (A2DET), A2D-FLIP-SEC (A2FLIP),
-;;;            A2D-ADD-VIEW (A2VIEW), A2D-CLEAR-STAGE (A2CLR)
+;;; Commands : A2D-RECOVER (A2REC), A2D-STAGE (A2S), A2D-STAGE-NEW (A2S-NEW),
+;;;            A2D-STAGE-SYNC (A2S-SYNC), A2D-STAGE-ADD-SEC (A2S-ADD-SEC),
+;;;            A2D-STAGE-ADD-DET (A2S-ADD-DET), A2D-STAGE-FLIP-SEC (A2S-FLIP-SEC),
+;;;            A2D-STAGE-ADD-VIEW (A2S-ADD-VIEW), A2D-STAGE-CLEAR (A2S-CLEAR)
 ;;; Requires : 12a_A2D_Stage_Core_Step.lsp, 12b_A2D_Stage_Gizmos.lsp
 ;;; ============================================================================
 
@@ -332,10 +333,10 @@
 (defun c:A2S-NEW () (c:A2D-STAGE-NEW))
 
 ;; ============================================================================
-;; COMMAND 1C: A2D-STEP-SYNC (Alias: A2S-SYNC)
+;; COMMAND 1C: A2D-STAGE-SYNC (Alias: A2S-SYNC)
 ;; Zero-dialog 1-click reload of all live-linked STEP assemblies from disk.
 ;; ============================================================================
-(defun c:A2D-STEP-SYNC ( / *error* doc autoActive stagedOwners linkedList
+(defun c:A2D-STAGE-SYNC ( / *error* doc autoActive stagedOwners linkedList
                            rec ownerHandle rawName linkInfo fPath syncedCnt missCnt failCnt)
   (setq doc        (vla-get-ActiveDocument (vlax-get-acad-object))
         autoActive nil)
@@ -404,13 +405,13 @@
   (if autoActive (progn (setq autoActive nil) (a2d:end-auto-cfg)))
   (princ)
 )
-(defun c:A2S-SYNC () (c:A2D-STEP-SYNC))
+(defun c:A2S-SYNC () (c:A2D-STAGE-SYNC))
 
 ;; ============================================================================
-;; COMMAND 2: A2D-ADD-SEC (Alias: A2SEC)
+;; COMMAND 2: A2D-STAGE-ADD-SEC (Alias: A2S-ADD-SEC)
 ;; Fast 1-click loop to drop new colored section planes (X / Y / Z / 2Point / KDE).
 ;; ============================================================================
-(defun c:A2D-ADD-SEC ( / *error* doc mspace oldCmd oldOs oldLay autoActive
+(defun c:A2D-STAGE-ADD-SEC ( / *error* doc mspace oldCmd oldOs oldLay autoActive
                          curAxis done ptA ptB ownerPair ownerHandle meta rawName membersCsv
                          ents asmBB minP maxP center3d nextN secSpec secObj obj
                          decomp allTemp featData features kdeSecs s)
@@ -432,13 +433,13 @@
     (if autoActive (progn (setq autoActive nil) (a2d:end-auto-cfg)))
     (a2d:undo-reset doc)
     (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
-      (princ (strcat "\n[A2D-ADD-SEC Error]: " msg))
+      (princ (strcat "\n[A2D-STAGE-ADD-SEC Error]: " msg))
     )
     (princ)
   )
 
   (if (null (stage:collect-gizmos nil nil))
-    (princ "\n[A2D-ADD-SEC] No staged assemblies found. Run A2D-STAGE (A2S) first.")
+    (princ "\n[A2D-STAGE-ADD-SEC] No staged assemblies found. Run A2D-STAGE (A2S) first.")
     (progn
       (a2d:begin-auto-cfg)
       (setq autoActive T)
@@ -450,7 +451,7 @@
 
       (while (not done)
         (initget "X Y Z 2Point KDE Done")
-        (setq ptA (getpoint (strcat "\n[A2D-ADD-SEC] Click point for " curAxis
+        (setq ptA (getpoint (strcat "\n[A2D-STAGE-ADD-SEC] Click point for " curAxis
                                     "-Section [X/Y/Z/2Point/KDE/Done] <Done>: ")))
         (cond
           ((or (null ptA) (= ptA "Done")) (setq done T))
@@ -573,14 +574,14 @@
   )
   (princ)
 )
-(defun c:A2SEC () (c:A2D-ADD-SEC))
+(defun c:A2S-ADD-SEC () (c:A2D-STAGE-ADD-SEC))
 
 ;; ============================================================================
-;; COMMAND 3: A2D-ADD-DET (Alias: A2DET)
+;; COMMAND 3: A2D-STAGE-ADD-DET (Alias: A2S-ADD-DET)
 ;; Fast 1-click loop: click directly on ANY colored 3D Section Plane to drop an
 ;; embedded Detail Frame (D01, D02...) flat on its surface following its direction!
 ;; ============================================================================
-(defun c:A2D-ADD-DET ( / *error* doc mspace oldCmd oldOs oldLay autoActive
+(defun c:A2D-STAGE-ADD-DET ( / *error* doc mspace oldCmd oldOs oldLay autoActive
                          curShape curMag sizeFrac done es ent pickUcs vlaObj meta
                          secXf secP0 secZ secHW secHH hitPt3d hw hh nextN code newVal)
   (setq doc        (vla-get-ActiveDocument (vlax-get-acad-object))
@@ -597,13 +598,13 @@
     (if autoActive (progn (setq autoActive nil) (a2d:end-auto-cfg)))
     (a2d:undo-reset doc)
     (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
-      (princ (strcat "\n[A2D-ADD-DET Error]: " msg))
+      (princ (strcat "\n[A2D-STAGE-ADD-DET Error]: " msg))
     )
     (princ)
   )
 
   (if (null (stage:collect-gizmos nil "SECTION"))
-    (princ "\n[A2D-ADD-DET] No staged Section Planes found. Run A2D-STAGE (A2S) or A2SEC first.")
+    (princ "\n[A2D-STAGE-ADD-DET] No staged Section Planes found. Run A2D-STAGE (A2S) or A2S-ADD-SEC first.")
     (progn
       (a2d:begin-auto-cfg)
       (setq autoActive T
@@ -620,7 +621,7 @@
 
       (while (not done)
         (initget "Box Circle Mag Size Done")
-        (setq es (entsel (strcat "\n[A2D-ADD-DET] Click Section Plane to embed "
+        (setq es (entsel (strcat "\n[A2D-STAGE-ADD-DET] Click Section Plane to embed "
                                  (if (= curShape 'CIRCLE) "CIRCLE" "BOX")
                                  " Detail (" (rtos curMag 2 1) "x) [Box/Circle/Mag/Size/Done] <Done>: ")))
         (cond
@@ -673,14 +674,14 @@
   )
   (princ)
 )
-(defun c:A2DET () (c:A2D-ADD-DET))
+(defun c:A2S-ADD-DET () (c:A2D-STAGE-ADD-DET))
 
 ;; ============================================================================
-;; COMMAND 4: A2D-FLIP-SEC (Alias: A2FLIP)
+;; COMMAND 4: A2D-STAGE-FLIP-SEC (Alias: A2S-FLIP-SEC)
 ;; Click any Section Plane to flip its viewing direction 180 deg (and sync embedded details!)
 ;; ============================================================================
-(defun c:A2D-FLIP-SEC ( / *error* doc oldCmd oldOs done es ent vlaObj meta secH
-                          secXf secP0 secX secY secZ secHW secHH childDets d dMeta dXf)
+(defun c:A2D-STAGE-FLIP-SEC ( / *error* doc oldCmd oldOs done es ent vlaObj meta secH
+                                secXf secP0 secX secY secZ secHW secHH childDets d dMeta dXf)
   (setq doc    (vla-get-ActiveDocument (vlax-get-acad-object))
         oldCmd (getvar "CMDECHO")
         oldOs  (getvar "OSMODE")
@@ -691,7 +692,7 @@
     (vl-catch-all-apply 'setvar (list "OSMODE"  oldOs))
     (a2d:undo-reset doc)
     (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
-      (princ (strcat "\n[A2D-FLIP-SEC Error]: " msg))
+      (princ (strcat "\n[A2D-STAGE-FLIP-SEC Error]: " msg))
     )
     (princ)
   )
@@ -700,7 +701,7 @@
   (setvar "CMDECHO" 0)
   (while (not done)
     (initget "Done")
-    (setq es (entsel "\n[A2D-FLIP-SEC] Click a Section Plane to flip viewing direction [Done] <Done>: "))
+    (setq es (entsel "\n[A2D-STAGE-FLIP-SEC] Click a Section Plane to flip viewing direction [Done] <Done>: "))
     (cond
       ((or (null es) (= es "Done")) (setq done T))
       ((vl-consp es)
@@ -742,15 +743,15 @@
   (a2d:undo-end doc)
   (princ)
 )
-(defun c:A2FLIP () (c:A2D-FLIP-SEC))
+(defun c:A2S-FLIP-SEC () (c:A2D-STAGE-FLIP-SEC))
 
 ;; ============================================================================
-;; COMMAND 5: A2D-ADD-VIEW (Alias: A2VIEW)
+;; COMMAND 5: A2D-STAGE-ADD-VIEW (Alias: A2S-ADD-VIEW)
 ;; Restore any deleted Elevation Arrow (FRONT..ISO) or place a Custom angled elevation.
 ;; ============================================================================
-(defun c:A2D-ADD-VIEW ( / *error* doc mspace oldCmd oldOs oldLay
-                          ownerPair ownerHandle meta rawName membersCsv ents asmBB minP maxP center3d
-                          existKeys g vKw ptEye ptTgt vdir nextN code)
+(defun c:A2D-STAGE-ADD-VIEW ( / *error* doc mspace oldCmd oldOs oldLay
+                                ownerPair ownerHandle meta rawName membersCsv ents asmBB minP maxP center3d
+                                existKeys g vKw ptEye ptTgt vdir nextN code)
   (setq doc    (vla-get-ActiveDocument (vlax-get-acad-object))
         mspace (vla-get-ModelSpace doc)
         oldCmd (getvar "CMDECHO")
@@ -763,14 +764,14 @@
     (vl-catch-all-apply 'setvar (list "CLAYER"  oldLay))
     (a2d:undo-reset doc)
     (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
-      (princ (strcat "\n[A2D-ADD-VIEW Error]: " msg))
+      (princ (strcat "\n[A2D-STAGE-ADD-VIEW Error]: " msg))
     )
     (princ)
   )
 
   (setq ownerPair (stage:pick-staged-owner-near nil))
   (if (null ownerPair)
-    (princ "\n[A2D-ADD-VIEW] No staged assemblies found. Run A2D-STAGE (A2S) first.")
+    (princ "\n[A2D-STAGE-ADD-VIEW] No staged assemblies found. Run A2D-STAGE (A2S) first.")
     (progn
       (setq ownerHandle (car ownerPair)
             meta        (cdr ownerPair)
@@ -779,14 +780,14 @@
             ents        (stage:resolve-assembly-ents ownerHandle membersCsv)
             asmBB       (geom:group-bbox ents))
       (if (null asmBB)
-        (princ "\n[A2D-ADD-VIEW] Could not resolve source 3D assembly.")
+        (princ "\n[A2D-STAGE-ADD-VIEW] Could not resolve source 3D assembly.")
         (progn
           (setq minP      (car asmBB)
                 maxP      (cadr asmBB)
                 center3d  (v* (v+ minP maxP) 0.5)
                 existKeys (mapcar (function (lambda (g) (strcase (cdr (assoc 'view-key (cdr (assoc 'meta g)))))))
                                   (stage:collect-gizmos ownerHandle "VIEW")))
-          (princ (strcat "\n[A2D-ADD-VIEW] Active views on [" rawName "]: " (a2d:pipe-join existKeys)))
+          (princ (strcat "\n[A2D-STAGE-ADD-VIEW] Active views on [" rawName "]: " (a2d:pipe-join existKeys)))
           (initget "Front Top Right Left Back Bottom Iso Custom")
           (setq vKw (getkword "\nAdd elevation arrow [Front/Top/Right/Left/Back/Bottom/Iso/Custom]: "))
           (if vKw
@@ -827,23 +828,23 @@
   )
   (princ)
 )
-(defun c:A2VIEW () (c:A2D-ADD-VIEW))
+(defun c:A2S-ADD-VIEW () (c:A2D-STAGE-ADD-VIEW))
 
 ;; ============================================================================
-;; COMMAND 6: A2D-CLEAR-STAGE (Alias: A2CLR)
+;; COMMAND 6: A2D-STAGE-CLEAR (Alias: A2S-CLEAR)
 ;; Cleanly removes 3D staging gizmos, CFG & R2L MTexts on A2D-STAGE (leaves all 2D/3D sheets intact!)
 ;; ============================================================================
-(defun c:A2D-CLEAR-STAGE ( / *error* doc kw es ent obj meta own nDel nMt nCfg)
+(defun c:A2D-STAGE-CLEAR ( / *error* doc kw es ent obj meta own nDel nMt nCfg)
   (defun *error* (msg)
     (if doc (vl-catch-all-apply 'a2d:undo-end (list doc)))
     (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
-      (princ (strcat "\n[A2D-CLEAR-STAGE ERR] " msg))
+      (princ (strcat "\n[A2D-STAGE-CLEAR ERR] " msg))
     )
     (princ)
   )
   (setq doc (vla-get-ActiveDocument (vlax-get-acad-object)))
   (initget "All Select")
-  (setq kw (getkword "\n[A2D-CLEAR-STAGE] Remove 3D staging gizmos & MText cards [All/Select] <All>: "))
+  (setq kw (getkword "\n[A2D-STAGE-CLEAR] Remove 3D staging gizmos & MText cards [All/Select] <All>: "))
   (if (or (null kw) (= kw "")) (setq kw "All"))
   (a2d:undo-start doc)
   (if (= kw "Select")
@@ -857,11 +858,11 @@
                 nMt  (if (fboundp 'a2d:r2l-clear-owner-mtexts) (a2d:r2l-clear-owner-mtexts own) 0)
                 nCfg (if (fboundp 'a2d:cfg-clear-owner-mtexts) (a2d:cfg-clear-owner-mtexts own) 0))
           (stage:clear-owner-zone-boxes own)
-          (princ (strcat "\n[A2D-CLEAR-STAGE] Removed " (itoa nDel) " gizmo(s)"
+          (princ (strcat "\n[A2D-STAGE-CLEAR] Removed " (itoa nDel) " gizmo(s)"
                          (if (> (+ nMt nCfg) 0) (strcat " & " (itoa (+ nMt nCfg)) " MText card(s)") "")
                          " for [" (cdr (assoc 'raw-name meta)) "]."))
         )
-        (princ "\n[A2D-CLEAR-STAGE] No valid staging gizmo or MText card selected.")
+        (princ "\n[A2D-STAGE-CLEAR] No valid staging gizmo or MText card selected.")
       )
     )
     (progn
@@ -869,7 +870,7 @@
             nMt  (if (fboundp 'a2d:r2l-clear-owner-mtexts) (a2d:r2l-clear-owner-mtexts nil) 0)
             nCfg (if (fboundp 'a2d:cfg-clear-owner-mtexts) (a2d:cfg-clear-owner-mtexts nil) 0))
       (stage:clear-owner-zone-boxes nil)
-      (princ (strcat "\n[A2D-CLEAR-STAGE] Removed " (itoa nDel) " staging gizmo(s)"
+      (princ (strcat "\n[A2D-STAGE-CLEAR] Removed " (itoa nDel) " staging gizmo(s)"
                      (if (> (+ nMt nCfg) 0) (strcat " & " (itoa (+ nMt nCfg)) " MText card(s)") "")
                      " from Model Space."))
     )
@@ -877,6 +878,6 @@
   (a2d:undo-end doc)
   (princ)
 )
-(defun c:A2CLR () (c:A2D-CLEAR-STAGE))
+(defun c:A2S-CLEAR () (c:A2D-STAGE-CLEAR))
 
 (princ)

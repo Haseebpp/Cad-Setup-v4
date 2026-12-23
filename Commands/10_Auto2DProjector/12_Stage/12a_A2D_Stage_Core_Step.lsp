@@ -3,20 +3,20 @@
 ;;; Suite  : Auto2DProjector Modular Drafting Software
 ;;; Role   : Level 6 - Interactive 3D Preview, Embedded Section Details & 1-Click Update
 ;;; Commands:
-;;;   A2D-STAGE       (alias A2S)      - Import/link STEP & place 3D gizmos, or replace linked STEP in-place
-;;;   A2D-STAGE-NEW   (alias A2S-NEW)  - Import & stage an additional live-linked STEP assembly
-;;;   A2D-STEP-SYNC   (alias A2S-SYNC) - Zero-dialog 1-click reload of all linked STEP files from disk
-;;;   A2D-RECOVER     (alias A2REC)    - Restore sysvars, locks & sweep any leaked temp build debris
-;;;   A2D-BUILD       (alias A2B / A2D-UPDATE) - 1-click Smart Incremental Build / Update
-;;;   A2D-REBUILD     (alias A2BR)   - 1-click Full Clean Regeneration (bypasses cache)
-;;;   A2D-ADD-SEC     (alias A2SEC)  - Fast 1-click loop to add X/Y/Z/2Point/KDE section planes
-;;;   A2D-ADD-DET     (alias A2DET)  - Fast 1-click loop to embed detail frames on section planes
-;;;   A2D-FLIP-SEC    (alias A2FLIP) - Flip section plane (and embedded detail frames) 180 deg
-;;;   A2D-ADD-VIEW    (alias A2VIEW) - Restore deleted elevation arrow or add custom angled view
-;;;   A2D-CFG         (alias A2CFG)  - Create or reset editable Assembly Drawing Settings MText
-;;;   A2D-R2L         (alias A2R2L)  - Add or replace editable RGB-to-Layer MText on staged assembly
-;;;   A2D-SET-ORIGIN  (alias A2ORG)  - Re-anchor 3D assembly origin & shift 2D Canonical Grid in-place
-;;;   A2D-CLEAR-STAGE (alias A2CLR)  - Remove 3D staging gizmos & MText cards cleanly
+;;;   A2D-STAGE            (alias A2S)            - Import/link STEP & place 3D gizmos, or replace linked STEP in-place
+;;;   A2D-STAGE-NEW        (alias A2S-NEW)        - Import & stage an additional live-linked STEP assembly
+;;;   A2D-STAGE-SYNC       (alias A2S-SYNC)       - Zero-dialog 1-click reload of all linked STEP files from disk
+;;;   A2D-RECOVER          (alias A2REC)          - Restore sysvars, locks & sweep any leaked temp build debris
+;;;   A2D-BUILD            (alias A2B / A2D-UPDATE) - 1-click Smart Incremental Build / Update
+;;;   A2D-REBUILD          (alias A2BR)           - 1-click Full Clean Regeneration (bypasses cache)
+;;;   A2D-STAGE-ADD-SEC    (alias A2S-ADD-SEC)    - Fast 1-click loop to add X/Y/Z/2Point/KDE section planes
+;;;   A2D-STAGE-ADD-DET    (alias A2S-ADD-DET)    - Fast 1-click loop to embed detail frames on section planes
+;;;   A2D-STAGE-FLIP-SEC   (alias A2S-FLIP-SEC)   - Flip section plane (and embedded detail frames) 180 deg
+;;;   A2D-STAGE-ADD-VIEW   (alias A2S-ADD-VIEW)   - Restore deleted elevation arrow or add custom angled view
+;;;   A2D-STAGE-CFG        (alias A2S-CFG)        - Create or reset editable Assembly Drawing Settings MText
+;;;   A2D-STAGE-R2L        (alias A2S-R2L)        - Add or replace editable RGB-to-Layer MText on staged assembly
+;;;   A2D-STAGE-SET-ORIGIN (alias A2S-SET-ORIGIN) - Re-anchor 3D assembly origin & shift 2D Canonical Grid in-place
+;;;   A2D-STAGE-CLEAR      (alias A2S-CLEAR)      - Remove 3D staging gizmos & MText cards cleanly
 ;;; ============================================================================
 
 (vl-load-com)
@@ -730,7 +730,7 @@
             (princ (strcat "\n  [A2S-STEP NOTICE] " (itoa (length unmappedRgbs))
                            " new unmapped RGB color(s) detected: "
                            (if (fboundp '_R2L:JoinStrings) (_R2L:JoinStrings " | " unmappedRgbs) (car unmappedRgbs))
-                           "  -> Run A2R2L to add them to the R2L table."))
+                           "  -> Run A2S-R2L to add them to the R2L table."))
           )
           (princ "\n  Gizmos, CFG & R2L cards preserved in-place -> Inspect 3D model and run A2B to update 2D views & sheets.")
           T
@@ -960,7 +960,7 @@
   (reverse res)
 )
 
-;; Read assembly's 3D orientation/scale signature so sig3d is translation-invariant (A2ORG
+;; Read assembly's 3D orientation/scale signature so sig3d is translation-invariant (A2S-SET-ORIGIN
 ;; shifts with ZERO regeneration) while intentional 3D rotations/scales still rebuild views!
 (defun stage:assembly-xform-sig (ents / obj isIns norm rot sx sy sz)
   (setq obj (car ents))

@@ -15,7 +15,7 @@
   (setq isStage  (eq mode 'STAGE)
         dclPath  (_R2L:TrackTempFile (vl-filename-mktemp "r2l_ui_" nil ".dcl"))
         titleLbl (if isStage
-                   "Auto2DProjector - RGB to Layer Staging Table (A2S / A2R2L)"
+                   "Auto2DProjector - RGB to Layer Staging Table (A2S / A2S-R2L)"
                    "RGB to Layer Sync & Reassignment (RGB2LAYER / R2L)")
         okLbl    (if isStage "Apply" "Run")
         stepDesc (if isStage
@@ -256,7 +256,7 @@
 ;; _R2L:ShowDialogCore - Displays the interactive preview/paste/settings DCL dialog.
 ;;   mode             : 'STANDALONE or 'STAGE
 ;;   initialTextOrNil : optional existing plain text (e.g., from existing MText)
-;;   preferInitialP   : if T, prefer initialTextOrNil over Clipboard on open (used by A2R2L)
+;;   preferInitialP   : if T, prefer initialTextOrNil over Clipboard on open (used by A2S-R2L)
 ;;   scanTargetOrNil  : optional PICKSET or ENAME/VLA list for instant Auto-Fill Missing scanning
 ;; Returns:
 ;;   On Run/Apply : (list uniqueRows lookup includeBlocks createHatches rawText entries r2lSettings scanTarget)
@@ -295,7 +295,7 @@
         rawEntries     nil)
 
   ;; Initial load priority:
-  ;;   preferInitialP=T (A2R2L): Existing MText -> Clipboard -> Last session
+  ;;   preferInitialP=T (A2S-R2L): Existing MText -> Clipboard -> Last session
   ;;   preferInitialP=nil (R2L / A2S): Clipboard -> Existing MText -> Last session
   (setq clipTxt (_R2L:GetClipboardText))
   (cond

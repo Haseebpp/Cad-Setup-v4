@@ -8,7 +8,7 @@
       2. Duplicate c:* AutoCAD command check
       3. Alias integrity check (all c:* calls in Commands\99_Aliases.lsp resolve)
       4. Nested defun localization check (no accidental global-leaking nested defuns)
-      5. Resource integrity check (DCLs, Databases, config/settings.lsp, .pat files)
+      5. Resource integrity check (DCLs, Databases, .pat files)
       6. Command index drift check (docs\COMMANDS.md matches Generate-CommandIndex.ps1)
       7. .NET 10 single-file build smoke test for all DotNet\DotNet_*.cs modules
       8. (Optional, -RunAcCore) Headless AutoCAD accoreconsole.exe integration tests
@@ -47,8 +47,7 @@ function Pass([string]$msg) {
 $lspFiles = Get-ChildItem -Path $repoRoot -Recurse -Filter '*.lsp' | Where-Object {
     $rel = $_.FullName.Substring($repoRoot.Length + 1)
     $rel -notmatch '^(Roaming|Temp|ErrorReports|templates|tests|docs)\\' -and
-    $rel -notmatch '\\(_Archive|Config|Logs|UI|templates|tests|bin|obj)\\' -and
-    $rel -notmatch '^config\\settings\.local\.lsp$'
+    $rel -notmatch '\\(_Archive|Config|Schemas|Logs|Patterns|UI|templates|tests|bin|obj)\\'
 } | Sort-Object FullName
 
 # ----------------------------------------------------------------------------
@@ -208,14 +207,13 @@ foreach ($f in $lspFiles) {
 if ($leakCount -eq 0) { Pass "All nested defuns are properly localized." }
 
 # ----------------------------------------------------------------------------
-# CHECK 5: Resource Integrity (Config, Patterns, Databases, DCL Dialogs)
+# CHECK 5: Resource Integrity (Patterns, Databases, DCL Dialogs)
 # ----------------------------------------------------------------------------
-Write-Host "`n[5/8] Checking required config, pattern, database, and UI resources..." -ForegroundColor Cyan
+Write-Host "`n[5/8] Checking required pattern, database, and UI resources..." -ForegroundColor Cyan
 $requiredPaths = @(
     'Autorun.lsp',
-    'config\settings.lsp',
-    'config\patterns\MARBLE2.pat',
-    'config\patterns\ENDGRAIN.pat',
+    'Database\patterns\MARBLE2.pat',
+    'Database\patterns\ENDGRAIN.pat',
     'Database\Db_Blocks.lsp',
     'Database\Db_Layers.lsp',
     'Database\Db_Presets.lsp',
@@ -225,9 +223,13 @@ $requiredPaths = @(
     'UI\CAD-SETTINGS.dcl',
     'UI\GRID-GENERATOR.dcl',
     'UI\UNIFIED-LAYER-SELECTOR.dcl',
-    'Commands\10_Auto2DProjector\Config\A2D_Layers.csv',
-    'Commands\10_Auto2DProjector\Config\A2D_PaperSizes.csv',
-    'Commands\10_Auto2DProjector\Config\A2D_Settings.csv',
+    'Commands\10_Auto2DProjector\Config\A2D_Layers.lsp',
+    'Commands\10_Auto2DProjector\Config\A2D_PaperSizes.lsp',
+    'Commands\10_Auto2DProjector\Config\A2D_Settings.lsp',
+    'Commands\10_Auto2DProjector\Config\A2D_Stage.lsp',
+    'Commands\10_Auto2DProjector\Schemas\A2D_R2L_Schema.lsp',
+    'Commands\10_Auto2DProjector\Schemas\A2D_Settings_Schema.lsp',
+    'Commands\10_Auto2DProjector\Schemas\A2D_StageCard_Schema.lsp',
     'Commands\10_Auto2DProjector\UI\Auto2DProjector.dcl'
 )
 $missingRes = 0

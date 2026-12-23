@@ -4,7 +4,7 @@
     variables for Cad-Setup-v4 on the current Windows workstation.
 
 .DESCRIPTION
-    Idempotently appends this repository's root, UI\, and config\patterns\
+    Idempotently appends this repository's root, UI\, and Database\patterns\
     folders to each installed AutoCAD user profile's Support File Search Path
     (ACAD), and adds the repo root and DotNet\bin\... to Trusted Locations
     (TRUSTEDPATHS) in HKCU.
@@ -39,7 +39,7 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $uiDir    = Join-Path $repoRoot 'UI'
-$patDir   = Join-Path $repoRoot 'config\patterns'
+$patDir   = Join-Path $repoRoot 'Database\patterns'
 $dnBin    = Join-Path $repoRoot 'DotNet\bin\...'
 $autorun  = Join-Path $repoRoot 'Autorun.lsp'
 

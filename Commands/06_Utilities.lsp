@@ -2,7 +2,7 @@
 ;;; 06_Utilities.lsp - Drawing Cleanup, Measurement, System Fixes & Utilities
 ;;; Layer: Commands (Priority 06)
 ;;; Author   : Haseeb
-;;; Commands : TC, BBOX, FH, FV, CTRANS, CANNO (CA), FL0, HSCALE (HSC), HROT (HR), PUA (QA), FIXSELECT, FIXBOX, WF, WR, LOAD-STYLES (LST), TESSELLATE (TESS)
+;;; Commands : TC, BBOX, FH, FV, CTRANS, CANNO (CA), SVCA (VSCA), FL0, HSCALE (HSC), HROT (HR), PUA (QA), FIXSELECT, FIXBOX, WF, WR, LOAD-STYLES (LST), TESSELLATE (TESS)
 ;;; ==========================================================================
 
 (vl-load-com)
@@ -1265,6 +1265,359 @@
          )
        )
      )
+    )
+  )
+
+  (setvar "ANNOALLVISIBLE" oldAnnoVis)
+  (setvar "CMDECHO" oldCmd)
+  (princ)
+)
+
+;;; --------------------------------------------------------------------------
+;;; 6B. VIEWPORT-TO-OBJECTS ANNOTATIVE SCALE SYNC (SVCA / VSCA)
+;;; Auto-detects each selected viewport's scale and replaces annotative scales
+;;; on annotative objects inside its boundary. Multiple viewports run in
+;;; descending scale-denominator order (e.g. 1:100 -> 1:50 -> 1:20 -> 1:10)
+;;; so detail viewports take precedence over overlapping overview viewports.
+;;; --------------------------------------------------------------------------
+
+(defun _Svca-ResolveViewport (ent / ed)
+  (cond
+    ((fboundp 'CadSetup:GetViewportEntity)
+     (CadSetup:GetViewportEntity ent))
+    ((and ent
+          (setq ed (entget ent))
+          (= (cdr (assoc 0 ed)) "VIEWPORT")
+          (assoc 69 ed)
+          (> (cdr (assoc 69 ed)) 1))
+     ent)
+    (t nil)
+  )
+)
+
+(defun _Svca-GetScaleDenom (vpEnt / vpObj cScale)
+  (setq vpObj (vl-catch-all-apply 'vlax-ename->vla-object (list vpEnt)))
+  (if (and vpObj (not (vl-catch-all-error-p vpObj)))
+    (progn
+      (setq cScale (vl-catch-all-apply 'vla-get-customscale (list vpObj)))
+      (if (and (not (vl-catch-all-error-p cScale)) (numberp cScale) (> cScale 1e-9))
+        (/ 1.0 cScale)
+        0.0
+      )
+    )
+    0.0
+  )
+)
+
+(defun c:SVCA ( / *error* oldCmd oldAnnoVis startCvport vpMax doc vpObj vpSS
+                  ssPre ssPick i ent vp vpList vpCount psCtr psSize
+                  vpIdx vpData vpNum clipEnt scName canonScale pts ctr w h
+                  msPts selSS n status vpModSS
+                  vpUpdated vpUnchanged vpNonAnno vpLocked vpFailed
+                  totUpdated totUnchanged totNonAnno totLocked totFailed
+                  cntVpDone cntVpOff cntVpNoScale doneScales extras )
+  (_Canno-InitSettings nil)
+  (setq oldCmd      (getvar "CMDECHO")
+        oldAnnoVis  (getvar "ANNOALLVISIBLE")
+        startCvport (getvar "CVPORT")
+        vpMax       (and (getvar "VPMAXSTATE") (= (getvar "VPMAXSTATE") 1)))
+
+  (defun *error* (msg)
+    (if oldAnnoVis (setvar "ANNOALLVISIBLE" oldAnnoVis))
+    (if oldCmd     (setvar "CMDECHO" oldCmd))
+    (if (boundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*,*break*")))
+      (princ (strcat "\n[SVCA] Error: " msg))
+    )
+    (princ)
+  )
+
+  (if (= (getvar "TILEMODE") 1)
+    (princ "\n[SVCA] Switch to a Layout tab (Paper Space) to run this command.")
+    (progn
+      (setvar "CMDECHO" 0)
+      (setq vpList nil)
+
+      (cond
+        ;; 1. Already inside a floating viewport -> fast path on active viewport
+        ((> startCvport 1)
+         (setq doc   (vla-get-ActiveDocument (vlax-get-acad-object))
+               vpObj (vl-catch-all-apply 'vla-get-ActivePViewport (list doc)))
+         (if (and (not (vl-catch-all-error-p vpObj)) (= (type vpObj) 'VLA-OBJECT))
+           (setq vp (vlax-vla-object->ename vpObj))
+         )
+         (if (not vp)
+           (if (setq vpSS (ssget "_X" (list '(0 . "VIEWPORT")
+                                            (cons 69 startCvport)
+                                            (cons 410 (getvar "CTAB")))))
+             (setq vp (ssname vpSS 0))
+           )
+         )
+         (if vp (setq vpList (list vp)))
+         (if (and vp (not vpMax))
+           (command "_.PSPACE")
+         )
+        )
+
+        ;; 2. Paper Space: check pre-selection (pickfirst) for 1+ viewports / clip boundaries
+        (t
+         (if (setq ssPre (ssget "_I"))
+           (progn
+             (setq i 0)
+             (while (< i (sslength ssPre))
+               (setq ent (ssname ssPre i)
+                     vp  (_Svca-ResolveViewport ent)
+                     i   (1+ i))
+               (if (and vp (not (vl-position vp vpList)))
+                 (setq vpList (cons vp vpList))
+               )
+             )
+             (sssetfirst nil nil)
+           )
+         )
+         ;; 3. Interactive multi-viewport selection if nothing valid was pre-selected
+         (if (null vpList)
+           (progn
+             (princ "\n[SVCA] Select viewport(s) to sync object annotative scales: ")
+             (if (setq ssPick (ssget))
+               (progn
+                 (setq i 0)
+                 (while (< i (sslength ssPick))
+                   (setq ent (ssname ssPick i)
+                         vp  (_Svca-ResolveViewport ent)
+                         i   (1+ i))
+                   (if (and vp (not (vl-position vp vpList)))
+                     (setq vpList (cons vp vpList))
+                   )
+                 )
+               )
+             )
+           )
+         )
+         (setq vpList (reverse vpList))
+        )
+      )
+
+      (if (null vpList)
+        (princ "\n[SVCA] No valid viewports selected.")
+        (progn
+          (setq vpCount (length vpList))
+
+          ;; Sort multiple viewports by scale denominator descending (e.g. 1:100 -> 1:50 -> 1:20 -> 1:10)
+          ;; Skip sorting when only 1 viewport is selected (fast path)
+          (if (> vpCount 1)
+            (setq vpList
+              (mapcar 'cdr
+                (vl-sort
+                  (mapcar '(lambda (v) (cons (_Svca-GetScaleDenom v) v)) vpList)
+                  '(lambda (a b) (> (car a) (car b)))
+                )
+              )
+            )
+          )
+
+          ;; Capture Paper Space view before zooming to viewports
+          (if (not vpMax)
+            (setq psCtr  (getvar "VIEWCTR")
+                  psSize (getvar "VIEWSIZE"))
+          )
+
+          (setvar "ANNOALLVISIBLE" 1)
+          (if (boundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+
+          (setq vpIdx        0
+                cntVpDone    0
+                cntVpOff     0
+                cntVpNoScale 0
+                totUpdated   0
+                totUnchanged 0
+                totNonAnno   0
+                totLocked    0
+                totFailed    0
+                doneScales   nil)
+
+          (foreach vp vpList
+            (setq vpIdx   (1+ vpIdx)
+                  vpData  (entget vp)
+                  vpNum   (cdr (assoc 69 vpData))
+                  clipEnt (cdr (assoc 340 vpData))
+                  pts     nil)
+
+            (cond
+              ;; Skip viewports that are turned off
+              ((<= (cdr (assoc 68 vpData)) 0)
+               (setq cntVpOff (1+ cntVpOff))
+               (if (> vpCount 1)
+                 (princ (strcat "\n[SVCA] [" (itoa vpIdx) "/" (itoa vpCount) "] Skipped (viewport is turned off)."))
+               )
+              )
+
+              ;; Detect viewport scale name
+              ((not (and (setq scName (CadSetup:GetViewportScaleName vp))
+                         (= (type scName) 'STR)
+                         (> (strlen scName) 0)))
+               (setq cntVpNoScale (1+ cntVpNoScale))
+               (if (> vpCount 1)
+                 (princ (strcat "\n[SVCA] [" (itoa vpIdx) "/" (itoa vpCount) "] Skipped (could not detect viewport scale)."))
+               )
+              )
+
+              ;; Process viewport
+              (t
+               (if (not (CadSetup:ScaleExistsP scName))
+                 (CadSetup:EnsureAnnoScale scName nil nil)
+               )
+               (setq canonScale (CadSetup:FindCanonicalScaleName scName))
+               (if (not canonScale) (setq canonScale scName))
+
+               ;; Paper Space boundary points (clipped or rectangular)
+               (if clipEnt
+                 (setq pts (CadSetup:GetViewportClipPoints clipEnt))
+               )
+               (if (not pts)
+                 (setq ctr (cdr (assoc 10 vpData))
+                       w   (/ (cdr (assoc 40 vpData)) 2.0)
+                       h   (/ (cdr (assoc 41 vpData)) 2.0)
+                       pts (list
+                             (list (- (car ctr) w) (- (cadr ctr) h) 0.0)
+                             (list (+ (car ctr) w) (- (cadr ctr) h) 0.0)
+                             (list (+ (car ctr) w) (+ (cadr ctr) h) 0.0)
+                             (list (- (car ctr) w) (+ (cadr ctr) h) 0.0)
+                           ))
+               )
+
+               ;; Zoom to viewport in Paper Space so off-screen objects aren't missed, then enter Model Space
+               (if (not vpMax)
+                 (progn
+                   (if (> (getvar "CVPORT") 1)
+                     (command "_.PSPACE")
+                   )
+                   (command "_.ZOOM" "_O" vp "")
+                   (command "_.MSPACE")
+                   (setvar "CVPORT" vpNum)
+                 )
+               )
+
+               ;; Convert Paper Space DCS (3) -> Model Space DCS (2) -> Current UCS (1)
+               (setq msPts (mapcar '(lambda (p) (trans (trans p 3 2) 2 1)) pts)
+                     selSS (ssget "_CP" msPts '((0 . "*DIMENSION,LEADER,MULTILEADER,TEXT,MTEXT,TOLERANCE,HATCH,ATTDEF,INSERT")))
+                     vpModSS      (ssadd)
+                     vpUpdated    0
+                     vpUnchanged  0
+                     vpNonAnno    0
+                     vpLocked     0
+                     vpFailed     0)
+
+               (if selSS
+                 (progn
+                   (setq i 0
+                         n (sslength selSS))
+                   (while (< i n)
+                     (setq ent (ssname selSS i)
+                           i   (1+ i))
+                     (if (_Canno-IsLockedLayer ent)
+                       (setq vpLocked (1+ vpLocked))
+                       (progn
+                         (setq status (CadSetup:ModifyEntityAnnoScales ent 'REPLACE (list canonScale) nil))
+                         (cond
+                           ((eq status 'UPDATED)
+                            (setq vpUpdated (1+ vpUpdated))
+                            (ssadd ent vpModSS))
+                           ((eq status 'UNCHANGED)
+                            (setq vpUnchanged (1+ vpUnchanged)))
+                           ((eq status 'SKIPPED-NON-ANNO)
+                            (setq vpNonAnno (1+ vpNonAnno)))
+                           (t
+                            (setq vpFailed (1+ vpFailed)))
+                         )
+                       )
+                     )
+                   )
+                   (if (and *CadSetup-Canno-AutoReset* (> (sslength vpModSS) 0))
+                     (progn
+                       (command "._ANNORESET" vpModSS "")
+                       (while (> (getvar "CMDACTIVE") 0) (command ""))
+                     )
+                   )
+                 )
+               )
+
+               (setq cntVpDone    (1+ cntVpDone)
+                     totUpdated   (+ totUpdated vpUpdated)
+                     totUnchanged (+ totUnchanged vpUnchanged)
+                     totNonAnno   (+ totNonAnno vpNonAnno)
+                     totLocked    (+ totLocked vpLocked)
+                     totFailed    (+ totFailed vpFailed)
+                     doneScales   (append doneScales (list canonScale)))
+
+               (if (> vpCount 1)
+                 (princ (strcat "\n[SVCA] [" (itoa vpIdx) "/" (itoa vpCount) "] " canonScale
+                                " -> " (itoa vpUpdated) " updated"
+                                (if (> vpUnchanged 0) (strcat ", " (itoa vpUnchanged) " matched") "")
+                                (if (> vpLocked 0)    (strcat ", " (itoa vpLocked) " locked") "")
+                                "."))
+               )
+              )
+            )
+          )
+
+          ;; Restore original space & Paper Space view
+          (if (not vpMax)
+            (if (= startCvport 1)
+              (progn
+                (if (> (getvar "CVPORT") 1)
+                  (command "_.PSPACE")
+                )
+                (if (and psCtr psSize (> psSize 0.0))
+                  (command "_.ZOOM" "_C" "_non" psCtr psSize)
+                )
+              )
+              (progn
+                (if (= (getvar "CVPORT") 1)
+                  (command "_.MSPACE")
+                )
+                (setvar "CVPORT" startCvport)
+              )
+            )
+          )
+
+          (if (boundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+          (setvar "ANNOALLVISIBLE" oldAnnoVis)
+          (setvar "CMDECHO" oldCmd)
+
+          ;; Concise summary message
+          (setq extras nil)
+          (if (> totUnchanged 0)
+            (setq extras (append extras (list (strcat (itoa totUnchanged) " already matched")))))
+          (if (> totNonAnno 0)
+            (setq extras (append extras (list (strcat (itoa totNonAnno) " non-annotative skipped")))))
+          (if (> totLocked 0)
+            (setq extras (append extras (list (strcat (itoa totLocked) " locked skipped")))))
+          (if (> totFailed 0)
+            (setq extras (append extras (list (strcat (itoa totFailed) " failed")))))
+          (if (> cntVpOff 0)
+            (setq extras (append extras (list (strcat (itoa cntVpOff) " off VP skipped")))))
+          (if (> cntVpNoScale 0)
+            (setq extras (append extras (list (strcat (itoa cntVpNoScale) " unknown-scale VP skipped")))))
+          (if (and *CadSetup-Canno-AutoReset* (> totUpdated 0))
+            (setq extras (append extras (list "positions reset"))))
+
+          (cond
+            ((= cntVpDone 0)
+             (princ (strcat "\n[SVCA] No viewports processed"
+                            (if extras (strcat " (" (_Canno-Join ", " extras) ").") "."))))
+            ((= vpCount 1)
+             (princ (strcat "\n[SVCA] Viewport (" (car doneScales) "): "
+                            (itoa totUpdated) " object(s) set to " (car doneScales)
+                            (if extras (strcat " (" (_Canno-Join ", " extras) ").") "."))))
+            (t
+             (princ (strcat "\n[SVCA] Done: " (itoa cntVpDone) " viewport(s) ["
+                            (_Canno-Join " -> " doneScales) "], "
+                            (itoa totUpdated) " object(s) updated"
+                            (if extras (strcat " (" (_Canno-Join ", " extras) ").") "."))))
+          )
+        )
+      )
     )
   )
 

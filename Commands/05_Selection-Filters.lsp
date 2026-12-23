@@ -53,9 +53,11 @@
 (defun c:SCIR  () (CadSetup:FilterSelection "SCIR"  "CIRCLE,ARC"       T   "Circle/Arc"))
 (defun c:SCIRI () (CadSetup:FilterSelection "SCIRI" "CIRCLE,ARC"       nil "Circle/Arc"))
 
-;; Viewports: SVP = Isolate, SVPI = Exclude
+;; Viewports: SVP / SV = Isolate, SVPI / SVI = Exclude
 (defun c:SVP  () (CadSetup:FilterSelection "SVP"  "VIEWPORT"           T   "Viewport"))
 (defun c:SVPI () (CadSetup:FilterSelection "SVPI" "VIEWPORT"           nil "Viewport"))
+(defun c:SV   () (c:SVP))
+(defun c:SVI  () (c:SVPI))
 
 ;; Tables: STB = Isolate, STBI = Exclude
 (defun c:STB  () (CadSetup:FilterSelection "STB"  "TABLE"              T   "Table"))

@@ -69,7 +69,7 @@
 
 ;;; --- SELECTION ------------------------------------------------------------
 (defun c:QSL () (initcommandversion) (command "_.QSELECT") (princ)) ; QSL -> Quick Select filter dialog
-(defun c:SV  () (c:SELVP))                                           ; SV  -> Select visible Model Space objects in Viewport (SELVP)
+(defun c:VS  () (c:SELVP))                                           ; VS  -> Select visible Model Space objects in Viewport (SELVP)
 
 ;;; --- LAYER TOOLS ----------------------------------------------------------
 (defun c:Q   () (c:SMARTMATCH))                                           ; Q   -> Smart Match Properties (reverse 1+, Last, Nested/Xref, Layer-only)
@@ -122,7 +122,8 @@
 (defun c:DC  () (initcommandversion) (command "_.DIMCONTINUE") (princ)) ; DC  -> Chain-continue from previous dimension extension line
 (defun c:DE  () (initcommandversion) (command "_.DIMEDIT")     (princ)) ; DE  -> Edit dimension text / orientation
 (defun c:TE  () (initcommandversion) (command "_.TEXTEDIT")    (princ)) ; TE  -> Edit MText, DText, or Dimension string
-(defun c:CA  () (c:CANNO))                                              ; CA  -> Advanced Annotative Scale Manager (CANNO)
+(defun c:CA   () (c:CANNO))                                             ; CA   -> Advanced Annotative Scale Manager (CANNO)
+(defun c:VSCA () (c:SVCA))                                              ; VSCA -> Sync annotative scales of objects inside selected viewport(s) (SVCA)
 
 ;;; --- FILE UTILITIES -------------------------------------------------------
 (defun c:CL  () (initcommandversion) (command "_.CLOSE")       (princ)) ; CL  -> Close current active drawing window

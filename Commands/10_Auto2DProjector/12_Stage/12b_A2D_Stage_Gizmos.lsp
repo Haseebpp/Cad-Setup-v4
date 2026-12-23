@@ -504,8 +504,8 @@
 )
 
 ;;; ----------------------------------------------------------------------------
-;;; SECTION 4: INTERACTIVE STAGING COMMANDS (A2D-STAGE, A2D-ADD-SEC, A2D-ADD-DET,
-;;;            A2D-FLIP-SEC, A2D-ADD-VIEW, A2D-CLEAR-STAGE)
+;;; SECTION 4: INTERACTIVE STAGING COMMANDS (A2D-STAGE, A2D-STAGE-ADD-SEC, A2D-STAGE-ADD-DET,
+;;;            A2D-STAGE-FLIP-SEC, A2D-STAGE-ADD-VIEW, A2D-STAGE-CLEAR)
 ;;; ----------------------------------------------------------------------------
 
 ;; Partition selected 3D entities into assembly jobs (reusing A2D-AUTO loose-solid clustering)
@@ -679,19 +679,55 @@
 ;; Shared staging pipeline for a list of selected 3D VLA objects (used by STEP import,
 ;; fallback Model Space selection, and A2S-NEW).
 (defun stage:stage-vla-selection (doc mspace allSelected /
-                                  oldCmd oldOs oldLay jobList seedKw
+                                  oldCmd oldOs oldLay jobList seedKw seedMode seedDef
+                                  baseViews build-baseline-secs
                                   r2lDlgRes existMtRec existMtPlain existMtPos existMtH r2lPlaced
                                   existCfgRec r2lStackPos jobR2lEntries jobR2lRows jobR2lSettings jobR2lTol
                                   jobAfRes jobAfGen jobAfMerge jobAfBuilt
                                   job entVlaList rawName ownerHandle membersCsv obj
                                   decomp allTemp featData features asmBB minP maxP center3d
                                   vIdx vk sIdx secList secSpec secObjs nDet totalAsms)
-  (setq oldCmd (getvar "CMDECHO")
-        oldOs  (getvar "OSMODE")
-        oldLay (getvar "CLAYER"))
-  (initget "Baseline AutoKDE")
-  (setq seedKw (getkword "\n[A2D-STAGE] Section & Detail seeding [Baseline/AutoKDE] <Baseline>: "))
-  (if (or (null seedKw) (= seedKw "")) (setq seedKw "Baseline"))
+  (defun build-baseline-secs (loPt hiPt / rows row ax ratio flip lo hi coord out)
+    (setq rows (if (fboundp 'a2d:stage-baseline-sections)
+                 (a2d:stage-baseline-sections)
+                 '(("X" 0.50 nil) ("Y" 0.50 nil)))
+          out  nil)
+    (foreach row rows
+      (setq ax    (strcase (vl-princ-to-string (nth 0 row)))
+            ratio (float (nth 1 row))
+            flip  (nth 2 row))
+      (cond
+        ((= ax "X") (setq lo (car loPt)   hi (car hiPt)))
+        ((= ax "Y") (setq lo (cadr loPt)  hi (cadr hiPt)))
+        ((= ax "Z") (setq lo (caddr loPt) hi (caddr hiPt)))
+        (T          (setq lo nil          hi nil))
+      )
+      (if (and lo hi)
+        (progn
+          (setq coord (+ lo (* ratio (- hi lo))))
+          (setq out (cons (list (cons 'axis (read ax)) (cons 'coord coord) (cons 'flip flip)) out))
+        )
+      )
+    )
+    (if out
+      (reverse out)
+      (list (list (cons 'axis 'X) (cons 'coord (* 0.5 (+ (car loPt) (car hiPt))))   (cons 'flip nil))
+            (list (cons 'axis 'Y) (cons 'coord (* 0.5 (+ (cadr loPt) (cadr hiPt)))) (cons 'flip nil)))
+    )
+  )
+  (setq oldCmd   (getvar "CMDECHO")
+        oldOs    (getvar "OSMODE")
+        oldLay   (getvar "CLAYER")
+        seedMode (if (fboundp 'a2d:stage-seed-mode)    (a2d:stage-seed-mode)    "PROMPT")
+        seedDef  (if (fboundp 'a2d:stage-seed-default) (a2d:stage-seed-default) "Baseline"))
+  (cond
+    ((= seedMode "BASELINE") (setq seedKw "Baseline"))
+    ((= seedMode "AUTOKDE")  (setq seedKw "AutoKDE"))
+    (T
+     (initget "Baseline AutoKDE")
+     (setq seedKw (getkword (strcat "\n[A2D-STAGE] Section & Detail seeding [Baseline/AutoKDE] <" seedDef ">: ")))
+     (if (or (null seedKw) (= seedKw "")) (setq seedKw seedDef)))
+  )
 
   (setq jobList   (stage:partition-selection allSelected)
         totalAsms 0
@@ -780,9 +816,12 @@
             ;; 0. Stamp exact 3D staging origin (full transform) on source entities for A2B/A2BR guard
             (stage:stamp-assembly-origin ownerHandle entVlaList center3d)
 
-            ;; 1. Always place all 7 standard Elevation Arrows (E01..E07)
-            (setq vIdx 1)
-            (foreach vk '("FRONT" "TOP" "RIGHT" "LEFT" "BACK" "BOTTOM" "ISO")
+            ;; 1. Place Baseline Elevation Arrows from Config/A2D_Stage.lsp (E01..E07)
+            (setq vIdx      1
+                  baseViews (if (fboundp 'a2d:stage-baseline-views)
+                              (a2d:stage-baseline-views)
+                              '("FRONT" "TOP" "RIGHT" "LEFT" "BACK" "BOTTOM" "ISO")))
+            (foreach vk baseViews
               (stage:spawn-view-arrow doc mspace ownerHandle rawName membersCsv
                 minP maxP center3d (stage:fmt-code "E" vIdx) vk nil)
               (setq vIdx (1+ vIdx))
@@ -794,14 +833,12 @@
                 (progn
                   (setq secList (algo:detect-sections features minP maxP))
                   (if (null secList)
-                    (list (list (cons 'axis 'X) (cons 'coord (car center3d))  (cons 'flip nil))
-                          (list (cons 'axis 'Y) (cons 'coord (cadr center3d)) (cons 'flip nil)))
+                    (build-baseline-secs minP maxP)
                     secList
                   )
                 )
-                ;; Clean fixed baseline: 1 center X section (S01) + 1 center Y section (S02)
-                (list (list (cons 'axis 'X) (cons 'coord (car center3d))  (cons 'flip nil))
-                      (list (cons 'axis 'Y) (cons 'coord (cadr center3d)) (cons 'flip nil)))
+                ;; Baseline section cuts from Config/A2D_Stage.lsp (normalized bbox ratio 0.0..1.0)
+                (build-baseline-secs minP maxP)
               )
             )
             (setq sIdx 1 secObjs nil)
@@ -894,7 +931,7 @@
       (princ (strcat "\n[A2D-STAGE OK] " (itoa totalAsms)
                      " assembly(s) staged on layer A2D-STAGE."
                      "\n  Edit freely: MOVE / ROTATE / COPY / ERASE / SCALE (double-click CFG or R2L MText to edit)"
-                     "\n  1-Click helpers: A2S (Replace STEP) | A2S-NEW (+STEP) | A2S-SYNC (Reload All) | A2SEC | A2DET | A2FLIP | A2VIEW | A2CFG | A2R2L | A2ORG | A2B"))
+                     "\n  1-Click helpers: A2S (Replace STEP) | A2S-NEW (+STEP) | A2S-SYNC (Reload All) | A2S-ADD-SEC | A2S-ADD-DET | A2S-FLIP-SEC | A2S-ADD-VIEW | A2S-CFG | A2S-R2L | A2S-SET-ORIGIN | A2B"))
     )
   )
 )

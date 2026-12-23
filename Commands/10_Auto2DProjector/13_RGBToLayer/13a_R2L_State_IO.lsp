@@ -4,7 +4,7 @@
 ;;; Suite      : Auto2DProjector Modular Drafting Software (Level 6 Extension)
 ;;; Commands   :
 ;;;   RGB2LAYER (Alias: R2L)   - Standalone RGB-to-Layer Sync & Reassignment Tool
-;;;   A2D-R2L   (Alias: A2R2L) - Add or Replace a Staged Assembly's Editable R2L MText
+;;;   A2D-STAGE-R2L (Alias: A2S-R2L) - Add or Replace a Staged Assembly's Editable R2L MText
 ;;; Integration:
 ;;;   A2S (A2D-STAGE) - Prompts R2L input once (with Skip) and draws a rich
 ;;;                     multi-colored 12-column tab-spaced editable MText on
@@ -21,7 +21,7 @@
 ;;;                     auto-refreshes MText colors/tabs when valid.
 ;;;
 ;;; Portability: Standalone RGB2LAYER / R2L works with zero dependencies via
-;;;              APPLOAD; A2S/A2B/A2R2L integration auto-loads via Autorun.lsp
+;;;              APPLOAD; A2S/A2B/A2S-R2L integration auto-loads via Autorun.lsp
 ;;;              and A2D-RELOAD inside Commands/10_Auto2DProjector/.
 ;;; ============================================================================
 
@@ -58,18 +58,24 @@
 (setq *R2L-XD-GEN-HATCH* "A2D_R2L_GEN_HATCH")
 (setq *R2L-XD-SYNC-SIG*  "A2D_R2L_SYNC_SIG")
 
-;; Extensible R2L settings schema: (KEY LABEL HINT)
-;; Add future R2L settings here and wire their normalizer in _R2L:NormalizeSettingPair.
-(setq *R2L-SETTINGS-SCHEMA*
-  '(("HATCH_SCALE_MULT"  "Hatch Scale Mult"  "Section hatch scale multiplier (e.g. 1.0, 10.0, 20.0)")
-    ("HATCH_TRANSP"      "Hatch Transp"      "Created hatch transparency (0..90 | BYLAYER | BYBLOCK)")
-    ("HATCH_COLOR"       "Hatch Color"       "Section hatch color (ACI 1..255 | R,G,B | BYLAYER | BYBLOCK)")
-    ("CREATE_HATCHES"    "Create Hatches"    "Create hatches from Section & Elevation regions (T | nil)")
-    ("AUTO_ALIGN_ANSI31" "Auto-Align ANSI31" "ANSI31: tall=V(+45), wide=H(-45), square=ANSI37 (T | nil)")
-    ("OVERWRITE_LAYERS"  "Overwrite Layers"  "Overwrite existing layer properties (T | nil)")
-    ("ENTITY_PROPS"      "Entity Props"      "Relayered entity Ltype/Lwt/Transp (BYBLOCK | BYLAYER)")
-    ("AUTO_FILL_MISSING" "Auto-Fill Missing" "Auto-create missing RGBs from Realistic DB (T | nil)")
-    ("RGB_TOLERANCE"     "RGB Tolerance"     "Perceptual Lab merge & snap tolerance (0=exact .. 60)"))
+;; Schema loaded from Schemas/A2D_R2L_Schema.lsp (fallback defined only if absent)
+(if (and (not (boundp '*R2L-SETTINGS-SCHEMA*))
+         (fboundp 'a2d:safe-load-config-lsp)
+         (fboundp 'a2d:schema-path))
+  (a2d:safe-load-config-lsp (a2d:schema-path "A2D_R2L_Schema.lsp"))
+)
+(if (not (boundp '*R2L-SETTINGS-SCHEMA*))
+  (setq *R2L-SETTINGS-SCHEMA*
+    '(("HATCH_SCALE_MULT"  "Hatch Scale Mult"  "Section hatch scale multiplier (e.g. 1.0, 10.0, 20.0)")
+      ("HATCH_TRANSP"      "Hatch Transp"      "Created hatch transparency (0..90 | BYLAYER | BYBLOCK)")
+      ("HATCH_COLOR"       "Hatch Color"       "Section hatch color (ACI 1..255 | R,G,B | BYLAYER | BYBLOCK)")
+      ("CREATE_HATCHES"    "Create Hatches"    "Create hatches from Section & Elevation regions (T | nil)")
+      ("AUTO_ALIGN_ANSI31" "Auto-Align ANSI31" "ANSI31: tall=V(+45), wide=H(-45), square=ANSI37 (T | nil)")
+      ("OVERWRITE_LAYERS"  "Overwrite Layers"  "Overwrite existing layer properties (T | nil)")
+      ("ENTITY_PROPS"      "Entity Props"      "Relayered entity Ltype/Lwt/Transp (BYBLOCK | BYLAYER)")
+      ("AUTO_FILL_MISSING" "Auto-Fill Missing" "Auto-create missing RGBs from Realistic DB (T | nil)")
+      ("RGB_TOLERANCE"     "RGB Tolerance"     "Perceptual Lab merge & snap tolerance (0=exact .. 60)"))
+  )
 )
 
 ;;; --------------------------------------------------------------------------

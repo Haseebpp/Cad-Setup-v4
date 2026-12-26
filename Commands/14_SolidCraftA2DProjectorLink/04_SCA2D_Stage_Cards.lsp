@@ -422,6 +422,15 @@
        (list 'INVALID)
      )
     )
+    ((eq typ 'RGB_LIST)
+     (if (and (fboundp 'sca2d:parse-rgb-list) (setq rgbP (sca2d:parse-rgb-list v)))
+       (list 'OK (sca2d:format-rgb-list rgbP))
+       (if (setq rgbP (sca2d:parse-rgb v))
+         (list 'OK (nth 3 rgbP))
+         (list 'INVALID)
+       )
+     )
+    )
     ((eq typ 'STR)
      (if (> (strlen (vl-string-trim " \t" v)) 0) (list 'OK v) (list 'OK "-"))
     )
@@ -443,11 +452,11 @@
     ((eq typ 'ENUM)
      (setq disp (strcase (if val (vl-princ-to-string val) "-"))
            col  (cond
-                  ((member disp '("ON" "NORMAL" "SYNC" "ACTIVE" "SC_DRAWING" "MAT_COMP" "OCCLUDED" "SOLID_COLOR" "FIRST" "SC_RAW" "A2B_CANONICAL"))
+                  ((member disp '("ON" "NORMAL" "SYNC" "ACTIVE" "SC_DRAWING" "MAT_COMP" "OCCLUDED" "SOLID_COLOR" "FIRST" "SC_RAW" "A2B_CANONICAL" "ACI"))
                    (sca2d:mt-rgb 90 230 140))
                   ((member disp '("OFF" "DISABLE" "SKIP"))
                    (sca2d:mt-rgb 145 150 160))
-                  ((member disp '("REF" "LOCKED" "HYBRID" "AUTOKDE" "R2L_STUDIO"))
+                  ((member disp '("REF" "LOCKED" "HYBRID" "AUTOKDE" "R2L_STUDIO" "BYBLOCK"))
                    (sca2d:mt-rgb 235 120 255))
                   ((vl-string-search "REMOVED_IN_SC" disp)
                    (sca2d:mt-rgb 255 85 85))
@@ -465,11 +474,15 @@
      (setq disp (if (numberp val) (rtos (float val) 2 2) (if val (vl-princ-to-string val) "0.0"))
            col  (sca2d:mt-rgb 175 210 245))
     )
-    ((eq typ 'RGB)
-     (setq disp (if val (vl-princ-to-string val) "200,200,200")
-           rgbP (sca2d:parse-rgb disp)
+    ((or (eq typ 'RGB) (eq typ 'RGB_LIST))
+     (setq disp (if (and val (= (type val) 'STR) (> (strlen val) 0))
+                  (if (fboundp 'sca2d:format-rgb-list)
+                    (if (> (strlen (sca2d:format-rgb-list val)) 0) (sca2d:format-rgb-list val) val)
+                    val)
+                  "200,200,200")
+           rgbP (if (fboundp 'sca2d:parse-rgb-list) (car (sca2d:parse-rgb-list disp)) (sca2d:parse-rgb disp))
            col  (if rgbP
-                  (sca2d:mt-rgb (max 70 (nth 0 rgbP)) (max 70 (nth 1 rgbP)) (max 70 (nth 2 rgbP)))
+                  (sca2d:mt-rgb (max 85 (nth 0 rgbP)) (max 85 (nth 1 rgbP)) (max 85 (nth 2 rgbP)))
                   (sca2d:mt-rgb 210 215 225)))
     )
     (T
@@ -505,8 +518,8 @@
     ((= u "CARD3")
      (list (cons 'title-rgb '(95 235 175))   (cons 'rule-rgb '(55 145 105))
            (cons 'cat-rgb   '(150 245 195))  (cons 'key-rgb  '(140 225 205))
-           (cons 'banner    "SCA2D  |  CARD 3: MATERIAL / APPEARANCE -> LAYER & HATCH")
-           (cons 'subtitle  "Dual-mode SC_RAW / R2L_STUDIO layers + native Region-to-Hatch  |  Edit & run S2B")))
+           (cons 'banner    "SCA2D  |  CARD 3: MATERIAL / RGB -> LAYER & HATCH")
+           (cons 'subtitle  "Multi-RGB (comma-sep) -> single layer | Run S2M for Mapper/Slider/Pick or edit & run S2B")))
     ((= u "CARD4")
      (list (cons 'title-rgb '(205 155 255))  (cons 'rule-rgb '(125 85 165))
            (cons 'cat-rgb   '(145 225 255))  (cons 'key-rgb  '(185 190 255))
@@ -528,7 +541,7 @@
                           kvRuler kvStop kvChars colWidths colGutters colIdx colDef
                           row val fv2 tblRuler tblStop tblChars
                           titleStr ruleChars heavyRule thinRule lines prevKind
-                          hdrCells styledCells _StyleCell)
+                          hdrCells styledCells _StyleCell _StyleRgbListCell _ReadableAciCode)
   (setq tab        (chr 9)
         fontReg    "\\fConsolas|b0|i0|c0|p49;"
         fontBold   "\\fConsolas|b1|i0|c0|p49;"
@@ -550,6 +563,32 @@
 
   (defun _StyleCell (boldP colorCode txt)
     (strcat "{" (if boldP fontBold fontReg) colorCode (sca2d:mt-escape txt) "}")
+  )
+
+  ;; Render multi-RGB comma-separated list with each triplet in its own dark-canvas swatch color!
+  (defun _StyleRgbListCell (rawDisp / items parts it r g b lum swCol)
+    (setq items (if (fboundp 'sca2d:parse-rgb-list) (sca2d:parse-rgb-list rawDisp) nil))
+    (if (and items (> (length items) 0))
+      (progn
+        (setq parts nil)
+        (foreach it items
+          (setq r   (nth 0 it) g (nth 1 it) b (nth 2 it)
+                lum (+ (* 0.299 r) (* 0.587 g) (* 0.114 b)))
+          (if (< lum 65.0)
+            (setq r (min 255 (+ r 90)) g (min 255 (+ g 90)) b (min 255 (+ b 90)))
+          )
+          (setq swCol (sca2d:mt-rgb r g b)
+                parts (cons (_StyleCell T swCol (nth 4 it)) parts))
+        )
+        (sca2d:str-join (strcat "{" fontReg colHint ", }") (reverse parts))
+      )
+      (_StyleCell T (sca2d:mt-rgb 210 215 225) rawDisp)
+    )
+  )
+
+  (defun _ReadableAciCode (aciVal / a)
+    (setq a (if (numberp aciVal) (min 255 (max 1 (fix aciVal))) 7))
+    (cond ((= a 250) "\\C252;") ((= a 251) "\\C253;") (T (strcat "\\C" (itoa a) ";")))
   )
 
   ;; 1. Measure KV block widths if present
@@ -686,14 +725,35 @@
             (setq val (cdr (assoc (nth 2 colDef) row))
                   fv2 (sca2d:format-val-color (nth 3 colDef) val))
             (setq styledCells
-              (cons (_StyleCell (or (eq (nth 2 colDef) 'code)
-                                    (eq (nth 2 colDef) 'sheet-id)
-                                    (eq (nth 2 colDef) 'path)
-                                    (eq (nth 3 colDef) 'ENUM)
-                                    (eq (nth 3 colDef) 'BOOL))
-                                (nth 1 fv2)
-                                (nth 0 fv2))
-                    styledCells))
+              (cons
+                (cond
+                  ;; Colorize each RGB triplet in its own live swatch on Card 3!
+                  ((eq (nth 3 colDef) 'RGB_LIST)
+                   (_StyleRgbListCell (nth 0 fv2)))
+                  ;; Colorize Card 3 LAYER_NAME & ACI in the layer's readable AutoCAD ACI (legacy R2L style!)
+                  ((and (= (strcase cardId) "CARD3")
+                        (member (nth 2 colDef) '(layer aci))
+                        (numberp (cdr (assoc 'aci row))))
+                   (_StyleCell (eq (nth 2 colDef) 'layer)
+                               (_ReadableAciCode (cdr (assoc 'aci row)))
+                               (nth 0 fv2)))
+                  ;; Colorize Card 3 HATCH pattern cleanly (orchid patterned, gold SOLID, slate NONE)
+                  ((and (= (strcase cardId) "CARD3") (eq (nth 2 colDef) 'hatch-pat))
+                   (_StyleCell (not (member (strcase (nth 0 fv2)) '("NONE" "-")))
+                               (cond ((member (strcase (nth 0 fv2)) '("NONE" "-")) (sca2d:mt-rgb 125 135 150))
+                                     ((= (strcase (nth 0 fv2)) "SOLID")           (sca2d:mt-rgb 240 200 120))
+                                     (T                                           (sca2d:mt-rgb 215 165 255)))
+                               (nth 0 fv2)))
+                  (T
+                   (_StyleCell (or (eq (nth 2 colDef) 'code)
+                                   (eq (nth 2 colDef) 'sheet-id)
+                                   (eq (nth 2 colDef) 'path)
+                                   (eq (nth 3 colDef) 'ENUM)
+                                   (eq (nth 3 colDef) 'BOOL))
+                               (nth 1 fv2)
+                               (nth 0 fv2)))
+                )
+                styledCells))
           )
           (setq lines (cons (sca2d:str-join tab (reverse styledCells)) lines))
         )
@@ -733,16 +793,18 @@
 ;; - Preserves leading indentation on Card 5 NODE_TREE column!
 (defun sca2d:card-parse (mtObj kvSchema tblSchema /
                          plain lines ln trimmed rawParts firstTok
-                         firstHdr inTable kvOut rowsOut invCnt invMsgs
-                         keyTok valTok sItem vRes rowAlist colIdx colDef rawCell preserveInd vCol rowOk)
-  (setq plain    (sca2d:mt-strip (sca2d:mt-read-raw mtObj))
-        lines    (sca2d:str-split-lines plain)
-        firstHdr (if tblSchema (strcase (nth 1 (car tblSchema))) nil)
-        inTable  (and (null kvSchema) (not (null tblSchema)))
-        kvOut    nil
-        rowsOut  nil
-        invCnt   0
-        invMsgs  nil)
+                         firstHdr activeTblSch legacyCard3P inTable kvOut rowsOut invCnt invMsgs
+                         keyTok valTok sItem vRes rowAlist colIdx colDef rawCell preserveInd vCol rowOk pre)
+  (setq plain        (sca2d:mt-strip (sca2d:mt-read-raw mtObj))
+        lines        (sca2d:str-split-lines plain)
+        activeTblSch tblSchema
+        legacyCard3P nil
+        firstHdr     (if tblSchema (strcase (nth 1 (car tblSchema))) nil)
+        inTable      (and (null kvSchema) (not (null tblSchema)))
+        kvOut        nil
+        rowsOut      nil
+        invCnt       0
+        invMsgs      nil)
 
   (foreach ln lines
     (setq trimmed (vl-string-trim " \t" ln))
@@ -753,18 +815,23 @@
         (setq rawParts (sca2d:str-split ln (chr 9))
               firstTok (vl-string-trim " \t" (if rawParts (nth 0 rawParts) "")))
         (cond
-          ;; Detect table header row -> switch parser into Table mode
+          ;; Detect table header row (including backward-compatible legacy 9-col Card 3 header!)
           ((and firstHdr (>= (length rawParts) 2) (= (strcase firstTok) firstHdr))
            (setq inTable T)
           )
+          ((and firstHdr (= firstHdr "LAYER_NAME") (>= (length rawParts) 8)
+                (= (strcase firstTok) "SC_MATERIAL")
+                (boundp '*SCA2D-CARD3-LEGACY9-SCHEMA*) *SCA2D-CARD3-LEGACY9-SCHEMA*)
+           (setq inTable T activeTblSch *SCA2D-CARD3-LEGACY9-SCHEMA* legacyCard3P T)
+          )
           ;; Parse Table / Tree row (positional cells!)
-          ((and inTable tblSchema)
-           (if (< (length rawParts) (length tblSchema))
+          ((and inTable activeTblSch)
+           (if (< (length rawParts) (length activeTblSch))
              (setq invCnt  (1+ invCnt)
-                   invMsgs (cons (strcat "Short row (" (itoa (length rawParts)) "/" (itoa (length tblSchema)) "): " firstTok) invMsgs))
+                   invMsgs (cons (strcat "Short row (" (itoa (length rawParts)) "/" (itoa (length activeTblSch)) "): " firstTok) invMsgs))
              (progn
                (setq rowAlist nil colIdx 0 rowOk T)
-               (foreach colDef tblSchema
+               (foreach colDef activeTblSch
                  (setq rawCell     (nth colIdx rawParts)
                        preserveInd (eq (nth 2 colDef) 'node-tree)
                        vCol        (sca2d:validate-typed-ex (nth 3 colDef) (nth 4 colDef) rawCell preserveInd))
@@ -776,7 +843,23 @@
                  )
                  (setq colIdx (1+ colIdx))
                )
-               (if rowOk (setq rowsOut (cons (reverse rowAlist) rowsOut)))
+               (if rowOk
+                 (progn
+                   (setq rowAlist (reverse rowAlist))
+                   ;; Normalize legacy 9-col Card 3 rows cleanly into Compact 8-col shape
+                   (if legacyCard3P
+                     (progn
+                       (setq pre (if (fboundp 'scmat:find-preset-by-name)
+                                   (scmat:find-preset-by-name (cdr (assoc 'layer rowAlist)))
+                                   nil))
+                       (if (not (assoc 'l-transp rowAlist))
+                         (setq rowAlist (append rowAlist (list (cons 'l-transp (if pre (fix (nth 9 pre)) 0)))))
+                       )
+                     )
+                   )
+                   (setq rowsOut (cons rowAlist rowsOut))
+                 )
+               )
              )
            )
           )
@@ -1191,10 +1274,11 @@
           ((code . "V04") (kind . "ISO")        (parent . "-")   (sheet . "SHT_04") (scale . "1:60")  (style . "SHADED_VISIBLE") (hidden . 0) (elev-fill . 1) (active . 1) (label . "3D MASTER ASSEMBLY (ISO)"))))
       (cons 'card3-kv (sca2d:filter-cfg-by-schema *SCA2D-CFG* *SCA2D-CARD3-KV-SCHEMA*))
       (cons 'card3-rows
-        '(((sc-mat . "6mm Antique Mirror") (layer . "6mm Antique Mirror") (aci . 42)  (rgb . "145,128,106") (hatch-pat . "AR-B816")  (h-scale . 1.0) (h-angle . 0.0)  (h-transp . "50") (action . "SYNC"))
-          ((sc-mat . "4.75mm MR MDF")      (layer . "4.75mm MR MDF")      (aci . 32)  (rgb . "165,120,80")  (hatch-pat . "ANSI31")   (h-scale . 1.5) (h-angle . 45.0) (h-transp . "40") (action . "SYNC"))
-          ((sc-mat . "12mm Gypsum")        (layer . "12mm Gypsum")        (aci . 253) (rgb . "215,215,210") (hatch-pat . "AR-SAND")  (h-scale . 0.5) (h-angle . 0.0)  (h-transp . "60") (action . "SYNC"))
-          ((sc-mat . "Black Anodized Trim")(layer . "Black Anodized Trim")(aci . 250) (rgb . "45,48,54")    (hatch-pat . "SOLID")    (h-scale . 1.0) (h-angle . 0.0)  (h-transp . "20") (action . "SYNC"))))
+        '(((layer . "6mm Antique Mirror") (aci . 142) (rgb . "145,128,106")           (hatch-pat . "AR-RROOF") (h-scale . 2.0) (h-angle . 45.0) (l-transp . 0) (action . "SYNC"))
+          ((layer . "R-MAT-WOOD-SOLID")   (aci . 30)  (rgb . "88,54,32, 124,74,40")   (hatch-pat . "ANSI38")   (h-scale . 6.0) (h-angle . 0.0)  (l-transp . 0) (action . "SYNC"))
+          ((layer . "4.75mm MR MDF")      (aci . 32)  (rgb . "165,120,80")            (hatch-pat . "ANSI31")   (h-scale . 5.0) (h-angle . 0.0)  (l-transp . 0) (action . "SYNC"))
+          ((layer . "12mm Gypsum")        (aci . 104) (rgb . "240,238,234, 215,215,210") (hatch-pat . "ANSI32") (h-scale . 2.0) (h-angle . 0.0) (l-transp . 0) (action . "SYNC"))
+          ((layer . "Black Anodized Trim")(aci . 90)  (rgb . "45,48,54")              (hatch-pat . "ANSI34")   (h-scale . 3.0) (h-angle . 0.0)  (l-transp . 0) (action . "LOCKED"))))
       (cons 'card4-kv (sca2d:filter-cfg-by-schema *SCA2D-CFG* *SCA2D-CARD4-KV-SCHEMA*))
       (cons 'card5-rows
         '(((path . "0")     (node-tree . "H31-CF04_Master_Assembly")     (vis . "ON")  (mode . "NORMAL")  (opac . 100) (views-hide . "-")   (mat-ovr . "-"))

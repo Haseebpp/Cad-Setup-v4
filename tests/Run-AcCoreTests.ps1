@@ -61,6 +61,41 @@ $lspPath = Join-Path $tmpDir 'test_harness.lsp'
 $repoForward = $repoRoot.Replace('\', '/')
 $lspForward  = $lspPath.Replace('\', '/')
 
+# Compile DotNet_ScA2dEngine.cs & DotNet_A2dEngine.cs into temp dir so headless tests exercise real ObjectARX!
+$engDllForward = ''
+$a2dEngDllForward = ''
+$dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
+$engCs = Join-Path $repoRoot 'DotNet\DotNet_ScA2dEngine.cs'
+$a2dEngCs = Join-Path $repoRoot 'DotNet\DotNet_A2dEngine.cs'
+if ($dotnetCmd) {
+    Push-Location (Join-Path $repoRoot 'DotNet')
+    try {
+        if (Test-Path $engCs) {
+            $engOutDir = Join-Path $tmpDir 'eng_bin'
+            & dotnet build $engCs --nologo -c Release -o $engOutDir `
+                -p:AssemblyName='DotNet_ScA2dEngine_accore' -p:TargetFramework=net10.0-windows `
+                -p:OutputType=Library -p:PublishAot=false -p:UseAppHost=false *> $null
+            if ($LASTEXITCODE -eq 0) {
+                $candDll = Join-Path $engOutDir 'DotNet_ScA2dEngine_accore.dll'
+                if (Test-Path $candDll) { $engDllForward = $candDll.Replace('\', '/') }
+            }
+        }
+        if (Test-Path $a2dEngCs) {
+            $a2dOutDir = Join-Path $tmpDir 'a2d_eng_bin'
+            & dotnet build $a2dEngCs --nologo -c Release -o $a2dOutDir `
+                -p:AssemblyName='DotNet_A2dEngine_accore' -p:TargetFramework=net10.0-windows `
+                -p:OutputType=Library -p:PublishAot=false -p:UseAppHost=false *> $null
+            if ($LASTEXITCODE -eq 0) {
+                $candDll2 = Join-Path $a2dOutDir 'DotNet_A2dEngine_accore.dll'
+                if (Test-Path $candDll2) { $a2dEngDllForward = $candDll2.Replace('\', '/') }
+            }
+        }
+    } finally {
+        Pop-Location
+    }
+}
+$tmpForward = $tmpDir.Replace('\', '/')
+
 # Write headless LISP test harness
 $harnessCode = @"
 (setq *CadSetup-Test-Fails* 0)
@@ -381,6 +416,278 @@ $harnessCode = @"
 (c:SC2D-ZONE-TOGGLE)
 (test:assert "SCA2D S2Z toggles SCA2D-ZONE visibility cleanly and restores default"
   (and (eq s2zAfter T) (null *SCA2D-ZONE-VISIBLE*)))
+
+;; 10o. Multi-RGB comma/semicolon/pipe parsing, canonical formatting & dedup merge
+(setq rgbP1 (sca2d:parse-rgb-list "88,54,32, 124,74,40, 88,54,32"))
+(setq rgbP2 (sca2d:parse-rgb-list "88,54,32; 124,74,40 | 154,94,46"))
+(setq rgbMerged (sca2d:merge-rgb-strings "88,54,32, 124,74,40" "124,74,40; 154,94,46"))
+(test:assert "SCA2D Multi-RGB parser handles comma/semicolon/pipe, deduplicates & formats canonically"
+  (and (= (length rgbP1) 2)
+       (= (length rgbP2) 3)
+       (= (sca2d:format-rgb-list rgbP1) "88,54,32, 124,74,40")
+       (= rgbMerged "88,54,32, 124,74,40, 154,94,46")))
+
+;; 10p. Compact 8-col Card 3 round-trip (with multi-RGB) & legacy 9-col Card 3 backward compatibility
+(defun test:make-long-mtext (str / lst)
+  (setq lst (list '(0 . "MTEXT") '(100 . "AcDbEntity") '(8 . "SCA2D-STAGE") '(100 . "AcDbMText")
+                  '(10 0.0 0.0 0.0) '(40 . 10.0) '(41 . 800.0)))
+  (while (> (strlen str) 250)
+    (setq lst (append lst (list (cons 3 (substr str 1 250))))
+          str (substr str 251))
+  )
+  (entmake (append lst (list (cons 1 str))))
+  (entlast)
+)
+(setq fmt3 (sca2d:card-format "CARD3" "TestAsm" nil
+             *SCA2D-CARD3-KV-SCHEMA*
+             '((layer-naming . "SC_RAW") (layer-color-mode . "ACI") (hatch-scale-mult . 0.2)
+               (hatch-transp . "50") (hatch-color . "8") (rgb-tolerance . 15))
+             "MATERIALS" *SCA2D-CARD3-TABLE-SCHEMA*
+             '(((layer . "Dark Walnut") (aci . 30) (rgb . "88,54,32, 124,74,40")
+                (hatch-pat . "ANSI38") (h-scale . 6.0) (h-angle . 0.0) (l-transp . 0) (action . "SYNC"))
+               ((layer . "Clear Glass") (aci . 140) (rgb . "180,218,230")
+                (hatch-pat . "NONE") (h-scale . 1.0) (h-angle . 0.0) (l-transp . 20) (action . "LOCKED")))))
+(setq mt3Ent (test:make-long-mtext (nth 0 fmt3)))
+(setq p3Res (sca2d:card-parse mt3Ent *SCA2D-CARD3-KV-SCHEMA* *SCA2D-CARD3-TABLE-SCHEMA*))
+(setq p3Kv (nth 0 p3Res) p3R0 (nth 0 (nth 1 p3Res)) p3R1 (nth 1 (nth 1 p3Res)))
+(test:assert "SCA2D Compact 8-col Card 3 round-trips multi-RGB, NONE hatch & legacy A2S KV defaults"
+  (and (= (nth 2 p3Res) 0)
+       (= (length (nth 1 p3Res)) 2)
+       (= (cdr (assoc 'layer-color-mode p3Kv)) "ACI")
+       (< (abs (- (cdr (assoc 'hatch-scale-mult p3Kv)) 0.2)) 1e-4)
+       (= (cdr (assoc 'rgb-tolerance p3Kv)) 15)
+       (= (cdr (assoc 'rgb p3R0)) "88,54,32, 124,74,40")
+       (= (cdr (assoc 'hatch-pat p3R1)) "NONE")
+       (= (cdr (assoc 'l-transp p3R1)) 20)))
+
+;; 10q. Hybrid CIE Lab + Keyword matcher preserves NONE on Glass & picks R-MAT-WOOD-SOLID for Walnut
+(setq mWalnut (scmat:match-material "88,54,32" '("Dark American Walnut") nil nil nil nil))
+(setq mGlass  (scmat:match-material "180,218,230" '("Clear Tempered Glass") nil nil nil nil))
+(setq rGlass  (scmat:make-card3-row "Clear Tempered Glass" "180,218,230" "SC_RAW" mGlass))
+(test:assert "SCA2D CIE Lab + Keyword matcher matches Walnut->ANSI38 & preserves Glass->NONE hatch"
+  (and (= (nth 0 (nth 0 mWalnut)) "R-MAT-WOOD-SOLID")
+       (= (nth 1 (nth 0 mWalnut)) 30)
+       (= (nth 6 (nth 0 mWalnut)) "ANSI38")
+       (= (nth 0 (nth 0 mGlass))  "R-MAT-GLASS")
+       (= (cdr (assoc 'layer rGlass)) "Clear Tempered Glass")
+       (= (cdr (assoc 'hatch-pat rGlass)) "NONE")))
+
+;; 10r. Lossless CIE Lab tolerance clustering merges close Walnut shades & leaves LOCKED untouched
+(setq clRows
+  '(((layer . "Walnut_A") (aci . 30) (rgb . "88,54,32")  (hatch-pat . "ANSI38") (h-scale . 6.0) (h-angle . 0.0) (l-transp . 0) (action . "SYNC")   (preset . "R-MAT-WOOD-SOLID"))
+    ((layer . "Walnut_B") (aci . 30) (rgb . "96,60,36")  (hatch-pat . "ANSI38") (h-scale . 6.0) (h-angle . 0.0) (l-transp . 0) (action . "SYNC")   (preset . "R-MAT-WOOD-SOLID"))
+    ((layer . "Walnut_L") (aci . 30) (rgb . "92,57,34")  (hatch-pat . "ANSI38") (h-scale . 6.0) (h-angle . 0.0) (l-transp . 0) (action . "LOCKED") (preset . "R-MAT-WOOD-SOLID"))))
+(setq clRes15 (scmat:cluster-rows-by-tolerance clRows 15 "SC_RAW"))
+(setq clRes0  (scmat:cluster-rows-by-tolerance clRows 0  "SC_RAW"))
+(test:assert "SCA2D CIE Lab tolerance clustering merges close SYNC shades into comma-sep RGBs & protects LOCKED"
+  (and (= (length (nth 0 clRes15)) 2)
+       (= (nth 1 clRes15) 1)
+       (= (cdr (assoc 'rgb (car (nth 0 clRes15)))) "88,54,32, 96,60,36")
+       (= (length (nth 0 clRes0)) 3)))
+
+;; 10s. LAYER_COLOR_MODE=ACI creates clean ACI layer (no DXF 420 clobber) vs RGB sets DXF 420
+(sca2d:ensure-mat-layer-ex nil "TST_MAT_ACI" 30 "88,54,32" "CONTINUOUS" 25 T 0 "" T "ACI")
+(sca2d:ensure-mat-layer-ex nil "TST_MAT_RGB" 30 "88,54,32" "CONTINUOUS" 25 T 0 "" T "RGB")
+(setq edLayAci (entget (tblobjname "LAYER" "TST_MAT_ACI")))
+(setq edLayRgb (entget (tblobjname "LAYER" "TST_MAT_RGB")))
+(test:assert "SCA2D LAYER_COLOR_MODE=ACI keeps CTB ACI 30 (no 420) while RGB mode applies TrueColor 420"
+  (and (= (abs (cdr (assoc 62 edLayAci))) 30)
+       (null (assoc 420 edLayAci))
+       (not (null (assoc 420 edLayRgb)))))
+
+;; 10t. Decoupled view fingerprint: changing Card 3 hash MUST NOT trigger SOLPROF geometry rebuild
+(setq fpA (scbuild:view-fingerprint "DES1" "C1A" '((code . "V01") (kind . "BASE")) "GIZ1" "CARD3_HASH_OLD" "C4A" nil))
+(setq fpB (scbuild:view-fingerprint "DES1" "C1A" '((code . "V01") (kind . "BASE")) "GIZ1" "CARD3_HASH_NEW" "C4A" nil))
+(test:assert "SCA2D view-fingerprint decouples Card 3 so S2M/Card3 edits never re-run SOLPROF"
+  (= fpA fpB))
+
+;; 10u. Universal Clipboard/Notepad parser accepts 12-col legacy LISP AND 8-col multi-RGB TAB rows
+(setq pTxtRows (scmat:parse-text-to-rows
+                 (strcat "(\"R-MAT-WOOD-SOLID\" 30 \"88,54,32, 124,74,40\" \"CONTINUOUS\" 25 T \"ANSI38\" 6.0 0.0 0 nil \"Walnut\")\n"
+                         "Custom_Oak" (chr 9) "40" (chr 9) "186,144,96, 172,130,82" (chr 9) "TRANS" (chr 9) "5.0" (chr 9) "0" (chr 9) "0" (chr 9) "SYNC")))
+(test:assert "SCA2D Clipboard/Notepad parser handles legacy 12-col LISP + compact 8-col multi-RGB TAB rows"
+  (and (= (length pTxtRows) 2)
+       (= (cdr (assoc 'layer (nth 0 pTxtRows))) "R-MAT-WOOD-SOLID")
+       (= (cdr (assoc 'rgb   (nth 0 pTxtRows))) "88,54,32, 124,74,40")
+       (= (cdr (assoc 'layer (nth 1 pTxtRows))) "Custom_Oak")
+       (= (cdr (assoc 'rgb   (nth 1 pTxtRows))) "186,144,96, 172,130,82")))
+
+;; 10v. S2M / SC2D-MAT, S2H2L / SC2D-H2L commands & .PAT resolver (SOLID/ANSI31/MARBLE2/ENDGRAIN) ready
+(test:assert "SCA2D S2M/S2H2L commands loaded and standard + custom Database\\patterns .PAT files resolve"
+  (and (fboundp 'c:SC2D-MAT) (fboundp 'c:S2M) (fboundp 'c:SC2D-H2L) (fboundp 'c:S2H2L)
+       (fboundp 'sca2d:mat-open-mapper)
+       (= (scmat:resolve-pattern-type "SOLID") 1)
+       (= (scmat:resolve-pattern-type "ANSI31") 1)
+       (= (scmat:resolve-pattern-type "MARBLE2") 2)
+       (= (scmat:resolve-pattern-type "ENDGRAIN") 2)))
+
+;; 10w. Legacy 9-col Card 3 backward-compatible MText parsing (for previously staged DWGs)
+(setq fmt3Old (sca2d:card-format "CARD3" "LegacyAsm" nil
+                *SCA2D-CARD3-KV-SCHEMA* '((layer-naming . "SC_RAW"))
+                "MATERIALS" *SCA2D-CARD3-LEGACY9-SCHEMA*
+                '(((sc-mat . "Oak") (layer . "Oak") (aci . 30) (rgb . "154,94,46")
+                   (hatch-pat . "ANSI38") (h-scale . 6.0) (h-angle . 0.0) (h-transp . "50") (action . "SYNC")))))
+(setq mt3Old (test:make-long-mtext (nth 0 fmt3Old)))
+(setq p3Old  (sca2d:card-parse mt3Old *SCA2D-CARD3-KV-SCHEMA* *SCA2D-CARD3-TABLE-SCHEMA*))
+(test:assert "SCA2D Card 3 parser stays backward-compatible with legacy 9-col Card 3 DWGs"
+  (and (= (nth 2 p3Old) 0)
+       (= (length (nth 1 p3Old)) 1)
+       (= (cdr (assoc 'layer (car (nth 1 p3Old)))) "Oak")
+       (= (cdr (assoc 'rgb   (car (nth 1 p3Old)))) "154,94,46")
+       (numberp (cdr (assoc 'l-transp (car (nth 1 p3Old)))))))
+
+;; 10x & 10y. Real ObjectARX DotNet_ScA2dEngine SectionSlice + Patterned HatchFromRegion (ANSI38, ANSI31, MARBLE2 + inside named block!)
+(if (/= "$engDllForward" "")
+  (progn
+    (command "_.NETLOAD" "$engDllForward")
+    (scmat:ensure-patterns-support-path)
+    (command "_.BOX" '(0 0 0) '(1000 500 300))
+    (setq bxOut (entlast))
+    (command "_.BOX" '(100 100 50) '(900 400 250))
+    (setq bxIn (entlast))
+    (command "_.SUBTRACT" bxOut "" bxIn "")
+    (setq bxH (cdr (assoc 5 (entget bxOut))))
+    (setq slRes (CadSetup:ScA2dSectionSlice (list bxH) '(500.0 250.0 150.0) '(0.0 1.0 0.0) '(0.0 0.0 1.0) '(1.0 0.0 0.0) '(500.0 250.0 150.0) 0 "SCA2D-SECTION"))
+    (setq cutRegH (car (car slRes)))
+    (setq hr38 (CadSetup:ScA2dHatchFromRegion cutRegH 1 "ANSI38" 1.2 0.0))
+    (setq ed38 (if (and (listp hr38) (listp (car hr38)) (car (car hr38))) (entget (handent (car (car hr38)))) nil))
+    (setq hr31 (CadSetup:ScA2dHatchFromRegion cutRegH 1 "ANSI31" 1.0 (* 45.0 (/ pi 180.0))))
+    (setq ed31 (if (and (listp hr31) (listp (car hr31)) (car (car hr31))) (entget (handent (car (car hr31)))) nil))
+    (setq hrMb (CadSetup:ScA2dHatchFromRegion cutRegH (scmat:resolve-pattern-type "MARBLE2") "MARBLE2" 0.2 0.0))
+    (setq edMb (if (and (listp hrMb) (listp (car hrMb)) (car (car hrMb))) (entget (handent (car (car hrMb)))) nil))
+    (test:assert "SCA2D ObjectARX ScA2dHatchFromRegion creates real patterned ANSI38/ANSI31/MARBLE2 hatches on multi-loop section region (no eInvalidInput->SOLID)"
+      (and (= (nth 1 hr38) "CREATED") (= (cdr (assoc 2 ed38)) "ANSI38") (= (cdr (assoc 70 ed38)) 0) (= (cdr (assoc 91 ed38)) 2) (>= (cdr (assoc 78 ed38)) 1)
+           (= (nth 1 hr31) "CREATED") (= (cdr (assoc 2 ed31)) "ANSI31") (= (cdr (assoc 70 ed31)) 0) (> (cdr (assoc 52 ed31)) 0.7)
+           (= (nth 1 hrMb) "CREATED") (= (cdr (assoc 2 edMb)) "MARBLE2") (= (cdr (assoc 70 edMb)) 0) (> (cdr (assoc 78 edMb)) 10)))
+
+    ;; 10y. Hatch an AcDbRegion packaged INSIDE a named SCA2D-SECTION block definition
+    (command "_.-BLOCK" "TST_S01_SEC_SCA2D-SECTION" '(0 0 0) (handent cutRegH) "")
+    (command "_.-INSERT" "TST_S01_SEC_SCA2D-SECTION" '(3000 0 0) 1 1 0)
+    (setq blkRegSub (entnext (tblobjname "BLOCK" "TST_S01_SEC_SCA2D-SECTION")) blkRegH nil)
+    (while blkRegSub
+      (if (= (cdr (assoc 0 (entget blkRegSub))) "REGION") (setq blkRegH (cdr (assoc 5 (entget blkRegSub)))))
+      (setq blkRegSub (entnext blkRegSub))
+    )
+    (setq hrBlk (CadSetup:ScA2dHatchFromRegion blkRegH 1 "ANSI38" 1.2 0.0))
+    (setq edBlk (if (and (listp hrBlk) (listp (car hrBlk)) (car (car hrBlk))) (entget (handent (car (car hrBlk)))) nil))
+    (test:assert "SCA2D ObjectARX ScA2dHatchFromRegion creates real patterned ANSI38 hatch inside named section block"
+      (and (= (nth 1 hrBlk) "CREATED") (= (cdr (assoc 2 edBlk)) "ANSI38") (= (cdr (assoc 70 edBlk)) 0) (>= (cdr (assoc 78 edBlk)) 1)))
+  )
+)
+
+;; 11. 10_Auto2DProjector Dismantle & Master Drawing Cache Schema Integration Suite
+;; 11a. Master Cache NOD persistence (A2D_MASTER_SCHEMA), DIMZIN-safe serializer & JSON export
+(setq serIn '((owner-handle . "ABCD") (origin-pt . (0.5 -0.25 100.0)) (flag . T) (empty . nil) (label . "Desk \"A\" \\ 1")))
+(setq serOut (cache:deserialize (cache:serialize serIn)))
+(test:assert "A2D Master Cache serializer round-trips floats, strings, booleans & alists cleanly"
+  (and (= (cdr (assoc 'owner-handle serOut)) "ABCD")
+       (< (abs (- (car (cdr (assoc 'origin-pt serOut))) 0.5)) 1e-5)
+       (< (abs (- (cadr (cdr (assoc 'origin-pt serOut))) -0.25)) 1e-5)
+       (eq (cdr (assoc 'flag serOut)) T)
+       (= (cdr (assoc 'label serOut)) "Desk \"A\" \\ 1")))
+
+;; 11b. Build REAL 3D nested block hierarchy (4x LEG + 1x rotated DRAWER_UNIT -> DRAWER_BOX + 1x root tabletop solid)
+(if (/= "$a2dEngDllForward" "")
+  (command "_.NETLOAD" "$a2dEngDllForward")
+)
+(command "_.BOX" '(0 0 0) '(50 50 700))
+(command "_.-BLOCK" "TST_A2D_LEG" '(0 0 0) (entlast) "")
+(command "_.BOX" '(0 0 0) '(400 450 150))
+(command "_.-BLOCK" "TST_A2D_DRAWER_BOX" '(0 0 0) (entlast) "")
+(command "_.-INSERT" "TST_A2D_DRAWER_BOX" '(25 25 10) 1 1 0)
+(setq drwSub1 (entlast))
+(command "_.BOX" '(0 0 0) '(450 20 180))
+(setq drwSub2 (entlast))
+(command "_.-BLOCK" "TST_A2D_DRAWER_UNIT" '(0 0 0) drwSub1 drwSub2 "")
+
+(command "_.-INSERT" "TST_A2D_LEG" '(0 0 0) 1 1 0)                (setq mE1 (entlast))
+(command "_.-INSERT" "TST_A2D_LEG" '(1550 0 0) 1 1 0)             (setq mE2 (entlast))
+(command "_.-INSERT" "TST_A2D_LEG" '(0 750 0) 1 1 0)              (setq mE3 (entlast))
+(command "_.-INSERT" "TST_A2D_LEG" '(1550 750 0) 1 1 0)           (setq mE4 (entlast))
+(command "_.-INSERT" "TST_A2D_DRAWER_UNIT" '(500 200 450) 1 1 45) (setq mE5 (entlast))
+(command "_.BOX" '(0 0 700) '(1600 800 730))                      (setq mE6 (entlast))
+(command "_.-BLOCK" "TST_A2D_MASTER_DESK" '(0 0 0) mE1 mE2 mE3 mE4 mE5 mE6 "")
+(command "_.-INSERT" "TST_A2D_MASTER_DESK" '(10000 10000 0) 1 1 0)
+(setq mDeskEnt (entlast)
+      mDeskH   (cdr (assoc 5 (entget mDeskEnt))))
+
+;; 11c. Real ObjectARX DotNet_A2dEngine A2dInspectBlockChildren (Level-1 + EXPAND) & A2dHashBlockDef
+(if (/= "$a2dEngDllForward" "")
+  (progn
+    (setq netInsp1 (CadSetup:A2dInspectBlockChildren mDeskH nil)
+          netInsp2 (CadSetup:A2dInspectBlockChildren mDeskH '("TST_A2D_DRAWER_UNIT"))
+          hLegA    (CadSetup:A2dHashBlockDef "TST_A2D_LEG")
+          hLegB    (CadSetup:A2dHashBlockDef "TST_A2D_LEG")
+          hDrw     (CadSetup:A2dHashBlockDef "TST_A2D_DRAWER_UNIT"))
+    (test:assert "DotNet_A2dEngine A2dInspectBlockChildren (Level-1 & EXPAND) + A2dHashBlockDef return exact counts & deterministic hashes"
+      (and (listp netInsp1)
+           (= (nth 0 netInsp1) 1)
+           (= (length (nth 1 netInsp1)) 5)
+           (= (length (nth 1 netInsp2)) 6)
+           (= (strlen hLegA) 16)
+           (= hLegA hLegB)
+           (/= hLegA hDrw)))
+
+    ;; 11d. Deduplication (4x LEG -> 1 prototype + 4 assembled transforms) + EXPAND hierarchical ID (C0x.1) + Master Cache NOD
+    (setq dSet   (dism:default-settings)
+          dMerge1 (dism:deduplicate-and-merge mDeskH (nth 1 netInsp1) nil nil dSet)
+          cLeg1   (car (vl-remove-if-not '(lambda (x) (= (strcase (cache:alist-get x 'block-name "")) "TST_A2D_LEG")) dMerge1))
+          cDrw1   (car (vl-remove-if-not '(lambda (x) (= (strcase (cache:alist-get x 'block-name "")) "TST_A2D_DRAWER_UNIT")) dMerge1))
+          drwCid  (cache:alist-get cDrw1 'comp-id ""))
+    ;; Persist Master + Level-1 Components into DWG Named Object Dictionary (A2D_MASTER_SCHEMA)
+    (cache:write-assembly mDeskH
+      (list (cons 'raw-name "TST_A2D_MASTER_DESK")
+            (cons 'dismantle-mode "LEVEL1")
+            (cons 'origin-pt '(10000.0 10000.0 0.0))
+            (cons 'bbox-min '(10000.0 10000.0 0.0))
+            (cons 'bbox-max '(11600.0 10800.0 730.0))))
+    (setq cLeg1 (cache:alist-set cLeg1 'comp-owner "FA01"))
+    (setq cDrw1 (cache:alist-set cDrw1 'comp-owner "FA02"))
+    (cache:write-component mDeskH (cache:alist-get cLeg1 'comp-id "") cLeg1)
+    (cache:write-component mDeskH drwCid cDrw1)
+    (setq savedComps (cache:list-components mDeskH)
+          revHit     (cache:find-component-by-owner "FA01"))
+    (test:assert "A2D Dismantle deduplicates 4x LEG + 1x DRAWER_UNIT into 2 components & persists in A2D_MASTER_SCHEMA NOD"
+      (and (= (length savedComps) 2)
+           (= (cache:alist-get cLeg1 'qty 0) 4)
+           (= (length (cache:alist-get cLeg1 'assembled-instances nil)) 4)
+           (eq (cache:alist-get cDrw1 'has-children nil) T)
+           (not (null revHit))
+           (= (strcase (nth 0 revHit)) (strcase mDeskH))))
+
+    ;; Expand DRAWER_UNIT -> verify hierarchical C0x.1 child while preserving sibling C01 ID & handle!
+    (setq dMerge2 (dism:deduplicate-and-merge mDeskH (nth 1 netInsp2)
+                    (list cLeg1 (cache:alist-set cDrw1 'expanded T)) nil dSet)
+          cLeg2   (car (vl-remove-if-not '(lambda (x) (= (strcase (cache:alist-get x 'block-name "")) "TST_A2D_LEG")) dMerge2))
+          cBox2   (car (vl-remove-if-not '(lambda (x) (= (strcase (cache:alist-get x 'block-name "")) "TST_A2D_DRAWER_BOX")) dMerge2)))
+    (test:assert "A2D Dismantle EXPAND=T assigns hierarchical child ID (C0x.1) & preserves sibling C01 ID & handle"
+      (and (= (length dMerge2) 3)
+           (not (null cBox2))
+           (= (cache:alist-get cBox2 'depth 0) 2)
+           (= (cache:alist-get cBox2 'comp-id "") (strcat drwCid ".1"))
+           (= (cache:alist-get cLeg2 'comp-id "") (cache:alist-get cLeg1 'comp-id ""))
+           (= (cache:alist-get cLeg2 'comp-owner "") "FA01")))
+
+    ;; 11e. Editable COMPONENTS MText card round-trip (format -> entmake -> parse) + JSON manifest export
+    (setq compCardBody (dism:format-comp-card-mtext dSet dMerge2 "TST_A2D_MASTER_DESK")
+          compCardEnt  (test:make-long-mtext compCardBody)
+          compCardRes  (dism:read-comp-card compCardEnt)
+          jsonOutPath  (cache:export-json "$tmpForward/a2d_master_cache_test.json")
+          cardNormV    (dism:build-card-norm-views "FA01" "FRONT|TOP|RIGHT|ISO"))
+    (test:assert "A2D COMPONENTS MText card round-trips 3 rows with 0 errors, builds 4 card views & exports JSON"
+      (and (= (nth 2 compCardRes) 0)
+           (= (length (nth 1 compCardRes)) 3)
+           (= (length cardNormV) 4)
+           (= (cdr (assoc 'gizmo-handle (car cardNormV))) "CARD_FA01_FRONT")
+           (not (null jsonOutPath))
+           (not (null (findfile jsonOutPath)))))
+  )
+)
+
+;; 11f. Clean NOD removal via cache:clear-all leaves zero A2D_MASTER_SCHEMA residue
+(cache:clear-all)
+(test:assert "A2D Master Cache clear-all removes A2D_MASTER_SCHEMA cleanly from Named Object Dictionary"
+  (null (dictsearch (namedobjdict) "A2D_MASTER_SCHEMA")))
 
 (princ (strcat "\n[TEST SUMMARY] FAILURES=" (itoa *CadSetup-Test-Fails*) "\n"))
 (princ)

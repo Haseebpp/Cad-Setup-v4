@@ -949,43 +949,31 @@ public class ScA2dEngineCommands
                 elevation = Math.Abs(midOcs.Z) < 1e-6 ? 0.0 : midOcs.Z;
             }
 
-            // Strategy 1: Direct ObjectARX Hatch.AppendLoop with Region ObjectId
+            // Strategy 1: Direct ObjectARX Hatch.AppendLoop with requested pattern
+            string err1 = "", err2 = "", firstErr = "";
             if (TryBuildDirectRegionHatch(db, tr, ownerBtr, regId, normal, elevation,
-                    reqPatType, patName, scaleVal, angRad, out string hDirect, out string err1))
+                    reqPatType, patName, scaleVal, angRad, out string hDirect, out err1))
             {
                 createdHandles.Add(hDirect);
                 outcome = "CREATED";
             }
-            else if (!isReqSolid && TryBuildDirectRegionHatch(db, tr, ownerBtr, regId, normal, elevation,
-                         HatchPatternType.PreDefined, "SOLID", 1.0, 0.0, out string hDirectSolid, out _))
-            {
-                createdHandles.Add(hDirectSolid);
-                outcome = "FALLBACK_SOLID";
-                detail  = string.IsNullOrEmpty(err1) ? "" : $"pattern '{patName}' failed -> SOLID ({err1})";
-            }
             else
             {
-                // Strategy 2: B-Rep face loops in OCS Point2d polygons (zero temp DB entities!)
+                // Strategy 2: B-Rep face loops in OCS Point2d polygons with requested pattern FIRST
                 var faceLoopGroups = ExtractRegionFaceLoopsOcs(reg, wcsToOcs);
                 if (faceLoopGroups.Count > 0)
                 {
                     if (TryBuildBrepLoopHatch(db, tr, ownerBtr, faceLoopGroups, normal, elevation,
-                            reqPatType, patName, scaleVal, angRad, out string hBrep, out string err2))
+                            reqPatType, patName, scaleVal, angRad, out string hBrep, out err2))
                     {
                         createdHandles.Add(hBrep);
                         outcome = "CREATED";
                     }
-                    else if (!isReqSolid && TryBuildBrepLoopHatch(db, tr, ownerBtr, faceLoopGroups, normal, elevation,
-                                 HatchPatternType.PreDefined, "SOLID", 1.0, 0.0, out string hBrepSolid, out _))
-                    {
-                        createdHandles.Add(hBrepSolid);
-                        outcome = "FALLBACK_SOLID";
-                        detail  = string.IsNullOrEmpty(err2) ? "" : $"pattern '{patName}' failed -> SOLID ({err2})";
-                    }
                     else
                     {
+                        // Strategy 2b: Try each B-Rep face independently with requested pattern
+                        firstErr = !string.IsNullOrEmpty(err2) ? err2 : err1;
                         bool anyFallback = false;
-                        string firstErr = err2;
                         foreach (var grp in faceLoopGroups)
                         {
                             var single = new List<List<List<Point2d>>> { grp };
@@ -1013,17 +1001,36 @@ public class ScA2dEngineCommands
                             if (anyFallback && !string.IsNullOrEmpty(firstErr))
                                 detail = $"pattern '{patName}' failed -> SOLID ({firstErr})";
                         }
-                        else
-                        {
-                            outcome = "FAILED";
-                            detail  = !string.IsNullOrEmpty(firstErr) ? firstErr : err1;
-                        }
                     }
                 }
-                else
+
+                // Strategy 3: SOLID fallback ONLY after Direct + B-Rep both failed the requested pattern
+                if (createdHandles.Count == 0 && !isReqSolid)
+                {
+                    if (TryBuildDirectRegionHatch(db, tr, ownerBtr, regId, normal, elevation,
+                            HatchPatternType.PreDefined, "SOLID", 1.0, 0.0, out string hDirectSolid, out _))
+                    {
+                        createdHandles.Add(hDirectSolid);
+                        outcome = "FALLBACK_SOLID";
+                        detail  = string.IsNullOrEmpty(err1) ? "" : $"pattern '{patName}' failed -> SOLID ({err1})";
+                    }
+                    else if (faceLoopGroups.Count > 0 && TryBuildBrepLoopHatch(db, tr, ownerBtr, faceLoopGroups, normal, elevation,
+                                 HatchPatternType.PreDefined, "SOLID", 1.0, 0.0, out string hBrepSolid, out _))
+                    {
+                        createdHandles.Add(hBrepSolid);
+                        outcome = "FALLBACK_SOLID";
+                        detail  = string.IsNullOrEmpty(err2) ? "" : $"pattern '{patName}' failed -> SOLID ({err2})";
+                    }
+                    else
+                    {
+                        outcome = "FAILED";
+                        detail  = !string.IsNullOrEmpty(firstErr) ? firstErr : (!string.IsNullOrEmpty(err1) ? err1 : "no valid closed loops");
+                    }
+                }
+                else if (createdHandles.Count == 0)
                 {
                     outcome = "FAILED";
-                    detail  = !string.IsNullOrEmpty(err1) ? err1 : "no valid closed B-Rep loops";
+                    detail  = !string.IsNullOrEmpty(firstErr) ? firstErr : (!string.IsNullOrEmpty(err1) ? err1 : "no valid closed loops");
                 }
             }
 
@@ -1241,20 +1248,23 @@ public class ScA2dEngineCommands
             h.Associative = false;
             h.HatchStyle = HatchStyle.Normal;
 
+            ownerBtr.AppendEntity(h);
+            tr.AddNewlyCreatedDBObject(h, true);
+            addedToDb = true;
+
             if (patName.Equals("SOLID", StringComparison.OrdinalIgnoreCase))
             {
                 h.SetHatchPattern(HatchPatternType.PreDefined, "SOLID");
             }
             else
             {
+                // ObjectARX rule: SetHatchPattern FIRST (PatternScale/Angle throw eInvalidInput on default SOLID),
+                // then set scale/angle, then re-apply SetHatchPattern so line definitions recalculate!
+                h.SetHatchPattern(patType, patName);
                 h.PatternScale = Math.Max(1e-4, scaleVal);
                 h.PatternAngle = angRad;
                 h.SetHatchPattern(patType, patName);
             }
-
-            ownerBtr.AppendEntity(h);
-            tr.AddNewlyCreatedDBObject(h, true);
-            addedToDb = true;
 
             var ids = new ObjectIdCollection { regId };
             h.AppendLoop(HatchLoopTypes.Default, ids);
@@ -1339,20 +1349,22 @@ public class ScA2dEngineCommands
             h.Associative = false;
             h.HatchStyle = HatchStyle.Normal;
 
+            ownerBtr.AppendEntity(h);
+            tr.AddNewlyCreatedDBObject(h, true);
+            addedToDb = true;
+
             if (patName.Equals("SOLID", StringComparison.OrdinalIgnoreCase))
             {
                 h.SetHatchPattern(HatchPatternType.PreDefined, "SOLID");
             }
             else
             {
+                // ObjectARX rule: SetHatchPattern FIRST, then scale/angle, then re-apply SetHatchPattern!
+                h.SetHatchPattern(patType, patName);
                 h.PatternScale = Math.Max(1e-4, scaleVal);
                 h.PatternAngle = angRad;
                 h.SetHatchPattern(patType, patName);
             }
-
-            ownerBtr.AppendEntity(h);
-            tr.AddNewlyCreatedDBObject(h, true);
-            addedToDb = true;
 
             int loopsAppended = 0;
             foreach (var grp in faceLoopGroups)

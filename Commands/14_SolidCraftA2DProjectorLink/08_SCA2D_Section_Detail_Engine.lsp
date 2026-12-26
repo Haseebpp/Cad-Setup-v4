@@ -19,18 +19,26 @@
 ;;; SECTION 1: PLANAR SECTION SPEC PARSER & ACIS SECTION ENGINE
 ;;; ----------------------------------------------------------------------------
 
-;; Parse key=val;key=val string from SolidCraft drawing extra-spec -> alist
-(defun scproj:parse-extra-spec (specStr / parts tok eqPos k v out)
+;; Parse key=val;key=val string from SolidCraft extra-spec -> alist
+;; Handles RADIUS (real), CENTER (x,y), plus generic key=val strings cleanly
+(defun scproj:parse-extra-spec (specStr / parts p kv k v xy out)
   (setq out nil)
   (if (and specStr (= (type specStr) 'STR) (> (strlen specStr) 0))
-    (progn
-      (setq parts (sca2d:str-split specStr ";"))
-      (foreach tok parts
-        (if (setq eqPos (vl-string-search "=" tok))
-          (progn
-            (setq k   (strcase (vl-string-trim " \t" (substr tok 1 eqPos)))
-                  v   (vl-string-trim " \t" (substr tok (+ eqPos 2)))
-                  out (cons (cons k v) out))
+    (foreach p (sca2d:str-split specStr ";")
+      (setq kv (sca2d:str-split p "="))
+      (if (= (length kv) 2)
+        (progn
+          (setq k (strcase (vl-string-trim " \t" (nth 0 kv)))
+                v (vl-string-trim " \t" (nth 1 kv)))
+          (cond
+            ((= k "RADIUS")
+             (if (> (atof v) 0.0) (setq out (cons (cons 'radius (atof v)) out))))
+            ((= k "CENTER")
+             (setq xy (sca2d:str-split v ","))
+             (if (= (length xy) 2)
+               (setq out (cons (cons 'center (list (atof (nth 0 xy)) (atof (nth 1 xy)))) out))
+             ))
+            (T (setq out (cons (cons k v) out)))
           )
         )
       )
@@ -100,11 +108,13 @@
 ;;                 (width . vw) (height . vh) (shift-x . shX) (shift-y . shY) (vdir . vdir) (p0 . p0))
 (defun scproj:build-section-and-package (doc mspace normSolids refSolids secSpec origin3d msCenter
                                          showHiddenP doElevFill elevMode blkPrefix viewCode viewTitle scaleVal ownerHandle /
-                                         planeInfo vdir p0 basis xAx yAx zAx handles secLay visLay hidLay elevLay
-                                         byLayerMode netRes cutHs bgHs h en obj cutRegs bgSolids
+                                         planeInfo vdir p0 basis xAx yAx zAx handles refHandles secLay visLay hidLay refLay elevLay
+                                         byLayerMode netRes cutHs bgHs refNetRes refBgHs refBgSolids refProj refPv
+                                         h en obj cutRegs bgSolids
                                          bgProj pvObj phObj elevRegs allRaw bb shX shY vw vh
-                                         secBlk visBlk hidBlk elevBlk blocks ltSc)
-  (setq normSolids (vl-remove-if-not 'sca2d:live-vla-p normSolids))
+                                         secBlk visBlk hidBlk refBlk elevBlk blocks ltSc)
+  (setq normSolids (vl-remove-if-not 'sca2d:live-vla-p normSolids)
+        refSolids  (vl-remove-if-not 'sca2d:live-vla-p refSolids))
   (if (or (null normSolids) (not (fboundp 'CadSetup:ScA2dSectionSlice)))
     (list (cons 'blocks nil) (cons 'width 200.0) (cons 'height 200.0) (cons 'shift-x 0.0) (cons 'shift-y 0.0))
     (progn
@@ -114,16 +124,19 @@
             basis       (scmath:view-basis vdir)
             xAx         (car basis) yAx (cadr basis) zAx (caddr basis)
             handles     (mapcar 'vla-get-Handle normSolids)
+            refHandles  (if refSolids (mapcar 'vla-get-Handle refSolids) nil)
             secLay      (sca2d:layer-name "SECTION")
             visLay      (sca2d:layer-name "VISIBLE")
             hidLay      (sca2d:layer-name "HIDDEN")
+            refLay      (sca2d:layer-name "REF")
             elevLay     (sca2d:layer-name "ELEVATION")
             byLayerMode (= (strcase (vl-princ-to-string (sca2d:cfg 'color-mode))) "BYLAYER")
             ltSc        (/ 0.55 (max 1e-4 (if (and (numberp scaleVal) (> scaleVal 0.0)) (float scaleVal) 0.05)))
             netRes      (vl-catch-all-apply 'CadSetup:ScA2dSectionSlice
                           (list handles p0 xAx yAx zAx origin3d (if byLayerMode 1 0) secLay))
             cutRegs     nil
-            bgSolids    nil)
+            bgSolids    nil
+            refBgSolids nil)
 
       (if (and (not (vl-catch-all-error-p netRes)) (listp netRes) (>= (length netRes) 2))
         (progn
@@ -143,8 +156,29 @@
           )
         )
       )
-      (setq cutRegs  (reverse cutRegs)
-            bgSolids (reverse bgSolids))
+      ;; Also slice MODE=REF context solids into background (discarding their cut faces so REF stays light!)
+      (if refHandles
+        (progn
+          (setq refNetRes (vl-catch-all-apply 'CadSetup:ScA2dSectionSlice
+                            (list refHandles p0 xAx yAx zAx origin3d 1 refLay)))
+          (if (and (not (vl-catch-all-error-p refNetRes)) (listp refNetRes) (>= (length refNetRes) 2))
+            (progn
+              (foreach h (nth 0 refNetRes)
+                (if (setq en (handent h)) (sca2d:safe-delete en))
+              )
+              (foreach h (nth 1 refNetRes)
+                (if (and (setq en (handent h))
+                         (sca2d:live-vla-p (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list en)))))
+                  (setq refBgSolids (cons obj refBgSolids))
+                )
+              )
+            )
+          )
+        )
+      )
+      (setq cutRegs     (reverse cutRegs)
+            bgSolids    (reverse bgSolids)
+            refBgSolids (reverse refBgSolids))
 
       ;; Project background solids along the exact section camera direction
       (setq bgProj   (if bgSolids
@@ -152,11 +186,15 @@
                        nil)
             pvObj    (if bgProj (nth 0 bgProj) nil)
             phObj    (if bgProj (nth 1 bgProj) nil)
+            refProj  (if refBgSolids
+                       (scproj:run-solprof-raw doc mspace refBgSolids vdir origin3d nil refLay hidLay)
+                       nil)
+            refPv    (if refProj (nth 0 refProj) nil)
             elevRegs (if (and doElevFill bgSolids)
                        (scproj:build-elev-fills-raw bgSolids cutRegs vdir origin3d elevMode byLayerMode elevLay)
                        nil)
             allRaw   (vl-remove-if-not 'sca2d:live-vla-p
-                       (append cutRegs (list pvObj phObj) elevRegs))
+                       (append cutRegs (list pvObj phObj refPv) elevRegs))
             bb       (scproj:ents-bbox-2d allRaw)
             shX      (if bb (* 0.5 (+ (nth 0 bb) (nth 2 bb))) 0.0)
             shY      (if bb (* 0.5 (+ (nth 1 bb) (nth 3 bb))) 0.0)
@@ -186,12 +224,17 @@
                         (scproj:format-view-block-name blkPrefix viewCode viewTitle hidLay)
                         msCenter hidLay ltSc ownerHandle viewCode "HIDDEN")
                       nil)
+            refBlk  (if (sca2d:live-vla-p refPv)
+                      (scproj:package-ents-as-named-block doc mspace (list refPv)
+                        (scproj:format-view-block-name blkPrefix viewCode viewTitle refLay)
+                        msCenter refLay nil ownerHandle viewCode "REF")
+                      nil)
             elevBlk (if elevRegs
                       (scproj:package-ents-as-named-block doc mspace elevRegs
                         (scproj:format-view-block-name blkPrefix viewCode viewTitle elevLay)
                         msCenter elevLay nil ownerHandle viewCode "ELEVATION")
                       nil)
-            blocks  (vl-remove-if-not 'sca2d:live-vla-p (list elevBlk hidBlk visBlk secBlk)))
+            blocks  (vl-remove-if-not 'sca2d:live-vla-p (list elevBlk refBlk hidBlk visBlk secBlk)))
 
       ;; Crisp DrawOrder: ELEVATION bottom, SECTION cut on top
       (if elevBlk (scproj:set-draw-order mspace (list elevBlk) nil))
@@ -201,6 +244,7 @@
             (cons 'sec-blk  secBlk)
             (cons 'vis-blk  visBlk)
             (cons 'hid-blk  hidBlk)
+            (cons 'ref-blk  refBlk)
             (cons 'elev-blk elevBlk)
             (cons 'width    vw)
             (cons 'height   vh)
@@ -269,33 +313,6 @@
   (setq args (append (list "_.XCLIP" entName "" "_New" "_Polygonal") (reverse pts) (list "")))
   (vl-catch-all-apply 'vl-cmdf args)
   (scproj:drain-cmdactive)
-)
-
-;; Parse SolidCraft extraSpec string ("radius=140;center=-3200,8280") -> alist
-(defun scproj:parse-extra-spec (specStr / parts p kv k v xy out)
-  (setq out nil)
-  (if (and specStr (= (type specStr) 'STR) (> (strlen specStr) 0))
-    (foreach p (sca2d:str-split specStr ";")
-      (setq kv (sca2d:str-split p "="))
-      (if (= (length kv) 2)
-        (progn
-          (setq k (strcase (vl-string-trim " \t" (nth 0 kv)))
-                v (vl-string-trim " \t" (nth 1 kv)))
-          (cond
-            ((= k "RADIUS")
-             (if (> (atof v) 0.0) (setq out (cons (cons 'radius (atof v)) out))))
-            ((= k "CENTER")
-             (setq xy (sca2d:str-split v ","))
-             (if (= (length xy) 2)
-               (setq out (cons (cons 'center (list (atof (nth 0 xy)) (atof (nth 1 xy)))) out))
-             ))
-            (T (setq out (cons (cons k v) out)))
-          )
-        )
-      )
-    )
-  )
-  (reverse out)
 )
 
 ;; Snapshot live 2D DETAIL_CALLOUT circle/box on parent view BEFORE dirty cleanup!

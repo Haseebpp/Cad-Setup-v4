@@ -100,9 +100,17 @@ sca2d_setup : dialog {
         allow_accept = false;
       }
 
-      : text {
-        key = "lbl_summary";
-        label = "Ready. Pick a .sc file or 3D CAD assembly to stage.";
+      : row {
+        : text {
+          key = "lbl_summary";
+          label = "Ready. Pick a .sc file or 3D CAD assembly to stage.";
+          width = 42;
+        }
+        : button {
+          key = "btn_mat_mapper";
+          label = "Material & Hatch Mapper (S2M)...";
+          width = 28;
+        }
       }
     }
   }

@@ -4,9 +4,9 @@
 
 ## Summary
 
-- **AutoLISP Commands (c:*):** 407 (254 module commands + 153 consolidated aliases in `Commands/99_Aliases.lsp`)
+- **AutoLISP Commands (c:*):** 421 (266 module commands + 155 consolidated aliases in `Commands/99_Aliases.lsp`)
 - **.NET AutoCAD Commands ([CommandMethod]):** 2
-- **.NET AutoLISP Bridges ([LispFunction]):** 79
+- **.NET AutoLISP Bridges ([LispFunction]):** 81
 
 ---
 
@@ -233,7 +233,7 @@
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `A2D-RELOAD` | L962 | Standalone hot-reload command for Auto2DProjector modules + LISP configs |
+| `A2D-RELOAD` | L974 | Standalone hot-reload command for Auto2DProjector modules + LISP configs |
 
 ### `Commands/10_Auto2DProjector/03_A2D_Projection_Engine.lsp`
 
@@ -308,28 +308,48 @@
 | `A2D-STAGE-ADD-VIEW` | L752 | — |
 | `A2S-ADD-VIEW` | L831 | Alias for `A2D-STAGE-ADD-VIEW` |
 | `A2D-STAGE-CLEAR` | L837 | — |
-| `A2S-CLEAR` | L881 | Alias for `A2D-STAGE-CLEAR` |
+| `A2S-CLEAR` | L916 | Alias for `A2D-STAGE-CLEAR` |
 
 ### `Commands/10_Auto2DProjector/12_Stage/12d_A2D_Stage_Builder.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `A2D-BUILD` | L2454 | — |
-| `A2B` | L2455 | — |
-| `A2D-UPDATE` | L2456 | — |
-| `A2D-REBUILD` | L2457 | — |
-| `A2BR` | L2458 | — |
-| `A2D-STAGE-SET-ORIGIN` | L2529 | — |
-| `A2S-SET-ORIGIN` | L2860 | Alias for `A2D-STAGE-SET-ORIGIN` |
+| `A2D-BUILD` | L2761 | — |
+| `A2B` | L2762 | — |
+| `A2D-UPDATE` | L2763 | — |
+| `A2D-REBUILD` | L2764 | — |
+| `A2BR` | L2765 | — |
+| `A2D-STAGE-SET-ORIGIN` | L2836 | — |
+| `A2S-SET-ORIGIN` | L3173 | Alias for `A2D-STAGE-SET-ORIGIN` |
+
+### `Commands/10_Auto2DProjector/12_Stage/12e_A2D_Master_Cache.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `A2D-CACHE-INFO` | L1199 | — |
+| `A2INFO` | L1245 | Alias for `A2D-CACHE-INFO` |
+| `A2D-CACHE-EXPORT` | L1247 | — |
+| `A2CACHE-JSON` | L1260 | Alias for `A2D-CACHE-EXPORT` |
+
+### `Commands/10_Auto2DProjector/12_Stage/12f_A2D_Dismantle.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `A2D-DISMANTLE` | L1926 | — |
+| `A2DIS` | L1994 | Alias for `A2D-DISMANTLE` |
+| `A2D-COMP-GIZMOS` | L1996 | — |
+| `A2DIS-GIZ` | L2096 | Alias for `A2D-COMP-GIZMOS` |
+| `A2D-DISMANTLE-CARD` | L2098 | — |
+| `A2DIS-CARD` | L2155 | Alias for `A2D-DISMANTLE-CARD` |
 
 ### `Commands/10_Auto2DProjector/13_RGBToLayer/13f_R2L_Hooks_Commands.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `A2D-STAGE-R2L` | L1040 | — |
-| `A2S-R2L` | L1210 | Alias for `A2D-STAGE-R2L` |
-| `RGB2LAYER` | L1216 | — |
-| `R2L` | L1855 | Alias for `RGB2LAYER` |
+| `A2D-STAGE-R2L` | L1049 | — |
+| `A2S-R2L` | L1219 | Alias for `A2D-STAGE-R2L` |
+| `RGB2LAYER` | L1225 | — |
+| `R2L` | L1864 | Alias for `RGB2LAYER` |
 
 ### `Commands/10_Auto2DProjector/14_A2D_Stage_Settings_MText.lsp`
 
@@ -342,11 +362,11 @@
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `A2D-CLEAN` | L466 | — |
-| `A2CLEAN` | L860 | Alias for `A2D-CLEAN` |
-| `A2D-CLIENT-CLEAN` | L861 | Alias for `A2D-CLEAN` |
-| `HATCH2LAYER` | L869 | — |
-| `H2L` | L933 | Alias for `HATCH2LAYER` |
+| `A2D-CLEAN` | L469 | — |
+| `A2CLEAN` | L884 | Alias for `A2D-CLEAN` |
+| `A2D-CLIENT-CLEAN` | L885 | Alias for `A2D-CLEAN` |
+| `HATCH2LAYER` | L893 | — |
+| `H2L` | L957 | Alias for `HATCH2LAYER` |
 
 ### `Commands/11_PolyConverter.lsp`
 
@@ -393,20 +413,20 @@
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `SC2D-RELOAD` | L400 | — |
+| `SC2D-RELOAD` | L498 | — |
 
 ### `Commands/14_SolidCraftA2DProjectorLink/02_SCA2D_Schema_Translator.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `SC2D-INSPECT-SC` | L318 | — |
+| `SC2D-INSPECT-SC` | L322 | — |
 
 ### `Commands/14_SolidCraftA2DProjectorLink/04_SCA2D_Stage_Cards.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `SC2D-CARDS-DEMO` | L1156 | — |
-| `SC2D-CARDS-VALIDATE` | L1225 | Parses, validates & re-beautifies all staged SCA2D MText cards (preserving SC_LINK!) |
+| `SC2D-CARDS-DEMO` | L1239 | — |
+| `SC2D-CARDS-VALIDATE` | L1309 | Parses, validates & re-beautifies all staged SCA2D MText cards (preserving SC_LINK!) |
 
 ### `Commands/14_SolidCraftA2DProjectorLink/05_SCA2D_Stage_Gizmos.lsp`
 
@@ -419,30 +439,30 @@
 | Command | Line | Description |
 | :--- | ---: | :--- |
 | `SC2D-RECOVER` | L102 | — |
-| `SC2D-STAGE` | L522 | — |
-| `SC2D-STAGE-NEW` | L523 | — |
-| `SC2D-SYNC` | L531 | — |
-| `SC2D-STAGE-ADD-SEC` | L660 | — |
-| `SC2D-STAGE-ADD-DET` | L724 | — |
-| `SC2D-STAGE-ADD-VIEW` | L772 | — |
-| `SC2D-STAGE-FLIP-SEC` | L817 | — |
-| `SC2D-STAGE-SET-ORIGIN` | L881 | Option [2DGridOnly]: Shifts only the 2D Canonical Grid & Dock in-place without moving 3D model. |
-| `SC2D-TREE` | L1109 | — |
-| `SC2D-STAGE-CLEAR` | L1126 | — |
-| `SC2D-INFO` | L1159 | Diagnostic Inspector Command: SC2D-INFO (Alias: S2INF) |
+| `SC2D-STAGE` | L542 | — |
+| `SC2D-STAGE-NEW` | L543 | — |
+| `SC2D-SYNC` | L551 | — |
+| `SC2D-STAGE-ADD-SEC` | L690 | — |
+| `SC2D-STAGE-ADD-DET` | L754 | — |
+| `SC2D-STAGE-ADD-VIEW` | L802 | — |
+| `SC2D-STAGE-FLIP-SEC` | L847 | — |
+| `SC2D-STAGE-SET-ORIGIN` | L911 | Option [2DGridOnly]: Shifts only the 2D Canonical Grid & Dock in-place without moving 3D model. |
+| `SC2D-TREE` | L1139 | — |
+| `SC2D-STAGE-CLEAR` | L1156 | — |
+| `SC2D-INFO` | L1189 | Diagnostic Inspector Command: SC2D-INFO (Alias: S2INF) |
 
 ### `Commands/14_SolidCraftA2DProjectorLink/07_SCA2D_Projection_Engine.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `SC2D-PROJ` | L1364 | Standalone 1:1 Native Projection Command (SC2D-PROJ) |
+| `SC2D-PROJ` | L1892 | Standalone 1:1 Native Projection Command (SC2D-PROJ) |
 
 ### `Commands/14_SolidCraftA2DProjectorLink/08_SCA2D_Section_Detail_Engine.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `SC2D-SECT` | L538 | — |
-| `SC2D-DET` | L588 | — |
+| `SC2D-SECT` | L555 | — |
+| `SC2D-DET` | L605 | — |
 
 ### `Commands/14_SolidCraftA2DProjectorLink/09_SCA2D_Annotation_Tables.lsp`
 
@@ -462,21 +482,28 @@
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `SC2D-BUILD` | L926 | — |
-| `SC2D-REBUILD` | L927 | — |
+| `SC2D-BUILD` | L970 | — |
+| `SC2D-REBUILD` | L971 | — |
+
+### `Commands/14_SolidCraftA2DProjectorLink/12_SCA2D_Material_Mapper.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `SC2D-MAT` | L1001 | — |
 
 ### `Commands/14_SolidCraftA2DProjectorLink/12_SCA2D_UI_Controller.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `SC2D` | L459 | — |
+| `SC2D` | L501 | — |
 
 ### `Commands/14_SolidCraftA2DProjectorLink/13_SCA2D_Client_Clean.lsp`
 
 | Command | Line | Description |
 | :--- | ---: | :--- |
-| `SC2D-CLEAN` | L385 | — |
-| `SC2D-CLIENT-CLEAN` | L395 | Alias for `SC2D-CLEAN` |
+| `SC2D-CLEAN` | L388 | — |
+| `SC2D-CLIENT-CLEAN` | L398 | Alias for `SC2D-CLEAN` |
+| `SC2D-H2L` | L476 | — |
 
 ### `Core/00_Init.lsp`
 
@@ -645,11 +672,13 @@
 | `S2BR` | L183 | Full clean rebuild bypassing view fingerprint cache |
 | `S2SYNC` | L184 | Cached re-export .sc & 3-way user-edits-win merge into 5 cards |
 | `S2D` | L185 | Re-open 2-way DCL synced with live 5 MText cards |
-| `S2TREE` | L186 | Apply Card 5 Component Browser VIS/OPAC live to 3D preview |
-| `S2INF` | L187 | Inspect staged assembly link, cache status, cards & gizmos |
-| `S2CLEAN` | L188 | Zero-trace client-delivery cleaner (strips SCA2D artifacts & XRecords) |
-| `S2REC` | L189 | Blackboard sysvar & SCA2D_TEMP_DEBRIS crash recovery |
-| `S2RELOAD` | L190 | Hot-reload 14_SolidCraftA2DProjectorLink modules & schemas |
+| `S2M` | L186 | Interactive Material, Layer & Hatch Mapper (manual + auto + slider + pick) |
+| `S2H2L` | L187 | Collect explicit color-8 section hatches onto layer "Hatch" (legacy H2L) |
+| `S2TREE` | L188 | Apply Card 5 Component Browser VIS/OPAC live to 3D preview |
+| `S2INF` | L189 | Inspect staged assembly link, cache status, cards & gizmos |
+| `S2CLEAN` | L190 | Zero-trace client-delivery cleaner (strips SCA2D artifacts & XRecords) |
+| `S2REC` | L191 | Blackboard sysvar & SCA2D_TEMP_DEBRIS crash recovery |
+| `S2RELOAD` | L192 | Hot-reload 14_SolidCraftA2DProjectorLink modules & schemas |
 
 ---
 
@@ -664,13 +693,15 @@
 
 | LISP Function | Source Module | Line |
 | :--- | :--- | ---: |
-| `CadSetup:A2dFilterValidSolids` | `DotNet/DotNet_A2dEngine.cs` | L65 |
-| `CadSetup:A2dSectionSlice` | `DotNet/DotNet_A2dEngine.cs` | L102 |
-| `CadSetup:A2dColorizeSolprof` | `DotNet/DotNet_A2dEngine.cs` | L261 |
-| `CadSetup:A2dBuildElevFill` | `DotNet/DotNet_A2dEngine.cs` | L407 |
-| `CadSetup:A2dTagTempDebris` | `DotNet/DotNet_A2dEngine.cs` | L616 |
-| `CadSetup:A2dSweepTempDebris` | `DotNet/DotNet_A2dEngine.cs` | L643 |
-| `CadSetup:A2dHatchFromRegion` | `DotNet/DotNet_A2dEngine.cs` | L756 |
+| `CadSetup:A2dFilterValidSolids` | `DotNet/DotNet_A2dEngine.cs` | L73 |
+| `CadSetup:A2dSectionSlice` | `DotNet/DotNet_A2dEngine.cs` | L110 |
+| `CadSetup:A2dColorizeSolprof` | `DotNet/DotNet_A2dEngine.cs` | L269 |
+| `CadSetup:A2dBuildElevFill` | `DotNet/DotNet_A2dEngine.cs` | L415 |
+| `CadSetup:A2dTagTempDebris` | `DotNet/DotNet_A2dEngine.cs` | L624 |
+| `CadSetup:A2dSweepTempDebris` | `DotNet/DotNet_A2dEngine.cs` | L651 |
+| `CadSetup:A2dHatchFromRegion` | `DotNet/DotNet_A2dEngine.cs` | L764 |
+| `CadSetup:A2dInspectBlockChildren` | `DotNet/DotNet_A2dEngine.cs` | L2187 |
+| `CadSetup:A2dHashBlockDef` | `DotNet/DotNet_A2dEngine.cs` | L2289 |
 | `CadSetup:NetRefIbEnter` | `DotNet/DotNet_IsolateBlock.cs` | L2508 |
 | `CadSetup:NetRefIbBeforeClose` | `DotNet/DotNet_IsolateBlock.cs` | L2517 |
 | `CadSetup:NetRefIbResolvePending` | `DotNet/DotNet_IsolateBlock.cs` | L2526 |
@@ -708,25 +739,25 @@
 | `CadSetup:ScA2dReadDrawing` | `DotNet/DotNet_ScA2dBridge.cs` | L248 |
 | `CadSetup:ScA2dReadComponentTree` | `DotNet/DotNet_ScA2dBridge.cs` | L576 |
 | `CadSetup:ScA2dReadMaterials` | `DotNet/DotNet_ScA2dBridge.cs` | L715 |
-| `CadSetup:ScA2dReadCadMaterials` | `DotNet/DotNet_ScA2dBridge.cs` | L831 |
-| `CadSetup:ScA2dReadBom` | `DotNet/DotNet_ScA2dBridge.cs` | L938 |
-| `CadSetup:ScA2dFormatBundleInfo` | `DotNet/DotNet_ScA2dBridge.cs` | L1009 |
-| `CadSetup:ScA2dExportBundle` | `DotNet/DotNet_ScA2dBridge.cs` | L1082 |
-| `CadSetup:ScA2dReadSceneAnchors` | `DotNet/DotNet_ScA2dBridge.cs` | L1618 |
-| `CadSetup:ScA2dReadSheetNotes` | `DotNet/DotNet_ScA2dBridge.cs` | L1871 |
-| `CadSetup:ScA2dImportOrReplaceStep` | `DotNet/DotNet_ScA2dBridge.cs` | L1974 |
-| `CadSetup:ScA2dApplyTreePreview` | `DotNet/DotNet_ScA2dBridge.cs` | L2035 |
-| `CadSetup:ScA2dBuildTable` | `DotNet/DotNet_ScA2dBridge.cs` | L2171 |
-| `CadSetup:ScA2dReadXrec` | `DotNet/DotNet_ScA2dBridge.cs` | L2260 |
-| `CadSetup:ScA2dWriteXrec` | `DotNet/DotNet_ScA2dBridge.cs` | L2305 |
+| `CadSetup:ScA2dReadCadMaterials` | `DotNet/DotNet_ScA2dBridge.cs` | L866 |
+| `CadSetup:ScA2dReadBom` | `DotNet/DotNet_ScA2dBridge.cs` | L1016 |
+| `CadSetup:ScA2dFormatBundleInfo` | `DotNet/DotNet_ScA2dBridge.cs` | L1087 |
+| `CadSetup:ScA2dExportBundle` | `DotNet/DotNet_ScA2dBridge.cs` | L1160 |
+| `CadSetup:ScA2dReadSceneAnchors` | `DotNet/DotNet_ScA2dBridge.cs` | L1696 |
+| `CadSetup:ScA2dReadSheetNotes` | `DotNet/DotNet_ScA2dBridge.cs` | L1949 |
+| `CadSetup:ScA2dImportOrReplaceStep` | `DotNet/DotNet_ScA2dBridge.cs` | L2052 |
+| `CadSetup:ScA2dApplyTreePreview` | `DotNet/DotNet_ScA2dBridge.cs` | L2113 |
+| `CadSetup:ScA2dBuildTable` | `DotNet/DotNet_ScA2dBridge.cs` | L2249 |
+| `CadSetup:ScA2dReadXrec` | `DotNet/DotNet_ScA2dBridge.cs` | L2338 |
+| `CadSetup:ScA2dWriteXrec` | `DotNet/DotNet_ScA2dBridge.cs` | L2383 |
 | `CadSetup:ScA2dFilterValidSolids` | `DotNet/DotNet_ScA2dEngine.cs` | L71 |
 | `CadSetup:ScA2dDecomposeSolids` | `DotNet/DotNet_ScA2dEngine.cs` | L129 |
 | `CadSetup:ScA2dSectionSlice` | `DotNet/DotNet_ScA2dEngine.cs` | L375 |
 | `CadSetup:ScA2dColorizeSolprof` | `DotNet/DotNet_ScA2dEngine.cs` | L529 |
 | `CadSetup:ScA2dBuildElevFill` | `DotNet/DotNet_ScA2dEngine.cs` | L673 |
 | `CadSetup:ScA2dHatchFromRegion` | `DotNet/DotNet_ScA2dEngine.cs` | L870 |
-| `CadSetup:ScA2dTagDebris` | `DotNet/DotNet_ScA2dEngine.cs` | L1040 |
-| `CadSetup:ScA2dSweepDebris` | `DotNet/DotNet_ScA2dEngine.cs` | L1067 |
+| `CadSetup:ScA2dTagDebris` | `DotNet/DotNet_ScA2dEngine.cs` | L1047 |
+| `CadSetup:ScA2dSweepDebris` | `DotNet/DotNet_ScA2dEngine.cs` | L1074 |
 | `CadSetup:ScSetCliPath` | `DotNet/DotNet_SolidCraftLink.cs` | L73 |
 | `CadSetup:ScSetScriptPath` | `DotNet/DotNet_SolidCraftLink.cs` | L87 |
 | `CadSetup:ScPickFile` | `DotNet/DotNet_SolidCraftLink.cs` | L104 |

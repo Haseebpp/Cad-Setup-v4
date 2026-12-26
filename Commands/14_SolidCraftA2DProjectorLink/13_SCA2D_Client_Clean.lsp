@@ -21,6 +21,8 @@
   '("SCA2D_LINK"
     "SCA2D_SYNC_BASE"
     "SCA2D_CARD_META"
+    "SCA2D_CARD3_PROPS"
+    "SCA2D_SC_VIEWMAP"
     "SCA2D_STAGE_META"
     "SCA2D_STAGE_ORIGIN"
     "SCA2D_ZONE_META"
@@ -33,6 +35,7 @@
 
 (setq *SCCLN-XDATA-APPS*
   '("SCA2D_R2L_ORIG_RGB"
+    "SCA2D_R2L_REG_ROLE"
     "SCA2D_R2L_GEN_HATCH"))
 
 ;;; ----------------------------------------------------------------------------
@@ -394,7 +397,121 @@
 
 (defun c:SC2D-CLIENT-CLEAN () (c:SC2D-CLEAN))
 
+;;; ----------------------------------------------------------------------------
+;;; SECTION 3: COLOR-8 HATCH COLLECTOR (SC2D-H2L / S2H2L — Legacy H2L Parity!)
+;;;   Collects explicit ACI-8 section hatches across Model Space, Paper Space &
+;;;   all non-Xref Block definitions onto layer "Hatch" (ByLayer, sent to back),
+;;;   leaving ByLayer Elevation SOLID fills untouched on their material layers!
+;;; ----------------------------------------------------------------------------
+(defun sccln:is-explicit-color8-hatch-p (vlaObj / en ed c62)
+  (and (sca2d:live-vla-p vlaObj)
+       (= (strcase (vla-get-ObjectName vlaObj)) "ACDBHATCH")
+       (setq en (vl-catch-all-apply 'vlax-vla-object->ename (list vlaObj)))
+       (not (vl-catch-all-error-p en))
+       (setq ed (entget en))
+       (null (assoc 420 ed))
+       (setq c62 (cdr (assoc 62 ed)))
+       (= c62 8))
+)
+
+(defun sccln:collect-color8-hatches (doc / layers layObj blocks btr movedList totalMoved contCnt ent)
+  (setq totalMoved 0 contCnt 0
+        layers     (vla-get-Layers doc))
+  ;; Ensure layer "Hatch" exists (ACI 8, Continuous, LW 5 = 0.05mm, Plottable)
+  (if (null (tblsearch "LAYER" "Hatch"))
+    (progn
+      (setq layObj (vl-catch-all-apply 'vla-Add (list layers "Hatch")))
+      (if (sca2d:live-vla-p layObj)
+        (progn
+          (vl-catch-all-apply 'vla-put-Color      (list layObj 8))
+          (vl-catch-all-apply 'vla-put-Linetype   (list layObj "Continuous"))
+          (vl-catch-all-apply 'vla-put-Lineweight (list layObj 5))
+          (vl-catch-all-apply 'vla-put-Plottable  (list layObj :vlax-true))
+        )
+      )
+    )
+    (progn
+      (setq layObj (vl-catch-all-apply 'vla-Item (list layers "Hatch")))
+      (if (sca2d:live-vla-p layObj)
+        (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false))
+      )
+    )
+  )
+
+  (setq blocks (vla-get-Blocks doc))
+  (vlax-for btr blocks
+    (if (and (sca2d:live-vla-p btr) (= (vla-get-IsXRef btr) :vlax-false))
+      (progn
+        (setq movedList nil)
+        (vlax-for ent btr
+          (if (sccln:is-explicit-color8-hatch-p ent)
+            (progn
+              (vl-catch-all-apply 'vla-put-Layer (list ent "Hatch"))
+              (if (fboundp 'scproj:r2l-set-color-bylayer)
+                (scproj:r2l-set-color-bylayer ent)
+                (vl-catch-all-apply 'vla-put-Color (list ent 256))
+              )
+              (vl-catch-all-apply 'vla-put-Linetype   (list ent "ByLayer"))
+              (vl-catch-all-apply 'vla-put-Lineweight (list ent -1))
+              (vl-catch-all-apply 'vlax-put-property  (list ent 'EntityTransparency "ByLayer"))
+              (setq movedList  (cons ent movedList)
+                    totalMoved (1+ totalMoved))
+            )
+          )
+        )
+        (if movedList
+          (progn
+            (setq contCnt (1+ contCnt))
+            (if (fboundp 'scproj:set-draw-order)
+              (scproj:set-draw-order btr movedList nil)
+            )
+          )
+        )
+      )
+    )
+  )
+  (list totalMoved contCnt)
+)
+
+(defun c:SC2D-H2L ( / *error* doc oldCmd lockedLayers res nMoved nCont)
+  (setq doc          (vla-get-ActiveDocument (vlax-get-acad-object))
+        oldCmd       (getvar "CMDECHO")
+        lockedLayers nil)
+  (defun *error* (msg)
+    (if (and (fboundp 'scbuild:restore-layer-locks) lockedLayers)
+      (scbuild:restore-layer-locks doc lockedLayers)
+    )
+    (if oldCmd (vl-catch-all-apply 'setvar (list "CMDECHO" oldCmd)))
+    (if (fboundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
+      (princ (strcat "\n[SC2D-H2L Error]: " msg))
+    )
+    (princ)
+  )
+  (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+  (setvar "CMDECHO" 0)
+  (setq lockedLayers (if (fboundp 'scbuild:unlock-all-layers) (scbuild:unlock-all-layers doc) nil)
+        res          (sccln:collect-color8-hatches doc)
+        nMoved       (nth 0 res)
+        nCont        (nth 1 res))
+  (if (and (fboundp 'scbuild:restore-layer-locks) lockedLayers)
+    (scbuild:restore-layer-locks doc lockedLayers)
+  )
+  (setq lockedLayers nil)
+  (if (> nMoved 0)
+    (vl-catch-all-apply 'vla-Regen (list doc (if (boundp 'acAllViewports) acAllViewports 1)))
+  )
+  (setvar "CMDECHO" oldCmd)
+  (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+  (if (> nMoved 0)
+    (princ (strcat "\n[SC2D-H2L OK] Moved " (itoa nMoved) " explicit color-8 hatch(es) across "
+                   (itoa nCont) " space/block(s) to layer \"Hatch\" (ByLayer, sent to back)."))
+    (princ "\n[SC2D-H2L] No explicit color-8 hatches found in Model Space, Paper Space, or Blocks.")
+  )
+  (princ)
+)
+
 (if (and (boundp '*CadSetup-Debug*) *CadSetup-Debug*)
-  (princ "\n[14_SolidCraftA2DProjectorLink/13_SCA2D_Client_Clean.lsp] Zero-trace Client Cleaner loaded (SC2D-CLEAN).")
+  (princ "\n[14_SolidCraftA2DProjectorLink/13_SCA2D_Client_Clean.lsp] Zero-trace Client Cleaner & SC2D-H2L loaded.")
 )
 (princ)

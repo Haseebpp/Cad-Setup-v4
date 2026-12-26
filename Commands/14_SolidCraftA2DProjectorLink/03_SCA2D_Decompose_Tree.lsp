@@ -8,56 +8,39 @@
 
 ;;; ----------------------------------------------------------------------------
 ;;; SECTION 1: DUAL-MODE REALISTIC LAYER & HATCH MATCHING (SC_RAW | R2L_STUDIO)
+;;;   Delegates CIE Lab + HSV + Keyword Hints + User Library matching to
+;;;   03_SCA2D_Material_Engine.lsp (keeping all legacy wrapper signatures!).
 ;;; ----------------------------------------------------------------------------
 
-;; Match an RGB string "R,G,B" against *CadSetup-Realistic-Layers-Data*
+;; Match an RGB string "R,G,B" (with optional material/component hints)
 ;; Returns full record:
 ;;   (list r2lLayerName aci rgb ltype lwt hatchPat hatchScale hatchAngle distSq)
-(defun sca2d:match-realistic-layer (rgbStr / rgbP r g b best bestDist rec rRgb rr rg rb dr dg db dist rMean)
-  (setq rgbP     (if (fboundp 'sca2d:parse-rgb) (sca2d:parse-rgb rgbStr) nil)
-        best     (list "R-MAT-GENERIC" 7 (if rgbStr rgbStr "180,180,180") "Continuous" 18 "ANSI31" 2.0 0.0 1e18)
-        bestDist 1e18)
-  (if (and rgbP (boundp '*CadSetup-Realistic-Layers-Data*) *CadSetup-Realistic-Layers-Data*)
+(defun sca2d:match-realistic-layer-ex (rgbStr scMatName hintStr / m swRow)
+  (if (fboundp 'scmat:match-material)
     (progn
-      (setq r (float (nth 0 rgbP))
-            g (float (nth 1 rgbP))
-            b (float (nth 2 rgbP)))
-      (foreach rec *CadSetup-Realistic-Layers-Data*
-        (setq rRgb (if (fboundp 'sca2d:parse-rgb) (sca2d:parse-rgb (nth 2 rec)) nil))
-        (if rRgb
-          (progn
-            (setq rr    (float (nth 0 rRgb))
-                  rg    (float (nth 1 rRgb))
-                  rb    (float (nth 2 rRgb))
-                  rMean (* 0.5 (+ r rr))
-                  dr    (- r rr)
-                  dg    (- g rg)
-                  db    (- b rb)
-                  ;; Perceptual redmean color distance (fast CIE Lab approximation)
-                  dist  (+ (* (+ 2.0 (/ rMean 256.0)) dr dr)
-                           (* 4.0 dg dg)
-                           (* (+ 2.0 (/ (- 255.0 rMean) 256.0)) db db)))
-            (if (< dist bestDist)
-              (setq bestDist dist
-                    best (list
-                           (if (= (type (nth 0 rec)) 'STR) (nth 0 rec) "R-MAT-GENERIC")
-                           (if (numberp (nth 1 rec)) (fix (nth 1 rec)) 7)
-                           (if (= (type (nth 2 rec)) 'STR) (nth 2 rec) "180,180,180")
-                           (if (= (type (nth 3 rec)) 'STR) (nth 3 rec) "Continuous")
-                           (if (numberp (nth 4 rec)) (fix (nth 4 rec)) 18)
-                           (if (and (= (type (nth 6 rec)) 'STR) (/= (strcase (nth 6 rec)) "NONE"))
-                             (nth 6 rec)
-                             "ANSI31")
-                           (if (numberp (nth 7 rec)) (float (nth 7 rec)) 2.0)
-                           (if (numberp (nth 8 rec)) (float (nth 8 rec)) 0.0)
-                           dist))
-            )
-          )
-        )
-      )
+      (setq m     (scmat:match-material rgbStr
+                    (if (and scMatName (= (type scMatName) 'STR) (> (strlen scMatName) 0)) (list scMatName) nil)
+                    (if (and hintStr   (= (type hintStr)   'STR) (> (strlen hintStr)   0)) (list hintStr)   nil)
+                    (if (and scMatName (= (type scMatName) 'STR) (> (strlen scMatName) 0)) (list scMatName) nil)
+                    nil nil)
+            swRow (nth 0 m))
+      (list
+        (if (= (type (nth 0 swRow)) 'STR) (nth 0 swRow) "R-MAT-WOOD-PANEL")
+        (if (numberp (nth 1 swRow)) (fix (nth 1 swRow)) 7)
+        (if (= (type (nth 2 swRow)) 'STR) (nth 2 swRow) "180,180,180")
+        (if (= (type (nth 3 swRow)) 'STR) (nth 3 swRow) "CONTINUOUS")
+        (if (numberp (nth 4 swRow)) (fix (nth 4 swRow)) 25)
+        (if (= (type (nth 6 swRow)) 'STR) (nth 6 swRow) "NONE")
+        (if (numberp (nth 7 swRow)) (float (nth 7 swRow)) 1.0)
+        (if (numberp (nth 8 swRow)) (float (nth 8 swRow)) 0.0)
+        (if (numberp (nth 2 m)) (float (nth 2 m)) 0.0))
     )
+    (list "R-MAT-WOOD-PANEL" 32 (if rgbStr rgbStr "180,180,180") "CONTINUOUS" 25 "ANSI31" 5.0 0.0 0.0)
   )
-  best
+)
+
+(defun sca2d:match-realistic-layer (rgbStr)
+  (sca2d:match-realistic-layer-ex rgbStr nil nil)
 )
 
 ;; Backward-compatible hatch matcher returning (list aci hatchPat hatchScale hatchAngle)
@@ -68,14 +51,14 @@
 
 ;; Resolve Card 3 target layer name based on LAYER_NAMING mode:
 ;;   SC_RAW     -> raw sanitized SolidCraft material name
-;;   R2L_STUDIO -> matched Db_RealisticLayers.lsp studio layer (e.g. R-MAT-WOOD-WALNUT)
+;;   R2L_STUDIO -> matched Db_RealisticLayers.lsp / User Library studio layer (e.g. R-MAT-WOOD-SOLID)
 (defun sca2d:resolve-mat-layer-name (rawMatName rgbStr layerNamingMode / mode m)
   (setq mode (strcase (if (and layerNamingMode (= (type layerNamingMode) 'STR))
                         layerNamingMode
                         (if (sca2d:cfg 'layer-naming) (sca2d:cfg 'layer-naming) "SC_RAW"))))
   (if (= mode "R2L_STUDIO")
     (progn
-      (setq m (sca2d:match-realistic-layer rgbStr))
+      (setq m (sca2d:match-realistic-layer-ex rgbStr rawMatName nil))
       (if (and (nth 0 m) (/= (nth 0 m) "R-MAT-GENERIC"))
         (nth 0 m)
         (sca2d:sanitize-layer-name rawMatName)
@@ -86,25 +69,40 @@
 )
 
 ;; Retarget existing Card 3 rows when user switches LAYER_NAMING between SC_RAW & R2L_STUDIO
-(defun sca2d:retarget-card3-layer-naming (card3Rows layerNamingMode / out row scMat rgb newLay)
-  (setq out nil)
+;; Preserves LOCKED rows and allocates unique layer names cleanly!
+(defun sca2d:retarget-card3-layer-naming (card3Rows layerNamingMode /
+                                          out usedNamesU row scMat rgb pre newLay allocNm)
+  (setq out nil usedNamesU nil)
   (foreach row card3Rows
     (if (= (strcase (vl-princ-to-string (cdr (assoc 'action row)))) "LOCKED")
-      (setq out (cons row out))
+      (setq usedNamesU (cons (strcase (cdr (assoc 'layer row))) usedNamesU)
+            out        (cons row out))
       (progn
-        (setq scMat  (vl-princ-to-string (cdr (assoc 'sc-mat row)))
+        (setq scMat  (if (and (assoc 'sc-mat row) (cdr (assoc 'sc-mat row)))
+                       (vl-princ-to-string (cdr (assoc 'sc-mat row)))
+                       (vl-princ-to-string (cdr (assoc 'layer row))))
               rgb    (vl-princ-to-string (cdr (assoc 'rgb row)))
-              newLay (sca2d:resolve-mat-layer-name scMat rgb layerNamingMode)
-              out    (cons (subst (cons 'layer newLay) (assoc 'layer row) row) out))
+              pre    (if (and (assoc 'preset row) (cdr (assoc 'preset row)) (/= (cdr (assoc 'preset row)) ""))
+                       (vl-princ-to-string (cdr (assoc 'preset row)))
+                       nil)
+              newLay (if (and (= (strcase layerNamingMode) "R2L_STUDIO") pre)
+                       pre
+                       (sca2d:resolve-mat-layer-name scMat rgb layerNamingMode))
+              allocNm (if (fboundp 'scmat:allocate-unique-layer)
+                        (scmat:allocate-unique-layer newLay usedNamesU)
+                        newLay)
+              usedNamesU (cons (strcase allocNm) usedNamesU)
+              out    (cons (subst (cons 'layer allocNm) (assoc 'layer row) row) out))
       )
     )
   )
   (reverse out)
 )
 
-;; Seed Card 3 rows from SolidCraft materials & active appearances (explicit mode variant)
-(defun sca2d:seed-materials-from-sc-ex (scPath bundleJsonOrNil layerNamingMode / res rawList item nm rgb m layNm out)
-  (setq out nil)
+;; Seed Card 3 rows from SolidCraft materials & active appearances (using Hybrid CIE Lab + Keyword + User Library!)
+(defun sca2d:seed-materials-from-sc-ex (scPath bundleJsonOrNil layerNamingMode /
+                                        res rawList item nm rgb hintStr m row allocNm usedNamesU out)
+  (setq out nil usedNamesU nil)
   (if (fboundp 'CadSetup:ScA2dReadMaterials)
     (progn
       (setq res (CadSetup:ScA2dReadMaterials
@@ -114,24 +112,17 @@
         (progn
           (setq rawList (cadr res))
           (foreach item rawList
-            (setq nm    (nth 0 item)
-                  rgb   (nth 1 item)
-                  m     (sca2d:match-realistic-layer rgb)
-                  layNm (sca2d:resolve-mat-layer-name nm rgb layerNamingMode)
-                  out   (cons
-                          (list
-                            (cons 'sc-mat    nm)
-                            (cons 'layer     layNm)
-                            (cons 'aci       (nth 1 m))
-                            (cons 'rgb       rgb)
-                            (cons 'ltype     (nth 3 m))
-                            (cons 'lwt       (nth 4 m))
-                            (cons 'hatch-pat (nth 5 m))
-                            (cons 'h-scale   (nth 6 m))
-                            (cons 'h-angle   (nth 7 m))
-                            (cons 'h-transp  "50")
-                            (cons 'action    "SYNC"))
-                          out))
+            (setq nm      (nth 0 item)
+                  rgb     (nth 1 item)
+                  hintStr (if (> (length item) 3) (nth 3 item) "")
+                  m       (scmat:match-material rgb (list nm)
+                            (if (> (strlen hintStr) 0) (list hintStr) nil)
+                            (list nm) nil nil)
+                  row     (scmat:make-card3-row nm rgb layerNamingMode m)
+                  allocNm (scmat:allocate-unique-layer (cdr (assoc 'layer row)) usedNamesU)
+                  usedNamesU (cons (strcase allocNm) usedNamesU)
+                  row     (subst (cons 'layer allocNm) (assoc 'layer row) row)
+                  out     (cons row out))
           )
         )
       )
@@ -144,36 +135,27 @@
   (sca2d:seed-materials-from-sc-ex scPath bundleJsonOrNil (sca2d:cfg 'layer-naming))
 )
 
-;; Seed Card 3 rows from a raw AutoCAD 3D block/STEP import:
-;;   Primary : single-transaction .NET CadSetup:ScA2dReadCadMaterials (zero ByLayer COM crash!)
-;;   Fallback: vl-catch-all-apply guarded LISP walk (only if .NET bridge unavailable)
+;; Seed Card 3 rows from a raw AutoCAD 3D block/STEP import (using Hybrid CIE Lab + Keyword + User Library!)
 (defun sca2d:seed-materials-from-cad-ex (doc blkVlaObj layerNamingMode /
-                                         res item nm rgb m layNm seen out _WalkBtr)
-  (setq out nil)
+                                         res item nm rgb hintStr m row allocNm usedNamesU seen out _WalkBtr)
+  (setq out nil usedNamesU nil)
   ;; 1. Fast, crash-proof .NET single-transaction scan
   (if (and (sca2d:live-vla-p blkVlaObj) (fboundp 'CadSetup:ScA2dReadCadMaterials))
     (progn
       (setq res (vl-catch-all-apply 'CadSetup:ScA2dReadCadMaterials (list (vla-get-Handle blkVlaObj))))
       (if (and (not (vl-catch-all-error-p res)) (listp res) (= (car res) "OK") (listp (cadr res)))
         (foreach item (cadr res)
-          (setq nm    (nth 0 item)
-                rgb   (nth 1 item)
-                m     (sca2d:match-realistic-layer rgb)
-                layNm (sca2d:resolve-mat-layer-name nm rgb layerNamingMode)
-                out   (cons
-                        (list
-                          (cons 'sc-mat    nm)
-                          (cons 'layer     layNm)
-                          (cons 'aci       (nth 1 m))
-                          (cons 'rgb       rgb)
-                          (cons 'ltype     (nth 3 m))
-                          (cons 'lwt       (nth 4 m))
-                          (cons 'hatch-pat (nth 5 m))
-                          (cons 'h-scale   (nth 6 m))
-                          (cons 'h-angle   (nth 7 m))
-                          (cons 'h-transp  "50")
-                          (cons 'action    "SYNC"))
-                        out))
+          (setq nm      (nth 0 item)
+                rgb     (nth 1 item)
+                hintStr (if (> (length item) 3) (nth 3 item) "")
+                m       (scmat:match-material rgb (list nm)
+                          (if (> (strlen hintStr) 0) (list hintStr) nil)
+                          (list nm) nil (list nm))
+                row     (scmat:make-card3-row nm rgb layerNamingMode m)
+                allocNm (scmat:allocate-unique-layer (cdr (assoc 'layer row)) usedNamesU)
+                usedNamesU (cons (strcase allocNm) usedNamesU)
+                row     (subst (cons 'layer allocNm) (assoc 'layer row) row)
+                out     (cons row out))
         )
       )
     )
@@ -184,7 +166,7 @@
            (= (strcase (vla-get-ObjectName blkVlaObj)) "ACDBBLOCKREFERENCE"))
     (progn
       (setq seen nil)
-      (defun _WalkBtr (btrName depth / btr ent oName lay tc rv gv bv r g b rgbStr key matLabel mm lNm)
+      (defun _WalkBtr (btrName depth / btr ent oName lay colRes colSpec rgbInt rgbStr matLabel mm rr aNm)
         (if (<= depth 6)
           (progn
             (setq btr (vl-catch-all-apply 'vla-Item (list (vla-get-Blocks doc) btrName)))
@@ -194,38 +176,23 @@
                 (if (= oName "ACDBBLOCKREFERENCE")
                   (_WalkBtr (vla-get-Name ent) (1+ depth))
                   (progn
-                    (setq lay (vla-get-Layer ent)
-                          tc  (vl-catch-all-apply 'vla-get-TrueColor (list ent))
-                          rv  (if (and tc (not (vl-catch-all-error-p tc))) (vl-catch-all-apply 'vla-get-Red (list tc)) nil)
-                          gv  (if (and tc (not (vl-catch-all-error-p tc))) (vl-catch-all-apply 'vla-get-Green (list tc)) nil)
-                          bv  (if (and tc (not (vl-catch-all-error-p tc))) (vl-catch-all-apply 'vla-get-Blue (list tc)) nil)
-                          r   (if (and (numberp rv) (not (vl-catch-all-error-p rv))) (fix rv) 180)
-                          g   (if (and (numberp gv) (not (vl-catch-all-error-p gv))) (fix gv) 180)
-                          b   (if (and (numberp bv) (not (vl-catch-all-error-p bv))) (fix bv) 180)
-                          rgbStr (strcat (itoa r) "," (itoa g) "," (itoa b))
-                          key (strcat (strcase lay) "|" rgbStr))
-                    (if (not (member key seen))
+                    (setq lay    (vla-get-Layer ent)
+                          colRes (scmat:resolve-entity-rgb doc (vlax-vla-object->ename ent) nil nil nil nil)
+                          colSpec (nth 0 colRes)
+                          rgbInt (if colSpec (nth 1 colSpec) (sca2d:rgb->int 180 180 180))
+                          rgbStr (sca2d:rgb-int->str rgbInt))
+                    (if (not (member rgbInt seen))
                       (progn
-                        (setq seen     (cons key seen)
+                        (setq seen     (cons rgbInt seen)
                               matLabel (if (= (strcase lay) "0")
-                                         (strcat "STEP_RGB_" (itoa r) "_" (itoa g) "_" (itoa b))
+                                         (strcat "STEP_RGB_" (vl-string-translate "," "_" rgbStr))
                                          lay)
-                              mm       (sca2d:match-realistic-layer rgbStr)
-                              lNm      (sca2d:resolve-mat-layer-name matLabel rgbStr layerNamingMode)
-                              out      (cons
-                                         (list
-                                           (cons 'sc-mat    matLabel)
-                                           (cons 'layer     lNm)
-                                           (cons 'aci       (nth 1 mm))
-                                           (cons 'rgb       rgbStr)
-                                           (cons 'ltype     (nth 3 mm))
-                                           (cons 'lwt       (nth 4 mm))
-                                           (cons 'hatch-pat (nth 5 mm))
-                                           (cons 'h-scale   (nth 6 mm))
-                                           (cons 'h-angle   (nth 7 mm))
-                                           (cons 'h-transp  "50")
-                                           (cons 'action    "SYNC"))
-                                         out))
+                              mm       (scmat:match-material rgbStr (list matLabel) nil (list btrName) nil (list lay))
+                              rr       (scmat:make-card3-row matLabel rgbStr layerNamingMode mm)
+                              aNm      (scmat:allocate-unique-layer (cdr (assoc 'layer rr)) usedNamesU)
+                              usedNamesU (cons (strcase aNm) usedNamesU)
+                              rr       (subst (cons 'layer aNm) (assoc 'layer rr) rr)
+                              out      (cons rr out))
                       )
                     )
                   )
@@ -243,6 +210,25 @@
 
 (defun sca2d:seed-materials-from-cad (doc blkVlaObj)
   (sca2d:seed-materials-from-cad-ex doc blkVlaObj (sca2d:cfg 'layer-naming))
+)
+
+;; Seed from BOTH SolidCraft .sc JSON AND the real imported STEP 3D block so every actual STEP RGB is mapped!
+(defun sca2d:seed-materials-from-sc-and-block (doc scPath bundleJsonOrNil blkVlaObj layerNamingMode /
+                                               scRows cadRes cadItems)
+  (setq scRows (sca2d:seed-materials-from-sc-ex scPath bundleJsonOrNil layerNamingMode))
+  (if (and (sca2d:live-vla-p blkVlaObj) (fboundp 'CadSetup:ScA2dReadCadMaterials))
+    (progn
+      (setq cadRes   (vl-catch-all-apply 'CadSetup:ScA2dReadCadMaterials (list (vla-get-Handle blkVlaObj)))
+            cadItems (if (and (not (vl-catch-all-error-p cadRes)) (listp cadRes) (= (car cadRes) "OK"))
+                       (cadr cadRes)
+                       nil))
+      (if cadItems
+        (scmat:correlate-sc-and-step-rows scRows cadItems layerNamingMode)
+        scRows
+      )
+    )
+    scRows
+  )
 )
 
 ;;; ----------------------------------------------------------------------------

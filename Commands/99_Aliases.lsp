@@ -183,6 +183,8 @@
 (defun c:S2BR           () (c:SC2D-REBUILD))                      ; S2BR           -> Full clean rebuild bypassing view fingerprint cache
 (defun c:S2SYNC         () (c:SC2D-SYNC))                         ; S2SYNC         -> Cached re-export .sc & 3-way user-edits-win merge into 5 cards
 (defun c:S2D            () (c:SC2D))                              ; S2D            -> Re-open 2-way DCL synced with live 5 MText cards
+(defun c:S2M            () (c:SC2D-MAT))                          ; S2M            -> Interactive Material, Layer & Hatch Mapper (manual + auto + slider + pick)
+(defun c:S2H2L          () (c:SC2D-H2L))                          ; S2H2L          -> Collect explicit color-8 section hatches onto layer "Hatch" (legacy H2L)
 (defun c:S2TREE         () (c:SC2D-TREE))                         ; S2TREE         -> Apply Card 5 Component Browser VIS/OPAC live to 3D preview
 (defun c:S2INF          () (c:SC2D-INFO))                         ; S2INF          -> Inspect staged assembly link, cache status, cards & gizmos
 (defun c:S2CLEAN        () (c:SC2D-CLEAN))                        ; S2CLEAN        -> Zero-trace client-delivery cleaner (strips SCA2D artifacts & XRecords)

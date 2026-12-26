@@ -227,6 +227,7 @@ $requiredPaths = @(
     'Commands\10_Auto2DProjector\Config\A2D_PaperSizes.lsp',
     'Commands\10_Auto2DProjector\Config\A2D_Settings.lsp',
     'Commands\10_Auto2DProjector\Config\A2D_Stage.lsp',
+    'Commands\10_Auto2DProjector\Schemas\A2D_MasterCache_Schema.lsp',
     'Commands\10_Auto2DProjector\Schemas\A2D_R2L_Schema.lsp',
     'Commands\10_Auto2DProjector\Schemas\A2D_Settings_Schema.lsp',
     'Commands\10_Auto2DProjector\Schemas\A2D_StageCard_Schema.lsp',
@@ -235,12 +236,14 @@ $requiredPaths = @(
     'Commands\14_SolidCraftA2DProjectorLink\Config\SCA2D_Layers.lsp',
     'Commands\14_SolidCraftA2DProjectorLink\Config\SCA2D_PaperSizes.lsp',
     'Commands\14_SolidCraftA2DProjectorLink\Config\SCA2D_Settings.lsp',
+    'Commands\14_SolidCraftA2DProjectorLink\Config\SCA2D_UserMaterials.lsp',
     'Commands\14_SolidCraftA2DProjectorLink\Config\sc_bundle_recipe.json',
     'Commands\14_SolidCraftA2DProjectorLink\Schemas\SCA2D_Cards_Schema.lsp',
     'Commands\14_SolidCraftA2DProjectorLink\Schemas\SCA2D_Drawing_Schema.lsp',
     'Commands\14_SolidCraftA2DProjectorLink\Schemas\SCA2D_MaterialHatch_Schema.lsp',
     'Commands\14_SolidCraftA2DProjectorLink\Schemas\SCA2D_TreeOutliner_Schema.lsp',
     'Commands\14_SolidCraftA2DProjectorLink\Scripts\Export-ScA2dBundle.ps1',
+    'Commands\14_SolidCraftA2DProjectorLink\UI\SCA2D_MaterialMapper.dcl',
     'Commands\14_SolidCraftA2DProjectorLink\UI\SolidCraftA2D.dcl'
 )
 $missingRes = 0

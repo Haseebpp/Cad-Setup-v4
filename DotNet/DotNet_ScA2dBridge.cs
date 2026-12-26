@@ -729,7 +729,7 @@ public class ScA2dBridgeCommands
             }
         }
 
-        var items = new List<(string name, string rgb, int count)>();
+        var items = new List<(string name, string rgb, int count, string hints)>();
         var seen  = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         try
@@ -737,37 +737,60 @@ public class ScA2dBridgeCommands
             if (!string.IsNullOrWhiteSpace(bundlePath) && File.Exists(bundlePath))
             {
                 using var jdoc = JsonDocument.Parse(File.ReadAllText(bundlePath, Encoding.UTF8));
-                if (jdoc.RootElement.TryGetProperty("data", out var data) &&
-                    data.TryGetProperty("appearances", out var appObj) &&
-                    appObj.ValueKind == JsonValueKind.Object &&
-                    appObj.TryGetProperty("in_design", out var inDes) &&
-                    inDes.ValueKind == JsonValueKind.Array)
+                if (jdoc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
                 {
-                    int idx = 0;
-                    foreach (var a in inDes.EnumerateArray())
+                    if (data.TryGetProperty("appearances", out var appObj) &&
+                        appObj.ValueKind == JsonValueKind.Object &&
+                        appObj.TryGetProperty("in_design", out var inDes) &&
+                        inDes.ValueKind == JsonValueKind.Array)
                     {
-                        idx++;
-                        string rawName = GetStr(a, "name");
-                        string hex = GetStr(a, "color");
-                        if (string.IsNullOrWhiteSpace(hex) && a.TryGetProperty("look", out var lk)) hex = GetStr(lk, "color");
-                        string rgb = HexToRgbString(hex, "200,200,200");
-                        int cnt = CountPropArray(a, "bodies") + CountPropArray(a, "material_bodies") +
-                                  CountPropArray(a, "imported_bodies") + CountPropArray(a, "components");
-                        if (cnt <= 0) cnt = 1;
-
-                        string label = rawName;
-                        if (string.IsNullOrWhiteSpace(label) || label.Equals("Custom", StringComparison.OrdinalIgnoreCase))
+                        int idx = 0;
+                        foreach (var a in inDes.EnumerateArray())
                         {
+                            idx++;
+                            string rawName = GetStr(a, "name");
+                            string hex = GetStr(a, "color");
+                            if (string.IsNullOrWhiteSpace(hex) && a.TryGetProperty("look", out var lk)) hex = GetStr(lk, "color");
+                            string rgb = HexToRgbString(hex, "200,200,200");
+                            int cnt = CountPropArray(a, "bodies") + CountPropArray(a, "material_bodies") +
+                                      CountPropArray(a, "imported_bodies") + CountPropArray(a, "components");
+                            if (cnt <= 0) cnt = 1;
+
                             string firstRef = FirstArrayString(a, "components");
                             if (string.IsNullOrWhiteSpace(firstRef)) firstRef = FirstArrayString(a, "bodies");
                             if (string.IsNullOrWhiteSpace(firstRef)) firstRef = FirstArrayString(a, "imported_bodies");
-                            string hexTag = string.IsNullOrWhiteSpace(hex) ? $"#{idx}" : hex.TrimStart('#').ToUpperInvariant();
-                            label = !string.IsNullOrWhiteSpace(firstRef) ? $"{firstRef}_{hexTag}" : $"SC_Color_{hexTag}";
+
+                            string label = rawName;
+                            if (string.IsNullOrWhiteSpace(label) || label.Equals("Custom", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string hexTag = string.IsNullOrWhiteSpace(hex) ? $"#{idx}" : hex.TrimStart('#').ToUpperInvariant();
+                                label = !string.IsNullOrWhiteSpace(firstRef) ? $"{firstRef}_{hexTag}" : $"SC_Color_{hexTag}";
+                            }
+                            string uniq = label;
+                            int suffix = 2;
+                            while (!seen.Add(uniq)) uniq = $"{label}_{suffix++}";
+                            items.Add((uniq, rgb, cnt, firstRef ?? ""));
                         }
-                        string uniq = label;
-                        int suffix = 2;
-                        while (!seen.Add(uniq)) uniq = $"{label}_{suffix++}";
-                        items.Add((uniq, rgb, cnt));
+                    }
+
+                    // Fallback to data.materials when appearances.in_design is absent/empty
+                    if (items.Count == 0 && data.TryGetProperty("materials", out var matsObj))
+                    {
+                        JsonElement matArr = default;
+                        if (matsObj.ValueKind == JsonValueKind.Array) matArr = matsObj;
+                        else if (matsObj.ValueKind == JsonValueKind.Object && matsObj.TryGetProperty("in_design", out var mid) && mid.ValueKind == JsonValueKind.Array)
+                            matArr = mid;
+                        if (matArr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var m in matArr.EnumerateArray())
+                            {
+                                string nm = GetStr(m, "name");
+                                if (string.IsNullOrWhiteSpace(nm)) continue;
+                                string hex = GetStr(m, "color");
+                                string rgb = HexToRgbString(hex, "190,190,190");
+                                if (seen.Add(nm)) items.Add((nm, rgb, 1, GetStr(m, "category")));
+                            }
+                        }
                     }
                 }
             }
@@ -788,7 +811,18 @@ public class ScA2dBridgeCommands
                             if (string.IsNullOrWhiteSpace(nm)) nm = prop.Name;
                             string hex = GetStr(prop.Value, "color");
                             string rgb = HexToRgbString(hex, "190,190,190");
-                            if (seen.Add(nm)) items.Add((nm, rgb, 1));
+                            if (seen.Add(nm)) items.Add((nm, rgb, 1, ""));
+                        }
+                    }
+                    if (items.Count == 0 && jdoc.RootElement.TryGetProperty("materials", out var mats) && mats.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var prop in mats.EnumerateObject())
+                        {
+                            string nm = GetStr(prop.Value, "name");
+                            if (string.IsNullOrWhiteSpace(nm)) nm = prop.Name;
+                            string hex = GetStr(prop.Value, "color");
+                            string rgb = HexToRgbString(hex, "190,190,190");
+                            if (seen.Add(nm)) items.Add((nm, rgb, 1, ""));
                         }
                     }
                 }
@@ -809,6 +843,7 @@ public class ScA2dBridgeCommands
                     rb.Add(new TypedValue((int)LispDataType.Text, it.name));
                     rb.Add(new TypedValue((int)LispDataType.Text, it.rgb));
                     rb.Add(new TypedValue((int)LispDataType.Int32, it.count));
+                    rb.Add(new TypedValue((int)LispDataType.Text, it.hints));
                     rb.Add(new TypedValue((int)LispDataType.ListEnd));
                 }
                 rb.Add(new TypedValue((int)LispDataType.ListEnd));
@@ -839,12 +874,56 @@ public class ScA2dBridgeCommands
 
         try
         {
-            var groups = new Dictionary<string, (string name, string rgb, int count)>(StringComparer.OrdinalIgnoreCase);
+            // Group strictly by exact RGB so two components sharing the same RGB never create duplicate RGB rows!
+            var groups = new Dictionary<string, (string name, string rgb, int count, string hints)>(StringComparer.OrdinalIgnoreCase);
             var visiting = new HashSet<ObjectId>();
             var db = doc.Database;
 
+            static string CleanRenderMat(string? m)
+            {
+                if (string.IsNullOrWhiteSpace(m)) return "";
+                string u = m.Trim().ToUpperInvariant();
+                if (u is "BYLAYER" or "BYBLOCK" or "GLOBAL" or "STANDARD" or "DEFAULT") return "";
+                return m.Trim();
+            }
+
             using var tr = db.TransactionManager.StartTransaction();
             var lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+
+            void RecordSolid(Entity ent, string parentComp, Color effCol)
+            {
+                string rgb = ColorToRgbString(effCol);
+                string lay = ent.Layer ?? "0";
+                string rMat = CleanRenderMat(ent.Material);
+                if (string.IsNullOrEmpty(rMat) && !string.IsNullOrEmpty(lay) && lt.Has(lay))
+                {
+                    try
+                    {
+                        var ltr = (LayerTableRecord)tr.GetObject(lt[lay], OpenMode.ForRead);
+                        if (!ltr.MaterialId.IsNull && tr.GetObject(ltr.MaterialId, OpenMode.ForRead, false) is Material mObj)
+                            rMat = CleanRenderMat(mObj.Name);
+                    }
+                    catch { }
+                }
+                string label = !string.IsNullOrWhiteSpace(rMat)
+                    ? rMat
+                    : ((!string.IsNullOrWhiteSpace(lay) && !lay.Equals("0", StringComparison.OrdinalIgnoreCase))
+                        ? lay
+                        : (!string.IsNullOrWhiteSpace(parentComp) ? parentComp : $"CAD_{rgb.Replace(',', '_')}"));
+                string hintTok = !string.IsNullOrWhiteSpace(rMat) ? rMat : (!string.IsNullOrWhiteSpace(parentComp) ? parentComp : lay);
+
+                if (groups.TryGetValue(rgb, out var cur))
+                {
+                    string h = cur.hints;
+                    if (!string.IsNullOrWhiteSpace(hintTok) && !h.Contains(hintTok, StringComparison.OrdinalIgnoreCase) && h.Length < 120)
+                        h = string.IsNullOrEmpty(h) ? hintTok : $"{h} {hintTok}";
+                    groups[rgb] = (cur.name, cur.rgb, cur.count + 1, h);
+                }
+                else
+                {
+                    groups[rgb] = (label, rgb, 1, hintTok ?? "");
+                }
+            }
 
             void WalkBtr(ObjectId btrId, string parentComp, Color inheritedColor, int depth)
             {
@@ -867,16 +946,7 @@ public class ScA2dBridgeCommands
                         }
                         else if (ent is Solid3d || ent is Body || ent is Autodesk.AutoCAD.DatabaseServices.Surface)
                         {
-                            string rgb = ColorToRgbString(effCol);
-                            string lay = ent.Layer ?? "0";
-                            string label = (!string.IsNullOrWhiteSpace(lay) && !lay.Equals("0", StringComparison.OrdinalIgnoreCase))
-                                ? lay
-                                : (!string.IsNullOrWhiteSpace(parentComp) ? $"{parentComp}_{rgb.Replace(',', '_')}" : $"CAD_{rgb.Replace(',', '_')}");
-                            string key = $"{label}|{rgb}";
-                            if (groups.TryGetValue(key, out var cur))
-                                groups[key] = (cur.name, cur.rgb, cur.count + 1);
-                            else
-                                groups[key] = (label, rgb, 1);
+                            RecordSolid(ent, parentComp, effCol);
                         }
                     }
                 }
@@ -886,13 +956,20 @@ public class ScA2dBridgeCommands
                 }
             }
 
-            if (tr.GetObject(rootId, OpenMode.ForRead, false) is BlockReference rootBr)
+            var rootObj = tr.GetObject(rootId, OpenMode.ForRead, false);
+            if (rootObj is BlockReference rootBr)
             {
                 Color rootCol = ResolveEntityColor(lt, tr, rootBr, Color.FromRgb(180, 180, 180));
                 string rootNm = "";
                 if (tr.GetObject(rootBr.BlockTableRecord, OpenMode.ForRead, false) is BlockTableRecord rbtr)
                     rootNm = rbtr.Name;
                 WalkBtr(rootBr.BlockTableRecord, rootNm, rootCol, 0);
+            }
+            else if (rootObj is Solid3d || rootObj is Body || rootObj is Autodesk.AutoCAD.DatabaseServices.Surface)
+            {
+                var rootEnt = (Entity)rootObj;
+                Color rootCol = ResolveEntityColor(lt, tr, rootEnt, Color.FromRgb(180, 180, 180));
+                RecordSolid(rootEnt, "", rootCol);
             }
             tr.Commit();
 
@@ -917,6 +994,7 @@ public class ScA2dBridgeCommands
                     rb.Add(new TypedValue((int)LispDataType.Text, nm));
                     rb.Add(new TypedValue((int)LispDataType.Text, it.rgb));
                     rb.Add(new TypedValue((int)LispDataType.Int32, it.count));
+                    rb.Add(new TypedValue((int)LispDataType.Text, it.hints));
                     rb.Add(new TypedValue((int)LispDataType.ListEnd));
                 }
                 rb.Add(new TypedValue((int)LispDataType.ListEnd));

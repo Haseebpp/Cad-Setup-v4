@@ -37,6 +37,7 @@
         mergedCfg (sca2d:merge-cfg *SCA2D-CFG* (append c1Kv c3Kv c4Kv)))
 
   (list
+    (cons 'owner-handle ownerHandle)
     (cons 'drawing-name rawName)
     (cons 'link-banner  linkBan)
     (cons 'merged-cfg   mergedCfg)
@@ -44,7 +45,9 @@
     (cons 'card1-rows   (if p1 (nth 1 p1) nil))
     (cons 'card2-rows   (if p2 (nth 1 p2) nil))
     (cons 'card3-kv     c3Kv)
-    (cons 'card3-rows   (if p3 (nth 1 p3) nil))
+    (cons 'card3-rows   (if (and p3 (fboundp 'scmat:enrich-card3-rows))
+                          (scmat:enrich-card3-rows (nth 1 p3) (scmat:read-card3-props ownerHandle))
+                          (if p3 (nth 1 p3) nil)))
     (cons 'card4-kv     c4Kv)
     (cons 'card5-rows   (if p5 (nth 1 p5) nil)))
 )
@@ -62,7 +65,8 @@
 )
 
 (defun sca2d:ui-show-dialog (isExistingP scPath irData drawingList /
-                             dclPath dclId act curTab curMode curDrawId curScPath curIr curNotice
+                             dclPath dclId act loopP curTab curMode curDrawId curScPath curIr curNotice
+                             doc ownH srcBlk zoneBox viewMap blkList pair b scanEnts mapRes mapRc
                              _FillDrawings _RefreshPreview _LoadStateIntoTiles _ReadTilesIntoIr
                              _OnPickSc _OnSelectDraw _OnModeChange _OnLayModeChange)
   (setq dclPath (sca2d:ui-path "SolidCraftA2D.dcl"))
@@ -121,13 +125,13 @@
            )
           )
           ((= curTab "tab_mats")
-           (set_tile "lbl_preview_hdr" "SC MATERIAL / LAYER        | ACI | RGB         | HATCH    | ACTION")
+           (set_tile "lbl_preview_hdr" "LAYER NAME            | ACI | RGB(S)             | HATCH    | ACT")
            (if curIr
              (foreach r (cdr (assoc 'card3-rows curIr))
                (setq lines
-                 (cons (strcat (sca2d:ui-pad (cdr (assoc 'layer r)) 26) " | "
+                 (cons (strcat (sca2d:ui-pad (cdr (assoc 'layer r)) 21) " | "
                                (sca2d:ui-pad (cdr (assoc 'aci r)) 3) " | "
-                               (sca2d:ui-pad (cdr (assoc 'rgb r)) 11) " | "
+                               (sca2d:ui-pad (cdr (assoc 'rgb r)) 18) " | "
                                (sca2d:ui-pad (cdr (assoc 'hatch-pat r)) 8) " | "
                                (vl-princ-to-string (cdr (assoc 'action r))))
                        lines))
@@ -428,27 +432,65 @@
         )
       )
 
-      (if (not (new_dialog "sca2d_setup" dclId))
-        (progn
-          (unload_dialog dclId)
-          (list 0 curScPath curDrawId curIr)
-        )
-        (progn
-          (_LoadStateIntoTiles)
-          (action_tile "btn_pick_sc"  "(_OnPickSc)")
-          (action_tile "btn_pick_cad" "(_ReadTilesIntoIr) (done_dialog 2)")
-          (action_tile "pop_drawing"  "(_OnSelectDraw $value)")
-          (action_tile "pop_laymode"  "(_OnLayModeChange $value)")
-          (action_tile "rad_mode"     "(_OnModeChange $value)")
-          (action_tile "rad_tab"      "(setq curTab $value) (_RefreshPreview)")
-          (action_tile "btn_sync"     "(_ReadTilesIntoIr) (done_dialog 3)")
-          (action_tile "accept"       "(_ReadTilesIntoIr) (done_dialog 1)")
-          (action_tile "cancel"       "(done_dialog 0)")
-          (setq act (start_dialog))
-          (unload_dialog dclId)
-          (list act curScPath curDrawId curIr)
+      (setq loopP T act 0)
+      (while loopP
+        (if (not (new_dialog "sca2d_setup" dclId))
+          (setq loopP nil act 0)
+          (progn
+            (_LoadStateIntoTiles)
+            (mode_tile "btn_mat_mapper" (if (and curIr (fboundp 'sca2d:mat-open-mapper)) 0 1))
+            (action_tile "btn_pick_sc"    "(_OnPickSc) (mode_tile \"btn_mat_mapper\" (if (and curIr (fboundp 'sca2d:mat-open-mapper)) 0 1))")
+            (action_tile "btn_pick_cad"   "(_ReadTilesIntoIr) (done_dialog 2)")
+            (action_tile "btn_mat_mapper" "(_ReadTilesIntoIr) (done_dialog 4)")
+            (action_tile "pop_drawing"    "(_OnSelectDraw $value)")
+            (action_tile "pop_laymode"    "(_OnLayModeChange $value)")
+            (action_tile "rad_mode"       "(_OnModeChange $value)")
+            (action_tile "rad_tab"        "(setq curTab $value) (_RefreshPreview)")
+            (action_tile "btn_sync"       "(_ReadTilesIntoIr) (done_dialog 3)")
+            (action_tile "accept"         "(_ReadTilesIntoIr) (done_dialog 1)")
+            (action_tile "cancel"         "(done_dialog 0)")
+            (setq act (start_dialog))
+            (if (and (= act 4) curIr (fboundp 'sca2d:mat-open-mapper))
+              (progn
+                (setq doc     (vla-get-ActiveDocument (vlax-get-acad-object))
+                      ownH    (cdr (assoc 'owner-handle curIr))
+                      srcBlk  (if ownH (sca2d:obj-from-handle doc ownH) nil)
+                      zoneBox (if (and ownH (fboundp 'sca2d:zones-read-2d-box)) (sca2d:zones-read-2d-box ownH) nil)
+                      viewMap (if (and ownH (fboundp 'scbuild:collect-existing-view-blocks))
+                                (scbuild:collect-existing-view-blocks ownH zoneBox)
+                                nil)
+                      blkList nil)
+                (foreach pair viewMap
+                  (foreach b (cdr pair)
+                    (if (sca2d:live-vla-p b) (setq blkList (cons b blkList)))
+                  )
+                )
+                (setq scanEnts (vl-remove-if-not 'sca2d:live-vla-p (cons srcBlk (reverse blkList)))
+                      mapRes   (sca2d:mat-open-mapper doc ownH (cdr (assoc 'drawing-name curIr))
+                                 (cdr (assoc 'card3-kv curIr))
+                                 (cdr (assoc 'card3-rows curIr))
+                                 scanEnts nil)
+                      mapRc    (nth 0 mapRes))
+                (if (> mapRc 0)
+                  (progn
+                    (setq curIr (subst (cons 'card3-kv   (nth 1 mapRes)) (assoc 'card3-kv curIr) curIr)
+                          curIr (subst (cons 'card3-rows (nth 2 mapRes)) (assoc 'card3-rows curIr) curIr))
+                    (if (assoc 'card3-user-edited curIr)
+                      (setq curIr (subst (cons 'card3-user-edited T) (assoc 'card3-user-edited curIr) curIr))
+                      (setq curIr (append curIr (list (cons 'card3-user-edited T))))
+                    )
+                    (setq curTab    "tab_mats"
+                          curNotice (strcat "[S2M] Updated " (itoa (length (nth 2 mapRes))) " material row(s) — click Stage/Update to apply."))
+                  )
+                )
+              )
+              (setq loopP nil)
+            )
+          )
         )
       )
+      (unload_dialog dclId)
+      (list act curScPath curDrawId curIr)
     )
   )
 )
@@ -535,6 +577,9 @@
             ;; Update IN PLACE so manually arranged card positions & sizes are 100% preserved!
             (sca2d:cards-update-cluster doc mspace selOwner (cdr (assoc 'drawing-name newIr))
               linkBan insPt txtH newIr)
+            (if (fboundp 'scmat:save-card3-props)
+              (scmat:save-card3-props selOwner (cdr (assoc 'card3-rows newIr)))
+            )
             (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
             (princ "\n[SC2D OK] Synced DCL edits back into all 5 live MText cards (positions preserved).")
            )

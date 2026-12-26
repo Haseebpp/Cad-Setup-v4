@@ -102,6 +102,26 @@
        (not (vlax-erased-p obj)))
 )
 
+(defun sca2d:obj-from-handle (doc handleStr / en obj)
+  (if (and handleStr (= (type handleStr) 'STR) (> (strlen handleStr) 0))
+    (progn
+      (setq en  (handent handleStr)
+            obj (if en (vl-catch-all-apply 'vlax-ename->vla-object (list en)) nil))
+      (if (sca2d:live-vla-p obj)
+        obj
+        (if (and doc (= (type doc) 'VLA-OBJECT))
+          (progn
+            (setq obj (vl-catch-all-apply 'vla-HandleToObject (list doc handleStr)))
+            (if (sca2d:live-vla-p obj) obj nil)
+          )
+          nil
+        )
+      )
+    )
+    nil
+  )
+)
+
 (defun sca2d:safe-delete (obj / en)
   (cond
     ((sca2d:live-vla-p obj)
@@ -285,49 +305,126 @@
   layName
 )
 
-;; Ensure a Card 3 material layer with full ACI/RGB/Linetype/Lineweight support
-(defun sca2d:ensure-mat-layer (doc layName aci rgbStr ltype lwt overwriteP /
-                               existed layers layObj colVal tc rgbP ltName)
-  (setq existed (not (null (tblsearch "LAYER" layName)))
-        colVal  (if (and (numberp aci) (>= aci 1) (<= aci 255)) (fix aci) 7)
-        ltName  (sca2d:ensure-linetype doc (if (and ltype (= (type ltype) 'STR)) ltype "Continuous")))
+;; Ensure a Card 3 material layer with full ACI/RGB, Linetype, Lineweight, Plot,
+;; Transparency (AcCmTransparency), Description & Lock support.
+;;   layerColorMode: "ACI" (default, legacy A2S/A2B CTB standard) | "RGB" (TrueColor)
+(defun sca2d:ensure-mat-layer-ex (doc layName aci rgbStr ltype lwt plotP lTransp descStr overwriteP layerColorMode /
+                                  existed layers layObj colVal tc rgbList firstRgb ltName cleanName
+                                  trPct layEnt ed alpha trCode xd newEd useRgbP)
+  (setq cleanName (if (fboundp 'sca2d:sanitize-layer-name) (sca2d:sanitize-layer-name layName) layName)
+        existed   (not (null (tblsearch "LAYER" cleanName)))
+        colVal    (if (and (numberp aci) (>= aci 1) (<= aci 255)) (fix aci) 7)
+        ltName    (sca2d:ensure-linetype doc (if (and ltype (= (type ltype) 'STR) (/= ltype "")) ltype "Continuous"))
+        trPct     (max 0 (min 90 (if (numberp lTransp) (fix lTransp) 0)))
+        useRgbP   (= (strcase (if (and layerColorMode (= (type layerColorMode) 'STR))
+                                layerColorMode
+                                (if (sca2d:cfg 'layer-color-mode) (sca2d:cfg 'layer-color-mode) "ACI")))
+                     "RGB"))
   (if (and doc (= (type doc) 'VLA-OBJECT))
     (progn
       (setq layers (vla-get-Layers doc)
             layObj (if existed
-                     (vl-catch-all-apply 'vla-Item (list layers layName))
-                     (vl-catch-all-apply 'vla-Add  (list layers layName))))
+                     (vl-catch-all-apply 'vla-Item (list layers cleanName))
+                     (vl-catch-all-apply 'vla-Add  (list layers cleanName))))
       (if (sca2d:live-vla-p layObj)
         (progn
           (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false))
           (vl-catch-all-apply 'vla-put-LayerOn (list layObj :vlax-true))
           (if (or (not existed) overwriteP)
             (progn
-              (vl-catch-all-apply 'vla-put-Color (list layObj colVal))
-              (if (and rgbStr (fboundp 'sca2d:parse-rgb) (setq rgbP (sca2d:parse-rgb rgbStr)))
+              ;; Set Color strictly according to LAYER_COLOR_MODE (default ACI for legacy CTB parity!)
+              (setq tc (vl-catch-all-apply 'vla-get-TrueColor (list layObj)))
+              (if useRgbP
                 (progn
-                  (setq tc (vl-catch-all-apply 'vla-get-TrueColor (list layObj)))
-                  (if (and tc (not (vl-catch-all-error-p tc)))
+                  (setq rgbList  (if (and rgbStr (fboundp 'sca2d:parse-rgb-list))
+                                   (sca2d:parse-rgb-list rgbStr)
+                                   (if (and rgbStr (fboundp 'sca2d:parse-rgb) (sca2d:parse-rgb rgbStr))
+                                     (list (sca2d:parse-rgb rgbStr))
+                                     nil))
+                        firstRgb (if rgbList (car rgbList) nil))
+                  (if (and firstRgb tc (not (vl-catch-all-error-p tc)))
                     (progn
-                      (vl-catch-all-apply 'vla-SetRGB (list tc (nth 0 rgbP) (nth 1 rgbP) (nth 2 rgbP)))
+                      (vl-catch-all-apply 'vla-put-ColorMethod (list tc 194))
+                      (vl-catch-all-apply 'vla-SetRGB (list tc (nth 0 firstRgb) (nth 1 firstRgb) (nth 2 firstRgb)))
                       (vl-catch-all-apply 'vla-put-TrueColor (list layObj tc))
                     )
+                    (vl-catch-all-apply 'vla-put-Color (list layObj colVal))
                   )
+                )
+                ;; Legacy ACI ColorMethod=195 (never overwritten by 3D match RGB!)
+                (if (and tc (not (vl-catch-all-error-p tc)))
+                  (if (or (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-ColorMethod (list tc 195)))
+                          (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-ColorIndex  (list tc colVal)))
+                          (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-TrueColor   (list layObj tc))))
+                    (vl-catch-all-apply 'vla-put-Color (list layObj colVal))
+                  )
+                  (vl-catch-all-apply 'vla-put-Color (list layObj colVal))
                 )
               )
               (vl-catch-all-apply 'vla-put-Linetype (list layObj ltName))
               (if (and (numberp lwt) (>= lwt 0))
                 (vl-catch-all-apply 'vla-put-Lineweight (list layObj (fix lwt)))
               )
-              (vl-catch-all-apply 'vla-put-Plottable (list layObj :vlax-true))
+              (vl-catch-all-apply 'vla-put-Plottable (list layObj (if plotP :vlax-true :vlax-false)))
+              (if (and descStr (= (type descStr) 'STR))
+                (vl-catch-all-apply 'vla-put-Description (list layObj descStr))
+              )
+              ;; Layer Transparency via AcCmTransparency XData (headless & GUI safe)
+              (if (setq layEnt (tblobjname "LAYER" cleanName))
+                (progn
+                  (regapp "AcCmTransparency")
+                  (setq ed (entget layEnt '("AcCmTransparency")))
+                  (if (> trPct 0)
+                    (progn
+                      (setq alpha  (max 25 (min 255 (fix (+ 0.5 (* 255.0 (/ (- 100.0 (float trPct)) 100.0))))))
+                            trCode (logior 33554432 alpha)
+                            xd     (list -3 (list "AcCmTransparency" (cons 1071 trCode)))
+                            newEd  (if (assoc -3 ed) (subst xd (assoc -3 ed) ed) (append ed (list xd))))
+                      (vl-catch-all-apply 'entmod (list newEd))
+                      (vl-catch-all-apply 'setvar (list "TRANSPARENCYDISPLAY" 1))
+                    )
+                    (if (assoc -3 ed)
+                      (vl-catch-all-apply 'entmod (list (subst (list -3 '("AcCmTransparency")) (assoc -3 ed) ed)))
+                    )
+                  )
+                )
+              )
             )
           )
         )
       )
     )
-    (if (not existed) (sca2d:ensure-layer nil layName colVal T))
+    ;; Headless accoreconsole-safe pure DXF fallback honoring ACI vs RGB & lineweight
+    (if (not existed)
+      (progn
+        (setq rgbList  (if (and useRgbP rgbStr (fboundp 'sca2d:parse-rgb-list))
+                         (sca2d:parse-rgb-list rgbStr)
+                         nil)
+              firstRgb (if rgbList (car rgbList) nil)
+              newEd    (list '(0 . "LAYER")
+                             '(100 . "AcDbSymbolTableRecord")
+                             '(100 . "AcDbLayerTableRecord")
+                             (cons 2 cleanName)
+                             '(70 . 0)
+                             (cons 62 colVal)
+                             (cons 6 ltName)
+                             (cons 290 (if plotP 1 0))))
+        (if (and (numberp lwt) (>= lwt 0))
+          (setq newEd (append newEd (list (cons 370 (fix lwt)))))
+        )
+        (if (and useRgbP firstRgb (>= (length firstRgb) 4))
+          (setq newEd (append newEd (list (cons 420 (nth 3 firstRgb)))))
+        )
+        (entmake newEd)
+      )
+    )
   )
-  layName
+  cleanName
+)
+
+;; Backward-compatible 7-arg wrapper
+(defun sca2d:ensure-mat-layer (doc layName aci rgbStr ltype lwt overwriteP)
+  (sca2d:ensure-mat-layer-ex doc layName aci rgbStr ltype lwt T 0 "" overwriteP (sca2d:cfg 'layer-color-mode))
 )
 
 ;;; ----------------------------------------------------------------------------
@@ -393,6 +490,7 @@
   (sca2d:safe-load-lsp (sca2d:config-path "SCA2D_PaperSizes.lsp"))
   (sca2d:safe-load-lsp (sca2d:config-path "SCA2D_Settings.lsp"))
   (sca2d:safe-load-lsp (sca2d:config-path "SCA2D_Baseline.lsp"))
+  (sca2d:safe-load-lsp (sca2d:config-path "SCA2D_UserMaterials.lsp"))
   (sca2d:sync-bridge-paths)
   T
 )

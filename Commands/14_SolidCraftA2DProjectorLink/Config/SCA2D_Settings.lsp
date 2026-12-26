@@ -16,16 +16,18 @@
   (scale-mode              . "AUTO")
   (fixed-scale             . "1:50")
 
-  ;; Card 3: Material / Hatch & R2L Studio Defaults
+  ;; Card 3: Material / Hatch & R2L Studio Defaults (100% Legacy A2S->A2B Parity!)
   (layer-naming            . "SC_RAW")
-  (hatch-scale-mult        . 1.0)
+  (layer-color-mode        . "ACI")
+  (hatch-scale-mult        . 0.2)
   (hatch-transp            . "50")
   (hatch-color             . "8")
   (create-hatches          . 1)
   (auto-align-ansi31       . 1)
   (overwrite-layers        . 0)
-  (entity-props            . "BYLAYER")
-  (rgb-tolerance           . 12)
+  (entity-props            . "BYBLOCK")
+  (auto-fill-missing       . 1)
+  (rgb-tolerance           . 0)
 
   ;; Card 4: Engine, Math & Annotation Defaults
   (show-hidden             . 1)

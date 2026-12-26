@@ -51,11 +51,15 @@
   (if pair (cdr pair) "VISIBLE")
 )
 
-(defun sca2d:sanitize-layer-name (rawMat / i len ch out bad)
-  ;; Raw SolidCraft material name sanitized ONLY for AutoCAD illegal layer chars
-  (setq bad "<>/\\\":;?*|=," i 1 len (if (and rawMat (= (type rawMat) 'STR)) (strlen rawMat) 0) out "")
+(defun sca2d:sanitize-layer-name (rawMat / s pos i len ch out bad)
+  ;; Strip sync warning flags (e.g. [REMOVED_IN_SC]) and sanitize AutoCAD illegal layer chars
+  (setq s (if (and rawMat (= (type rawMat) 'STR)) rawMat ""))
+  (if (setq pos (vl-string-search "[REMOVED_IN_SC]" (strcase s)))
+    (setq s (vl-string-trim " \t" (substr s 1 pos)))
+  )
+  (setq bad "<>/\\\":;?*|=," i 1 len (strlen s) out "")
   (while (<= i len)
-    (setq ch (substr rawMat i 1))
+    (setq ch (substr s i 1))
     (if (vl-string-search ch bad)
       (setq out (strcat out "-"))
       (setq out (strcat out ch))

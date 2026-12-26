@@ -19,6 +19,7 @@
 
 (if (not (boundp '*SCA2D-SCRATCH-VP-HANDLE*)) (setq *SCA2D-SCRATCH-VP-HANDLE* nil))
 (if (not (boundp '*SCA2D-R2L-XD-ORIG-RGB*))   (setq *SCA2D-R2L-XD-ORIG-RGB*   "SCA2D_R2L_ORIG_RGB"))
+(if (not (boundp '*SCA2D-R2L-XD-REG-ROLE*))   (setq *SCA2D-R2L-XD-REG-ROLE*   "SCA2D_R2L_REG_ROLE"))
 (if (not (boundp '*SCA2D-R2L-XD-GEN-HATCH*))  (setq *SCA2D-R2L-XD-GEN-HATCH*  "SCA2D_R2L_GEN_HATCH"))
 
 ;;; ----------------------------------------------------------------------------
@@ -88,7 +89,10 @@
 )
 
 ;; Sync Card 3 Material Layers (both SC_RAW and R2L_STUDIO) into AutoCAD Layer Table
-(defun scproj:sync-card3-layers (doc card3Rows overwriteP / row act layName aci rgb ltype lwt synced)
+;; Strictly honors LAYER_COLOR_MODE (default ACI for legacy CTB parity!) and inherits
+;; Ltype, Lwt, Plot, Transparency & Description from User Library / Db_Layers presets!
+(defun scproj:sync-card3-layers-ex (doc card3Rows overwriteP layerColorMode savedPropsMap /
+                                    row act layName aci rgb props ltype lwt plotP lTr desc synced)
   (setq synced 0)
   (foreach row card3Rows
     (setq act (strcase (vl-princ-to-string (cdr (assoc 'action row)))))
@@ -97,14 +101,28 @@
         (setq layName (sca2d:sanitize-layer-name (cdr (assoc 'layer row)))
               aci     (if (numberp (cdr (assoc 'aci row))) (fix (cdr (assoc 'aci row))) 7)
               rgb     (cdr (assoc 'rgb row))
-              ltype   (if (assoc 'ltype row) (cdr (assoc 'ltype row)) "Continuous")
-              lwt     (if (and (assoc 'lwt row) (numberp (cdr (assoc 'lwt row)))) (fix (cdr (assoc 'lwt row))) 18))
-        (sca2d:ensure-mat-layer doc layName aci rgb ltype lwt (and overwriteP (/= act "LOCKED")))
+              props   (if (fboundp 'scmat:resolve-row-layer-props)
+                        (scmat:resolve-row-layer-props row savedPropsMap)
+                        nil)
+              ltype   (if (and props (cdr (assoc 'ltype props))) (cdr (assoc 'ltype props)) "CONTINUOUS")
+              lwt     (if (and props (numberp (cdr (assoc 'lwt props)))) (fix (cdr (assoc 'lwt props))) 25)
+              plotP   (if props (not (null (cdr (assoc 'plot props)))) T)
+              lTr     (if (numberp (cdr (assoc 'l-transp row)))
+                        (fix (cdr (assoc 'l-transp row)))
+                        (if (and props (numberp (cdr (assoc 'l-transp props)))) (fix (cdr (assoc 'l-transp props))) 0))
+              desc    (if (and props (= (type (cdr (assoc 'desc props))) 'STR)) (cdr (assoc 'desc props)) ""))
+        (sca2d:ensure-mat-layer-ex doc layName aci rgb ltype lwt plotP lTr desc
+          (and overwriteP (/= act "LOCKED")) layerColorMode)
         (setq synced (1+ synced))
       )
     )
   )
   synced
+)
+
+;; Backward-compatible 3-arg wrapper
+(defun scproj:sync-card3-layers (doc card3Rows overwriteP)
+  (scproj:sync-card3-layers-ex doc card3Rows overwriteP (sca2d:cfg 'layer-color-mode) nil)
 )
 
 (defun scproj:set-draw-order (space objList toTopP / live extDict sortTbl n sa i obj)
@@ -344,7 +362,10 @@
                         (cdr (assoc 'eff-vis row))
                         (cdr (assoc 'eff-mode row))
                         (cdr (assoc 'eff-opac row))
-                        (sca2d:str-join "," (cdr (assoc 'eff-hide-list row))))
+                        (sca2d:str-join "," (cdr (assoc 'eff-hide-list row)))
+                        (if (and (assoc 'mat-ovr row) (cdr (assoc 'mat-ovr row)))
+                          (vl-princ-to-string (cdr (assoc 'mat-ovr row)))
+                          "-"))
                   treeRules))
         )
       )
@@ -837,91 +858,257 @@
 
 ;;; ----------------------------------------------------------------------------
 ;;; SECTION 5: CARD 3 DUAL-MODE R2L RELAYERING & CRASH-PROOF .NET HATCH ENGINE
-;;;   - Runs on every named view block (VISIBLE, HIDDEN, ELEVATION, SECTION)
-;;;   - Supports SC_RAW & R2L_STUDIO layers, OVERWRITE_LAYERS, ENTITY_PROPS,
-;;;     RGB_TOLERANCE, LOCKED/SKIP actions, lossless RGB revert, signature cache!
-;;;   - Hatches BOTH Section & Elevation Regions via CadSetup:ScA2dHatchFromRegion
-;;;     (3-tier ObjectARX/B-Rep, custom .pat, ANSI31/ANSI37 auto-align, pure ActiveX!)
+;;;   100% Legacy A2S->A2B Parity + Multi-RGB Comma-Separated Single-Layer Map:
+;;;   - Pure ActiveX ONLY (ZERO entmod on AcDbHatch, ZERO DXF hatch corruption!)
+;;;   - Full 8-level color resolver (XData -> RGB -> ColorBook -> ByBlock -> ACI -> Layer)
+;;;   - Multi-RGB comma-separated exact match + CIE Lab perceptual snap (0..60)
+;;;   - 3-tier crash-proof Region->Hatch ladder (.NET B-Rep -> ActiveX WCS -> Copy+Explode)
+;;;   - Pre-validated .PAT (acadiso.pat / acad.pat / Database\patterns\*.pat) + NONE->SOLID
+;;;   - ANSI31 auto-align (tall=+45, wide=315, square=ANSI37 @ 0) + HPMAXLOOPS >= 200000
+;;;   - Lossless RGB revert on SKIP/removed rows + SCA2D_R2L_SYNC_SIG cache + Regen!
 ;;; ----------------------------------------------------------------------------
+
+(defun scproj:r2l-ensure-xd-apps ()
+  (foreach app (list *SCA2D-R2L-XD-ORIG-RGB* *SCA2D-R2L-XD-REG-ROLE* *SCA2D-R2L-XD-GEN-HATCH*)
+    (if (null (tblsearch "APPID" app)) (vl-catch-all-apply 'regapp (list app)))
+  )
+  T
+)
 
 (defun scproj:r2l-rgb-int (r g b) (+ (* (fix r) 65536) (* (fix g) 256) (fix b)))
 
-(defun scproj:r2l-get-orig-rgb (ent / ed xd item)
-  (if (and ent (= (type ent) 'ENAME) (setq ed (entget ent (list *SCA2D-R2L-XD-ORIG-RGB*))))
-    (cond
-      ((and (setq xd (assoc -3 ed)) (setq item (assoc *SCA2D-R2L-XD-ORIG-RGB* (cdr xd))))
-       (cdr (assoc 1071 (cdr item))))
-      ((assoc 420 ed)
-       (logand (cdr (assoc 420 ed)) 16777215))
-      (T nil)
+(defun scproj:r2l-get-orig-rgb-xd (ent / ed xd item pair)
+  (if (and ent (= (type ent) 'ENAME)
+           (setq ed (entget ent (list *SCA2D-R2L-XD-ORIG-RGB*)))
+           (setq xd (assoc -3 ed))
+           (setq item (assoc *SCA2D-R2L-XD-ORIG-RGB* (cdr xd)))
+           (setq pair (assoc 1071 (cdr item)))
+           (numberp (cdr pair)))
+    (logand (cdr pair) 16777215)
+    nil
+  )
+)
+
+(defun scproj:r2l-get-orig-rgb (ent / xdRgb ed)
+  (setq xdRgb (scproj:r2l-get-orig-rgb-xd ent))
+  (cond
+    (xdRgb xdRgb)
+    ((and ent (= (type ent) 'ENAME) (setq ed (entget ent)) (assoc 420 ed))
+     (logand (cdr (assoc 420 ed)) 16777215))
+    (T nil)
+  )
+)
+
+;; Pure ActiveX XData writer for 32-bit RGB int (ZERO entmod on AcDbHatch!)
+(defun scproj:r2l-save-orig-rgb (ent rgbInt / obj saType saVal)
+  (if (and ent (= (type ent) 'ENAME) (numberp rgbInt)
+           (null (scproj:r2l-get-orig-rgb-xd ent)))
+    (progn
+      (scproj:r2l-ensure-xd-apps)
+      (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+      (if (and (sca2d:live-vla-p obj) (vlax-write-enabled-p obj))
+        (progn
+          (setq saType (vlax-make-safearray vlax-vbInteger '(0 . 1))
+                saVal  (vlax-make-safearray vlax-vbVariant '(0 . 1)))
+          (vlax-safearray-fill saType '(1001 1071))
+          (vlax-safearray-fill saVal
+            (list (vlax-make-variant *SCA2D-R2L-XD-ORIG-RGB* vlax-vbString)
+                  (vlax-make-variant (logand (fix rgbInt) 16777215) vlax-vbLong)))
+          (vl-catch-all-apply 'vla-SetXData (list obj saType saVal))
+        )
+      )
+    )
+  )
+)
+
+(defun scproj:r2l-get-str-xd (ent appId / ed xd item pair)
+  (if (and ent (= (type ent) 'ENAME) (= (type appId) 'STR)
+           (setq ed (entget ent (list appId)))
+           (setq xd (assoc -3 ed))
+           (setq item (assoc appId (cdr xd)))
+           (setq pair (assoc 1000 (cdr item)))
+           (= (type (cdr pair)) 'STR))
+    (strcase (cdr pair))
+    nil
+  )
+)
+
+;; Pure ActiveX string XData writer (ZERO entmod on AcDbHatch!)
+(defun scproj:r2l-set-str-xd (entOrObj appId strVal / obj saType saVal)
+  (if (and entOrObj (= (type appId) 'STR) (= (type strVal) 'STR))
+    (progn
+      (scproj:r2l-ensure-xd-apps)
+      (setq obj (if (= (type entOrObj) 'ENAME)
+                  (vl-catch-all-apply 'vlax-ename->vla-object (list entOrObj))
+                  entOrObj))
+      (if (and (sca2d:live-vla-p obj) (vlax-write-enabled-p obj))
+        (progn
+          (setq saType (vlax-make-safearray vlax-vbInteger '(0 . 1))
+                saVal  (vlax-make-safearray vlax-vbVariant '(0 . 1)))
+          (vlax-safearray-fill saType '(1001 1000))
+          (vlax-safearray-fill saVal
+            (list (vlax-make-variant appId vlax-vbString)
+                  (vlax-make-variant (strcase strVal) vlax-vbString)))
+          (vl-catch-all-apply 'vla-SetXData (list obj saType saVal))
+        )
+      )
+    )
+  )
+)
+
+(defun scproj:r2l-tag-gen-hatch (hObjOrEnt tagStr)
+  (scproj:r2l-set-str-xd hObjOrEnt *SCA2D-R2L-XD-GEN-HATCH* (if tagStr tagStr "GEN"))
+)
+
+(defun scproj:r2l-is-gen-hatch-p (ent)
+  (not (null (scproj:r2l-get-str-xd ent *SCA2D-R2L-XD-GEN-HATCH*)))
+)
+
+;; Detect & cache AcDbRegion role ("SECTION" | "ELEVATION") with exact legacy priority
+;; (layer *SECTION*/*ELEVATION* checked BEFORE block name so *_ELEVATION_*_SCA2D-SECTION stays SECTION!)
+(defun scproj:r2l-detect-region-role (ent blkName blkLayU / stored bLayU bNameU entLayU ed role)
+  (setq stored (scproj:r2l-get-str-xd ent *SCA2D-R2L-XD-REG-ROLE*))
+  (if (member stored '("SECTION" "ELEVATION"))
+    stored
+    (progn
+      (setq bLayU   (if (and blkLayU (= (type blkLayU) 'STR)) (strcase blkLayU) "")
+            bNameU  (if (and blkName (= (type blkName) 'STR)) (strcase blkName) "")
+            entLayU (if (and ent (= (type ent) 'ENAME) (setq ed (entget ent)))
+                      (strcase (if (cdr (assoc 8 ed)) (cdr (assoc 8 ed)) ""))
+                      "")
+            role    (cond
+                      ((or (wcmatch bLayU "*SECTION*")   (wcmatch entLayU "*SECTION*"))   "SECTION")
+                      ((or (wcmatch bLayU "*ELEVATION*") (wcmatch entLayU "*ELEVATION*")) "ELEVATION")
+                      ((or (wcmatch bNameU "*_SCA2D-SECTION")   (wcmatch bNameU "*-SECTION"))   "SECTION")
+                      ((or (wcmatch bNameU "*_SCA2D-ELEVATION") (wcmatch bNameU "*-ELEVATION")) "ELEVATION")
+                      ((wcmatch bNameU "*SECTION*")   "SECTION")
+                      ((wcmatch bNameU "*ELEVATION*") "ELEVATION")
+                      ((null blkName) "SECTION")
+                      (T nil)))
+      (if role (scproj:r2l-set-str-xd ent *SCA2D-R2L-XD-REG-ROLE* role))
+      role
+    )
+  )
+)
+
+;; Pure ActiveX inherit props setter ("BYBLOCK" default | "BYLAYER")
+(defun scproj:r2l-set-inherit-props (obj propsMode / isByLay ltVal lwVal trVal res)
+  (if (sca2d:live-vla-p obj)
+    (progn
+      (setq isByLay (= (strcase (if propsMode propsMode "BYBLOCK")) "BYLAYER")
+            ltVal   (if isByLay "ByLayer" "ByBlock")
+            lwVal   (if isByLay -1 -2)
+            trVal   (if isByLay "ByLayer" "ByBlock"))
+      (if (vlax-property-available-p obj 'Linetype)
+        (vl-catch-all-apply 'vla-put-Linetype (list obj ltVal))
+      )
+      (if (vlax-property-available-p obj 'Lineweight)
+        (vl-catch-all-apply 'vla-put-Lineweight (list obj lwVal))
+      )
+      (setq res (vl-catch-all-apply 'vlax-put-property (list obj 'EntityTransparency trVal)))
+      (if (vl-catch-all-error-p res)
+        (vl-catch-all-apply 'vlax-put-property (list obj 'Transparency trVal))
+      )
+    )
+  )
+)
+
+;; Pure ActiveX Color = ByLayer (ZERO entmod on AcDbHatch)
+(defun scproj:r2l-set-color-bylayer (obj / tc)
+  (if (sca2d:live-vla-p obj)
+    (progn
+      (setq tc (vl-catch-all-apply 'vla-get-TrueColor (list obj)))
+      (if (and tc (not (vl-catch-all-error-p tc)))
+        (if (or (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-ColorMethod (list tc 192)))
+                (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-TrueColor   (list obj tc))))
+          (vl-catch-all-apply 'vla-put-Color (list obj 256))
+        )
+        (vl-catch-all-apply 'vla-put-Color (list obj 256))
+      )
+    )
+  )
+)
+
+;; Pure ActiveX Color = 24-bit TrueColor RGB (for lossless revert)
+(defun scproj:r2l-set-color-rgb (obj rgbInt / comps tc)
+  (if (and (sca2d:live-vla-p obj) (numberp rgbInt))
+    (progn
+      (setq comps (sca2d:rgb-int->comps rgbInt)
+            tc    (vl-catch-all-apply 'vla-get-TrueColor (list obj)))
+      (if (and tc (not (vl-catch-all-error-p tc)))
+        (progn
+          (vl-catch-all-apply 'vla-put-ColorMethod (list tc 194))
+          (vl-catch-all-apply 'vla-SetRGB (list tc (nth 0 comps) (nth 1 comps) (nth 2 comps)))
+          (vl-catch-all-apply 'vla-put-TrueColor (list obj tc))
+          (vl-catch-all-apply 'vlax-release-object (list tc))
+          T
+        )
+        nil
+      )
     )
     nil
   )
 )
 
-(defun scproj:r2l-save-orig-rgb (ent rgbInt / ed xd newEd)
-  (if (and ent (= (type ent) 'ENAME) (numberp rgbInt)
-           (setq ed (entget ent (list *SCA2D-R2L-XD-ORIG-RGB*)))
-           (not (and (setq xd (assoc -3 ed)) (assoc *SCA2D-R2L-XD-ORIG-RGB* (cdr xd)))))
+;; Relayer entity onto targetLay with Color=ByLayer and Ltype/Lwt/Transp=propsMode
+(defun scproj:r2l-assign-layer (ent obj targetLay propsMode / ed isHatch isByLay cleaned)
+  (if (and (sca2d:live-vla-p obj) targetLay (tblsearch "LAYER" targetLay))
     (progn
-      (regapp *SCA2D-R2L-XD-ORIG-RGB*)
-      (setq xd    (list -3 (list *SCA2D-R2L-XD-ORIG-RGB* (cons 1071 (fix rgbInt))))
-            newEd (if (assoc -3 ed) (subst xd (assoc -3 ed) ed) (append ed (list xd))))
-      (vl-catch-all-apply 'entmod (list newEd))
-    )
-  )
-)
-
-(defun scproj:r2l-tag-gen-hatch (hEnt regHandle / ed xd newEd)
-  (if (and hEnt (= (type hEnt) 'ENAME) (setq ed (entget hEnt (list *SCA2D-R2L-XD-GEN-HATCH*))))
-    (progn
-      (regapp *SCA2D-R2L-XD-GEN-HATCH*)
-      (setq xd    (list -3 (list *SCA2D-R2L-XD-GEN-HATCH* (cons 1000 (if regHandle regHandle "GEN"))))
-            newEd (if (assoc -3 ed) (subst xd (assoc -3 ed) ed) (append ed (list xd))))
-      (vl-catch-all-apply 'entmod (list newEd))
-    )
-  )
-)
-
-(defun scproj:r2l-is-gen-hatch-p (ent / ed xd)
-  (and ent (= (type ent) 'ENAME)
-       (setq ed (entget ent (list *SCA2D-R2L-XD-GEN-HATCH*)))
-       (setq xd (assoc -3 ed))
-       (not (null (assoc *SCA2D-R2L-XD-GEN-HATCH* (cdr xd)))))
-)
-
-(defun scproj:r2l-match-row (rgbInt card3Rows tol /
-                             r g b bestRow bestDist maxD2 row rgbP rr rg rb dr dg db d2 rMean)
-  (setq r        (lsh (logand rgbInt 16711680) -16)
-        g        (lsh (logand rgbInt 65280) -8)
-        b        (logand rgbInt 255)
-        bestRow  nil
-        bestDist 1e18
-        ;; Convert 0..60 tolerance into perceptual redmean distance threshold
-        maxD2    (* 9.0 (float (max 0 tol)) (float (max 0 tol))))
-  (foreach row card3Rows
-    (if (and (setq rgbP (sca2d:parse-rgb (cdr (assoc 'rgb row)))))
-      (progn
-        (setq rr (nth 0 rgbP) rg (nth 1 rgbP) rb (nth 2 rgbP))
-        (if (and (= r rr) (= g rg) (= b rb))
-          (setq bestRow row bestDist -1.0)
-          (if (and (> tol 0) (> bestDist 0.0))
-            (progn
-              (setq rMean (* 0.5 (+ r rr))
-                    dr    (- r rr) dg (- g rg) db (- b rb)
-                    d2    (+ (* (+ 2.0 (/ rMean 256.0)) dr dr)
-                             (* 4.0 dg dg)
-                             (* (+ 2.0 (/ (- 255.0 rMean) 256.0)) db db)))
-              (if (and (<= d2 maxD2) (< d2 bestDist))
-                (setq bestDist d2 bestRow row)
-              )
-            )
+      (vl-catch-all-apply 'vla-put-Layer (list obj targetLay))
+      (scproj:r2l-set-color-bylayer obj)
+      (scproj:r2l-set-inherit-props obj propsMode)
+      ;; Defensive DXF cleanup for NON-HATCH entities ONLY (removes stubborn DXF 420 TrueColor overrides)
+      (setq ed (if ent (entget ent) nil)
+            isHatch (and ed (= (cdr (assoc 0 ed)) "HATCH"))
+            isByLay (= (strcase (if propsMode propsMode "BYBLOCK")) "BYLAYER"))
+      (if (and ed (not isHatch) (or (assoc 420 ed) (assoc 430 ed)))
+        (progn
+          (setq cleaned (vl-remove-if '(lambda (p) (member (car p) '(6 62 370 420 430 440))) ed)
+                cleaned (subst (cons 8 targetLay) (assoc 8 cleaned) cleaned))
+          (if (not isByLay)
+            (setq cleaned (append cleaned (list '(6 . "ByBlock") '(370 . -2) '(440 . 16777216))))
           )
+          (vl-catch-all-apply 'entmod (list cleaned))
+          (vl-catch-all-apply 'entupd (list ent))
         )
       )
+      T
     )
+    nil
   )
-  bestRow
+)
+
+;; Lossless revert when a Card 3 row is deleted or set to SKIP:
+;; restores Layer "0" + ByLayer props + original 24-bit TrueColor RGB!
+(defun scproj:r2l-revert-entity (ent obj origRgbInt / ed curLay liveRgb)
+  (if (and (sca2d:live-vla-p obj) (numberp origRgbInt) (setq ed (if ent (entget ent) nil)))
+    (progn
+      (setq curLay  (strcase (if (cdr (assoc 8 ed)) (cdr (assoc 8 ed)) "0"))
+            liveRgb (if (assoc 420 ed) (logand (cdr (assoc 420 ed)) 16777215) nil))
+      (if (or (/= curLay "0") (/= liveRgb origRgbInt))
+        (progn
+          (vl-catch-all-apply 'vla-put-Layer (list obj "0"))
+          (scproj:r2l-set-inherit-props obj "BYLAYER")
+          (scproj:r2l-set-color-rgb obj origRgbInt)
+          T
+        )
+        nil
+      )
+    )
+    nil
+  )
+)
+
+;; Keep backward-compatible matcher wrapper delegating to multi-RGB CIE Lab engine
+(defun scproj:r2l-match-row (rgbInt card3Rows tol / lk res)
+  (if (fboundp 'scmat:build-lookup)
+    (progn
+      (setq lk  (scmat:build-lookup card3Rows)
+            res (scmat:lookup-row rgbInt lk tol))
+      (if (listp res) res nil)
+    )
+    nil
+  )
 )
 
 (defun scproj:r2l-resolve-ansi31 (vlaObj / bb dx dy maxDim tol)
@@ -947,57 +1134,59 @@
   )
 )
 
-(defun scproj:r2l-apply-hatch-props (hObj targetLay colorStr transpStr propsMode / u rgbP tc a)
+(defun scproj:r2l-apply-hatch-props (hObj targetLay colorStr transpStr propsMode / u rgbP tc a trNorm res)
   (if (sca2d:live-vla-p hObj)
     (progn
       (vl-catch-all-apply 'vla-put-Layer (list hObj targetLay))
+      ;; Inherit Ltype / Lwt / default Transp first
+      (scproj:r2l-set-inherit-props hObj propsMode)
       ;; Color via pure ActiveX (ZERO entmod on AcDbHatch!)
       (setq u (strcase (vl-string-trim " \t" (if colorStr (vl-princ-to-string colorStr) "BYLAYER"))))
       (cond
-        ((= u "BYLAYER") (vl-catch-all-apply 'vla-put-Color (list hObj 256)))
-        ((= u "BYBLOCK") (vl-catch-all-apply 'vla-put-Color (list hObj 0)))
-        ((setq rgbP (sca2d:parse-rgb u))
+        ((or (= u "BYLAYER") (= u "256")) (scproj:r2l-set-color-bylayer hObj))
+        ((or (= u "BYBLOCK") (= u "0"))
          (setq tc (vl-catch-all-apply 'vla-get-TrueColor (list hObj)))
          (if (and tc (not (vl-catch-all-error-p tc)))
-           (progn
-             (vl-catch-all-apply 'vla-put-ColorMethod (list tc 194))
-             (vl-catch-all-apply 'vla-SetRGB (list tc (nth 0 rgbP) (nth 1 rgbP) (nth 2 rgbP)))
-             (vl-catch-all-apply 'vla-put-TrueColor (list hObj tc))
-           )
-         )
-        )
+           (progn (vl-catch-all-apply 'vla-put-ColorMethod (list tc 193))
+                  (vl-catch-all-apply 'vla-put-TrueColor (list hObj tc)))
+           (vl-catch-all-apply 'vla-put-Color (list hObj 0))
+         ))
+        ((setq rgbP (car (if (fboundp 'sca2d:parse-rgb-list) (sca2d:parse-rgb-list u) nil)))
+         (scproj:r2l-set-color-rgb hObj (nth 3 rgbP)))
         ((and (setq a (sca2d:parse-int u)) (>= a 1) (<= a 255))
-         (vl-catch-all-apply 'vla-put-Color (list hObj a))
-        )
+         (setq tc (vl-catch-all-apply 'vla-get-TrueColor (list hObj)))
+         (if (and tc (not (vl-catch-all-error-p tc)))
+           (if (or (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-ColorMethod (list tc 195)))
+                   (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-ColorIndex  (list tc a)))
+                   (vl-catch-all-error-p (vl-catch-all-apply 'vla-put-TrueColor   (list hObj tc))))
+             (vl-catch-all-apply 'vla-put-Color (list hObj a))
+           )
+           (vl-catch-all-apply 'vla-put-Color (list hObj a))
+         ))
         (T (vl-catch-all-apply 'vla-put-Color (list hObj 8)))
       )
-      ;; Transparency via pure ActiveX
-      (setq u (strcase (vl-string-trim " \t%" (if transpStr (vl-princ-to-string transpStr) "50"))))
-      (vl-catch-all-apply 'vlax-put-property
-        (list hObj 'EntityTransparency
-              (cond ((= u "BYLAYER") "ByLayer")
-                    ((= u "BYBLOCK") "ByBlock")
-                    (T u))))
-      ;; Linetype / Lineweight
-      (vl-catch-all-apply 'vla-put-Linetype
-        (list hObj (if (= (strcase propsMode) "BYBLOCK") "ByBlock" "ByLayer")))
-      (vl-catch-all-apply 'vla-put-Lineweight
-        (list hObj (if (= (strcase propsMode) "BYBLOCK") -2 -1)))
+      ;; Transparency via pure ActiveX (overrides inherit transp cleanly!)
+      (setq u      (strcase (vl-string-trim " \t%" (if transpStr (vl-princ-to-string transpStr) "50")))
+            trNorm (cond ((= u "BYLAYER") "ByLayer") ((= u "BYBLOCK") "ByBlock") (T u))
+            res    (vl-catch-all-apply 'vlax-put-property (list hObj 'EntityTransparency trNorm)))
+      (if (vl-catch-all-error-p res)
+        (vl-catch-all-apply 'vlax-put-property (list hObj 'Transparency trNorm))
+      )
     )
   )
 )
 
-(defun scproj:r2l-is-custom-pat-p (patName / pDir)
-  (and patName (= (type patName) 'STR)
-       (or (findfile (strcat patName ".pat"))
-           (and (fboundp 'CadSetup:GetDir)
-                (setq pDir (strcat (CadSetup:GetDir) "\\Database\\patterns\\" patName ".pat"))
-                (findfile pDir))))
+(defun scproj:r2l-ensure-hpmaxloops (minLoops / curVal target)
+  (setq curVal (vl-catch-all-apply 'getvar (list "HPMAXLOOPS"))
+        target (min 10000000 (max 1000 (if (numberp minLoops) (fix minLoops) 200000))))
+  (if (and (numberp curVal) (> curVal 0) (< curVal target))
+    (vl-catch-all-apply 'setvar (list "HPMAXLOOPS" target))
+  )
 )
 
 ;; Compute Card 3 signature for 0ms R2L caching on unchanged blocks
 (defun scproj:r2l-card3-sig (card3Kv card3Rows / parts p r)
-  (setq parts nil)
+  (setq parts (list "SCA2D_R2L_V4"))
   (foreach p card3Kv
     (setq parts (cons (strcat (vl-princ-to-string (car p)) "=" (vl-princ-to-string (cdr p))) parts))
   )
@@ -1007,60 +1196,251 @@
   (sca2d:str-hash (sca2d:str-join "|" (reverse parts)))
 )
 
-;; Create hatches from a single Region inside targetSpace/block using native .NET ScA2dHatchFromRegion
-;; (fallback to ActiveX vla-AddHatch if .NET unavailable).
-(defun scproj:hatch-region-native (doc targetSpace regObj patName effScale effDeg targetLay hColor hTransp propsMode /
-                                   patU patType angRad regH netRes h hEn hObj out loopArr)
-  (setq patU    (strcase (if (and patName (= (type patName) 'STR) (> (strlen patName) 0)) patName "ANSI31"))
-        patType (cond ((= patU "SOLID") 1)
-                      ((scproj:r2l-is-custom-pat-p patU) 2)
-                      (T 1))
-        angRad  (* (float effDeg) (/ pi 180.0))
-        out     nil)
-  (if (and (sca2d:live-vla-p regObj) (fboundp 'CadSetup:ScA2dHatchFromRegion))
+;; Extract snapped WCS plane (list normal3dPt elevReal) from an AcDbRegion for UCS-safe ActiveX Hatching
+(defun scproj:r2l-get-region-plane (regObj / nVar nVal nList nx ny nz nLen nArr bb p1 p2 px py pz elev)
+  (setq nVar (vl-catch-all-apply 'vla-get-Normal (list regObj)))
+  (if (and nVar (not (vl-catch-all-error-p nVar)))
     (progn
-      (setq regH   (vla-get-Handle regObj)
-            netRes (vl-catch-all-apply 'CadSetup:ScA2dHatchFromRegion
-                     (list regH patType patU (max 0.01 (float effScale)) angRad)))
-      (if (and (not (vl-catch-all-error-p netRes)) (listp netRes) (listp (car netRes)))
-        (foreach h (car netRes)
-          (if (and (setq hEn (handent h))
-                   (sca2d:live-vla-p (setq hObj (vl-catch-all-apply 'vlax-ename->vla-object (list hEn)))))
+      (setq nVal  (vl-catch-all-apply 'vlax-variant-value (list nVar))
+            nList (if (and nVal (not (vl-catch-all-error-p nVal)))
+                    (vl-catch-all-apply 'vlax-safearray->list (list nVal))
+                    nil))
+      (if (and (listp nList) (= (length nList) 3))
+        (progn
+          (setq nx (float (nth 0 nList))
+                ny (float (nth 1 nList))
+                nz (float (nth 2 nList)))
+          (if (< (abs nx) 1e-8) (setq nx 0.0))
+          (if (< (abs ny) 1e-8) (setq ny 0.0))
+          (if (< (abs nz) 1e-8) (setq nz 0.0))
+          (setq nLen (sqrt (+ (* nx nx) (* ny ny) (* nz nz))))
+          (if (> nLen 1e-9)
+            (setq nx (/ nx nLen) ny (/ ny nLen) nz (/ nz nLen) nArr (vlax-3d-point nx ny nz))
+            (setq nx 0.0 ny 0.0 nz 1.0 nArr nVar)
+          )
+          (setq elev 0.0 bb (sca2d:obj-bbox regObj))
+          (if (and bb (listp (car bb)) (listp (cadr bb)))
             (progn
-              (scproj:r2l-apply-hatch-props hObj targetLay hColor hTransp propsMode)
-              (scproj:r2l-tag-gen-hatch hEn regH)
-              (setq out (cons hObj out))
+              (setq p1   (car bb) p2 (cadr bb)
+                    px   (* 0.5 (+ (float (car p1))   (float (car p2))))
+                    py   (* 0.5 (+ (float (cadr p1))  (float (cadr p2))))
+                    pz   (* 0.5 (+ (float (caddr p1)) (float (caddr p2))))
+                    elev (+ (* px nx) (* py ny) (* pz nz)))
+              (if (< (abs elev) 1e-6) (setq elev 0.0))
             )
           )
+          (list nArr elev)
         )
+        nil
       )
     )
-    ;; Guarded ActiveX fallback if .NET engine isn't loaded
-    (if (and (sca2d:live-vla-p regObj) (sca2d:live-vla-p targetSpace))
-      (progn
-        (setq hObj (vl-catch-all-apply 'vla-AddHatch
-                     (list targetSpace patType patU :vlax-false)))
-        (if (sca2d:live-vla-p hObj)
-          (progn
-            (setq loopArr (vlax-make-safearray vlax-vbObject '(0 . 0)))
-            (vlax-safearray-put-element loopArr 0 regObj)
-            (vl-catch-all-apply 'vla-AppendOuterLoop (list hObj loopArr))
-            (if (/= patU "SOLID")
+    nil
+  )
+)
+
+;; 3-Tier Crash-Proof Region-to-Hatch Builder (100% Legacy 13e_R2L_Engine_Hatch Parity!):
+;;   Tier 1: Pure ActiveX vla-AddHatch on regObj (snapped WCS plane + default plane retry)
+;;           -> exact same primary path as legacy A2S->A2B!
+;;   Tier 2: Native .NET ObjectARX/B-Rep CadSetup:ScA2dHatchFromRegion (handles holes/islands/seams!)
+;;   Tier 3: Copy+Explode sub-regions / closed-curve fallback (<= 2000 curve guard)
+;;   Tier 4: SOLID fallback ONLY if all 3 tiers failed the requested pattern!
+;; Returns: list of created Hatch VLA objects
+(defun scproj:hatch-region-native (doc targetSpace regObj patName effScale effDeg targetLay hColor hTransp propsMode regionRole /
+                                   areaVal patU patType angRad regH tagStr netRes netOut h hEn hObj out
+                                   tmpCopy expRes expList subRegs curves item oName subR cItem
+                                   _MakeActiveXHatch _MakeActiveXHatchForReg)
+  (setq out nil)
+  (if (not (sca2d:live-vla-p regObj))
+    nil
+    (progn
+      ;; Skip degenerate sliver regions (Area <= 1e-6)
+      (setq areaVal (vl-catch-all-apply 'vla-get-Area (list regObj)))
+      (if (and (not (vl-catch-all-error-p areaVal)) (numberp areaVal) (<= (float areaVal) 1e-6))
+        nil
+        (progn
+          (scproj:r2l-ensure-hpmaxloops 200000)
+          (setq patU    (strcase (vl-string-trim " \t" (if (and patName (= (type patName) 'STR)) patName "")))
+                ;; Legacy parity: blank or "NONE" on SECTION -> "SOLID"; ELEVATION is always "SOLID"
+                patU    (cond
+                          ((= (strcase (if regionRole regionRole "SECTION")) "ELEVATION") "SOLID")
+                          ((or (= patU "") (= patU "NONE")) "SOLID")
+                          (T patU))
+                patType (if (= patU "SOLID")
+                          1
+                          (if (fboundp 'scmat:resolve-pattern-type)
+                            (scmat:resolve-pattern-type patU)
+                            1))
+                ;; Missing .pat file -> clean automatic SOLID fallback!
+                patU    (if (null patType) "SOLID" patU)
+                patType (if (null patType) 1 patType)
+                angRad  (* (float effDeg) (/ pi 180.0))
+                regH    (vla-get-Handle regObj)
+                tagStr  (strcat (if (= (strcase (if regionRole regionRole "SECTION")) "ELEVATION") "ELEV:" "SEC:") regH))
+
+          (defun _MakeActiveXHatch (loopObjs planeInfo pType pName scVal aRad / newH loopArr idx lo r1 r2 r3 r4)
+            (setq newH (vl-catch-all-apply 'vla-AddHatch (list targetSpace pType pName :vlax-false)))
+            (if (sca2d:live-vla-p newH)
               (progn
-                (vl-catch-all-apply 'vla-put-PatternScale (list hObj (max 0.01 (float effScale))))
-                (vl-catch-all-apply 'vla-put-PatternAngle (list hObj angRad))
+                (if planeInfo
+                  (progn
+                    (vl-catch-all-apply 'vla-put-Normal    (list newH (nth 0 planeInfo)))
+                    (vl-catch-all-apply 'vla-put-Elevation (list newH (nth 1 planeInfo)))
+                  )
+                )
+                (setq loopArr (vlax-make-safearray vlax-vbObject (cons 0 (1- (length loopObjs)))) idx 0)
+                (foreach lo loopObjs (vlax-safearray-put-element loopArr idx lo) (setq idx (1+ idx)))
+                (setq r1 (vl-catch-all-apply 'vla-AppendOuterLoop (list newH loopArr)))
+                (if (vl-catch-all-error-p r1)
+                  (progn (sca2d:safe-delete newH) nil)
+                  (progn
+                    (setq r2 nil r3 nil)
+                    (if (/= (strcase pName) "SOLID")
+                      (setq r2 (vl-catch-all-apply 'vla-put-PatternScale (list newH (max 1e-4 (float scVal))))
+                            r3 (vl-catch-all-apply 'vla-put-PatternAngle (list newH (float aRad))))
+                    )
+                    (if (or (vl-catch-all-error-p r2) (vl-catch-all-error-p r3))
+                      (progn (sca2d:safe-delete newH) nil)
+                      (progn
+                        (setq r4 (vl-catch-all-apply 'vla-Evaluate (list newH)))
+                        (if (vl-catch-all-error-p r4)
+                          (progn (sca2d:safe-delete newH) nil)
+                          newH
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+              nil
+            )
+          )
+
+          (defun _MakeActiveXHatchForReg (loopObjs refReg pType pName scVal aRad / planeInfo resH)
+            (setq planeInfo (if refReg (scproj:r2l-get-region-plane refReg) nil)
+                  resH      (_MakeActiveXHatch loopObjs planeInfo pType pName scVal aRad))
+            (if (and (null resH) planeInfo)
+              (setq resH (_MakeActiveXHatch loopObjs nil pType pName scVal aRad))
+            )
+            resH
+          )
+
+          ;; Tier 1: Pure ActiveX direct on regObj with requested pattern (exact legacy A2S->A2B primary path!)
+          (if (sca2d:live-vla-p targetSpace)
+            (progn
+              (setq hObj (_MakeActiveXHatchForReg (list regObj) regObj patType patU effScale angRad))
+              (if hObj
+                (progn
+                  (scproj:r2l-apply-hatch-props hObj targetLay hColor hTransp propsMode)
+                  (scproj:r2l-tag-gen-hatch hObj tagStr)
+                  (setq out (list hObj))
+                )
               )
             )
-            (vl-catch-all-apply 'vla-Evaluate (list hObj))
-            (scproj:r2l-apply-hatch-props hObj targetLay hColor hTransp propsMode)
-            (scproj:r2l-tag-gen-hatch (vlax-vla-object->ename hObj) (vla-get-Handle regObj))
-            (setq out (list hObj))
           )
+
+          ;; Tier 2: Native .NET ObjectARX / B-Rep Region-to-Hatch Engine (handles holes/islands/seams!)
+          (if (and (null out) (fboundp 'CadSetup:ScA2dHatchFromRegion))
+            (progn
+              (setq netRes (vl-catch-all-apply 'CadSetup:ScA2dHatchFromRegion
+                             (list regH patType patU (max 1e-4 (float effScale)) angRad)))
+              (if (and (not (vl-catch-all-error-p netRes)) (listp netRes) (listp (car netRes)))
+                (progn
+                  (setq netOut (if (>= (length netRes) 2) (strcase (vl-princ-to-string (nth 1 netRes))) ""))
+                  (foreach h (car netRes)
+                    (if (and (= (type h) 'STR) (setq hEn (handent h))
+                             (sca2d:live-vla-p (setq hObj (vl-catch-all-apply 'vlax-ename->vla-object (list hEn)))))
+                      (progn
+                        (scproj:r2l-apply-hatch-props hObj targetLay hColor hTransp propsMode)
+                        (scproj:r2l-tag-gen-hatch hObj tagStr)
+                        (setq out (cons hObj out))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+
+          ;; Tier 3: Pure-LISP Copy+Explode disjoint sub-region / closed-curve fallback
+          (if (and (null out) (sca2d:live-vla-p targetSpace))
+            (progn
+              (setq tmpCopy (vl-catch-all-apply 'vla-Copy (list regObj)))
+              (if (sca2d:live-vla-p tmpCopy)
+                (progn
+                  (setq expRes  (vl-catch-all-apply 'vla-Explode (list tmpCopy))
+                        expList (sca2d:variant-safearray->list expRes)
+                        subRegs nil curves nil)
+                  (sca2d:safe-delete tmpCopy)
+                  (foreach item expList
+                    (if (sca2d:live-vla-p item)
+                      (progn
+                        (setq oName (vl-catch-all-apply 'vla-get-ObjectName (list item)))
+                        (cond
+                          ((= oName "AcDbRegion") (setq subRegs (cons item subRegs)))
+                          ((member oName '("AcDbLine" "AcDbArc" "AcDbCircle" "AcDbEllipse" "AcDbPolyline" "AcDb2dPolyline" "AcDbSpline"))
+                           (setq curves (cons item curves)))
+                          (T (sca2d:safe-delete item))
+                        )
+                      )
+                    )
+                  )
+                  (cond
+                    (subRegs
+                     (foreach cItem curves (sca2d:safe-delete cItem))
+                     (foreach subR (reverse subRegs)
+                       (setq hObj (_MakeActiveXHatchForReg (list subR) subR patType patU effScale angRad))
+                       (if (and (null hObj) (/= patU "SOLID"))
+                         (setq hObj (_MakeActiveXHatchForReg (list subR) subR 1 "SOLID" 1.0 0.0))
+                       )
+                       (if hObj
+                         (progn
+                           (scproj:r2l-apply-hatch-props hObj targetLay hColor hTransp propsMode)
+                           (scproj:r2l-tag-gen-hatch hObj tagStr)
+                           (setq out (cons hObj out))
+                         )
+                       )
+                       (sca2d:safe-delete subR)
+                     ))
+                    ((and curves (<= (length curves) 2000))
+                     (setq hObj (_MakeActiveXHatchForReg (reverse curves) regObj patType patU effScale angRad))
+                     (if (and (null hObj) (/= patU "SOLID"))
+                       (setq hObj (_MakeActiveXHatchForReg (reverse curves) regObj 1 "SOLID" 1.0 0.0))
+                     )
+                     (if hObj
+                       (progn
+                         (scproj:r2l-apply-hatch-props hObj targetLay hColor hTransp propsMode)
+                         (scproj:r2l-tag-gen-hatch hObj tagStr)
+                         (setq out (cons hObj out))
+                       )
+                     )
+                     (foreach cItem curves (sca2d:safe-delete cItem)))
+                    (T
+                     (foreach cItem curves (sca2d:safe-delete cItem)))
+                  )
+                )
+              )
+            )
+          )
+
+          ;; Tier 4: Final SOLID fallback via ActiveX if every patterned tier failed
+          (if (and (null out) (/= patU "SOLID") (sca2d:live-vla-p targetSpace))
+            (progn
+              (setq hObj (_MakeActiveXHatchForReg (list regObj) regObj 1 "SOLID" 1.0 0.0))
+              (if hObj
+                (progn
+                  (scproj:r2l-apply-hatch-props hObj targetLay hColor hTransp propsMode)
+                  (scproj:r2l-tag-gen-hatch hObj tagStr)
+                  (setq out (list hObj))
+                )
+              )
+            )
+          )
+
+          (reverse out)
         )
       )
     )
   )
-  (reverse out)
 )
 
 ;; Backward-compatible helper used by standalone SC2D-SECT
@@ -1068,20 +1448,20 @@
                              doc hatches reg align effPat effDeg created)
   (setq doc     (vla-get-ActiveDocument (vlax-get-acad-object))
         hatches nil
-        patName (if (and patName (/= patName "") (/= (strcase patName) "NONE")) patName "ANSI31")
+        patName (if (and patName (/= patName "")) patName "ANSI31")
         hScale  (max 0.05 (if (numberp hScale) (float hScale) 1.5))
         hAngle  (if (numberp hAngle) (float hAngle) 0.0))
   (foreach reg regions
     (if (sca2d:live-vla-p reg)
       (progn
-        (setq effPat patName
-              effDeg hAngle)
+        (setq effPat patName effDeg hAngle)
         (if (and (= (strcase patName) "ANSI31") (= (sca2d:cfg 'auto-align-ansi31) 1)
                  (setq align (scproj:r2l-resolve-ansi31 reg)))
           (setq effPat (nth 0 align) effDeg (nth 1 align))
         )
         (setq created (scproj:hatch-region-native doc mspace reg effPat hScale effDeg
-                        layName (sca2d:cfg 'hatch-color) (sca2d:cfg 'hatch-transp) "BYLAYER"))
+                        layName (sca2d:cfg 'hatch-color) (sca2d:cfg 'hatch-transp)
+                        (if (sca2d:cfg 'entity-props) (sca2d:cfg 'entity-props) "BYBLOCK") "SECTION"))
         (setq hatches (append hatches created))
       )
     )
@@ -1089,186 +1469,155 @@
   hatches
 )
 
-;; FULL PHASE D2 CARD 3 R2L POST-PASS ON NAMED VIEW BLOCKS
-;; Processes every block reference in blkVlas:
-;;   - Relayers curves & regions inside block definitions onto Card 3 layers
-;;   - Hatches BOTH Section AND Elevation regions via CadSetup:ScA2dHatchFromRegion
-;;   - Skips unchanged blocks via SCA2D_R2L_SYNC_SIG XRecord cache!
-(defun scproj:apply-card3-r2l-on-blocks (doc blkVlas card3Kv card3Rows /
-                                         layers lockedLayers layObj cfg
-                                         scaleMult hTranspDef hColorDef createHatch autoAlign
-                                         overwriteP propsMode rgbTol sig
-                                         relayedCnt hatchCnt blk bName bLayU prevSig blkDef
-                                         isSecBlk isElevBlk ents e en ed oType rgbInt row act targetLay
-                                         pat hSc hAng hTr align newHatches oldHatches)
-  (setq relayedCnt 0 hatchCnt 0)
-  (if (or (null blkVlas) (null card3Rows))
-    (list 0 0)
+;; Sub-block relayerer (recursing into SOLPROF PV-*/PH-* anonymous sub-blocks)
+;; Uses full 8-level color resolver, sets ByBlock/ByLayer Transparency too, and supports lossless revert!
+;; Returns: (list relayedCnt revertedCnt unmatchedRgbs)
+(defun scproj:r2l-relayer-subblock (doc subBlkName lookupBundle rgbTol propsMode parentCol parentLayCol layCache /
+                                    subDef e en oType colRes colSpec rgbInt xdRgb row targetLay
+                                    relCnt revCnt unmList subRes)
+  (setq subDef  (vl-catch-all-apply 'vla-Item (list (vla-get-Blocks doc) subBlkName))
+        relCnt  0 revCnt 0 unmList nil)
+  (if (sca2d:live-vla-p subDef)
+    (vlax-for e subDef
+      (if (sca2d:live-vla-p e)
+        (progn
+          (setq oType (strcase (vla-get-ObjectName e)))
+          (cond
+            ((= oType "ACDBBLOCKREFERENCE")
+             (setq subRes (scproj:r2l-relayer-subblock doc (vla-get-Name e) lookupBundle rgbTol propsMode
+                            parentCol parentLayCol layCache)
+                   relCnt (+ relCnt (nth 0 subRes))
+                   revCnt (+ revCnt (nth 1 subRes)))
+             (foreach u (nth 2 subRes) (if (not (member u unmList)) (setq unmList (cons u unmList))))
+            )
+            ((not (member oType '("ACDBHATCH" "ACDBTEXT" "ACDBMTEXT")))
+             (setq en     (vlax-vla-object->ename e)
+                   xdRgb  (scproj:r2l-get-orig-rgb-xd en)
+                   colRes (scmat:resolve-entity-rgb doc en parentCol parentLayCol layCache *SCA2D-R2L-XD-ORIG-RGB*)
+                   colSpec (nth 0 colRes)
+                   layCache (nth 1 colRes)
+                   rgbInt (if colSpec (nth 1 colSpec) nil))
+             (if rgbInt
+               (progn
+                 (if (null xdRgb) (scproj:r2l-save-orig-rgb en rgbInt))
+                 (setq row (scmat:lookup-row rgbInt lookupBundle rgbTol))
+                 (cond
+                   ((listp row)
+                    (setq targetLay (sca2d:sanitize-layer-name (cdr (assoc 'layer row))))
+                    (if (scproj:r2l-assign-layer en e targetLay propsMode)
+                      (setq relCnt (1+ relCnt))
+                    ))
+                   (T
+                    (if (and xdRgb (scproj:r2l-revert-entity en e rgbInt))
+                      (setq revCnt (1+ revCnt))
+                    )
+                    (if (and (not (eq row 'SKIPPED)) (not (member rgbInt unmList)))
+                      (setq unmList (cons rgbInt unmList))
+                    ))
+                 )
+               )
+             )
+            )
+          )
+        )
+      )
+    )
+  )
+  (list relCnt revCnt unmList)
+)
+
+;; FULL PHASE D2 CARD 3 R2L POST-PASS ON ALL VIEW BLOCKS (NEW + CACHED!)
+;;   - Runs in-place with ZERO SOLPROF when Card 3 is edited!
+;;   - Supports Auto-Fill Missing (3D+2D), Multi-RGB exact & CIE Lab tolerance matching,
+;;     ACI/RGB layer color mode, full 12-col preset inheritance, lossless RGB revert,
+;;     3-tier .NET/ActiveX/Explode Region-to-Hatch, and SCA2D_R2L_SYNC_SIG caching!
+;; Returns: (list relayedCnt secHatchesCreated elevHatchesCreated revertedCnt autoFilledCnt unmatchedRgbs)
+(defun scproj:apply-card3-r2l-on-blocks-ex (doc blkVlas card3Kv card3Rows ownerHandle forceP /
+                                            layers lockedLayers layObj cfg
+                                            layMode layColMode scaleMult hTranspDef hColorDef createHatch autoAlign
+                                            overwriteP propsMode autoFillP rgbTol savedProps
+                                            dirtyBlks blk prevSig sig lookupBundle uniqueRows
+                                            afRes afGenRows afCluster card3Rec c3Obj c3Meta curH fmtRes
+                                            relayedCnt secHatches elevHatches revertedCnt autoFilledCnt unmatchedRgbs
+                                            fallbackCnt failedRegCnt hatchWarns processedBlkNames hChk hPatActual
+                                            bName bLayU blkDef ents oldHatches newHatches
+                                            e en oType xdRgb colRes colSpec rgbInt layCache row targetLay
+                                            regRole pat hSc hAng align created subRes modifiedP syncedLayers finalLockList r)
+  (setq relayedCnt 0 secHatches 0 elevHatches 0 revertedCnt 0 autoFilledCnt 0 unmatchedRgbs nil
+        fallbackCnt 0 failedRegCnt 0 hatchWarns nil processedBlkNames nil
+        modifiedP  nil)
+  (if (null blkVlas)
+    (list 0 0 0 0 0 nil)
     (progn
+      (scproj:r2l-ensure-xd-apps)
       (setq cfg        (sca2d:merge-cfg *SCA2D-CFG* card3Kv)
-            scaleMult  (if (numberp (cdr (assoc 'hatch-scale-mult cfg))) (float (cdr (assoc 'hatch-scale-mult cfg))) 1.0)
+            layMode    (if (cdr (assoc 'layer-naming cfg)) (cdr (assoc 'layer-naming cfg)) "SC_RAW")
+            layColMode (if (cdr (assoc 'layer-color-mode cfg)) (cdr (assoc 'layer-color-mode cfg)) "ACI")
+            scaleMult  (if (and (numberp (cdr (assoc 'hatch-scale-mult cfg))) (> (cdr (assoc 'hatch-scale-mult cfg)) 0.0))
+                         (float (cdr (assoc 'hatch-scale-mult cfg))) 0.2)
             hTranspDef (if (cdr (assoc 'hatch-transp cfg)) (cdr (assoc 'hatch-transp cfg)) "50")
             hColorDef  (if (cdr (assoc 'hatch-color cfg))  (cdr (assoc 'hatch-color cfg))  "8")
             createHatch (= (cdr (assoc 'create-hatches cfg)) 1)
             autoAlign   (= (cdr (assoc 'auto-align-ansi31 cfg)) 1)
             overwriteP  (= (cdr (assoc 'overwrite-layers cfg)) 1)
-            propsMode  (if (cdr (assoc 'entity-props cfg)) (cdr (assoc 'entity-props cfg)) "BYLAYER")
-            rgbTol     (if (numberp (cdr (assoc 'rgb-tolerance cfg))) (fix (cdr (assoc 'rgb-tolerance cfg))) 12)
+            propsMode  (if (cdr (assoc 'entity-props cfg)) (cdr (assoc 'entity-props cfg)) "BYBLOCK")
+            autoFillP   (= (cdr (assoc 'auto-fill-missing cfg)) 1)
+            rgbTol     (if (numberp (cdr (assoc 'rgb-tolerance cfg))) (fix (cdr (assoc 'rgb-tolerance cfg))) 0)
+            savedProps (if (and ownerHandle (fboundp 'scmat:read-card3-props)) (scmat:read-card3-props ownerHandle) nil)
             sig        (scproj:r2l-card3-sig card3Kv card3Rows))
 
-      ;; 1. Sync Card 3 layers upfront
-      (scproj:sync-card3-layers doc card3Rows overwriteP)
-
-      ;; 2. Temporarily unlock all locked layers once
-      (setq layers (vla-get-Layers doc) lockedLayers nil)
-      (vlax-for layObj layers
-        (if (= (vla-get-Lock layObj) :vlax-true)
-          (progn
-            (setq lockedLayers (cons (vla-get-Name layObj) lockedLayers))
-            (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false))
-          )
-        )
-      )
-
-      ;; 3. Process each named view block definition
+      ;; 0. Partition blocks into dirty vs cache-hit BEFORE touching any layers!
+      (setq dirtyBlks nil)
       (foreach blk blkVlas
         (if (and (sca2d:live-vla-p blk)
                  (= (strcase (vla-get-ObjectName blk)) "ACDBBLOCKREFERENCE"))
           (progn
-            (setq bName   (vla-get-Name blk)
-                  bLayU   (strcase (vla-get-Layer blk))
-                  prevSig (if (fboundp 'CadSetup:ScA2dReadXrec)
+            (setq prevSig (if (and (not forceP) (fboundp 'CadSetup:ScA2dReadXrec))
                             (car (CadSetup:ScA2dReadXrec (vla-get-Handle blk) "SCA2D_R2L_SYNC_SIG"))
                             nil))
-            (if (/= prevSig sig)
-              (progn
-                (setq blkDef    (vl-catch-all-apply 'vla-Item (list (vla-get-Blocks doc) bName))
-                      isSecBlk  (or (wcmatch bLayU "*SECTION*")   (wcmatch (strcase bName) "*_SCA2D-SECTION"))
-                      isElevBlk (or (wcmatch bLayU "*ELEVATION*") (wcmatch (strcase bName) "*_SCA2D-ELEVATION"))
-                      ents      nil
-                      oldHatches nil
-                      newHatches nil)
-                (if (sca2d:live-vla-p blkDef)
-                  (progn
-                    ;; Snapshot block entities (including unpacking nested SOLPROF sub-blocks if any)
-                    (vlax-for e blkDef
-                      (if (sca2d:live-vla-p e)
-                        (setq ents (cons e ents))
-                      )
-                    )
-                    (setq ents (reverse ents))
+            (if (or forceP (null prevSig) (/= prevSig sig) (and autoFillP (null card3Rows)))
+              (setq dirtyBlks (cons blk dirtyBlks))
+            )
+          )
+        )
+      )
+      (setq dirtyBlks (reverse dirtyBlks))
 
-                    ;; Remove prior R2L-generated hatches first (100% idempotent!)
-                    (foreach e ents
-                      (if (and (= (strcase (vla-get-ObjectName e)) "ACDBHATCH")
-                               (scproj:r2l-is-gen-hatch-p (vlax-vla-object->ename e)))
-                        (setq oldHatches (cons e oldHatches))
-                      )
-                    )
-                    (foreach e oldHatches (sca2d:safe-delete e))
-
-                    ;; Walk remaining entities (recursing 1 level into anonymous SOLPROF PV/PH sub-blocks!)
-                    (foreach e ents
-                      (if (sca2d:live-vla-p e)
-                        (progn
-                          (setq oType (strcase (vla-get-ObjectName e)))
-                          (cond
-                            ;; Nested SOLPROF anonymous sub-block inside named view block -> relayer its curves!
-                            ((= oType "ACDBBLOCKREFERENCE")
-                             (scproj:r2l-relayer-subblock doc (vla-get-Name e) card3Rows rgbTol propsMode)
-                            )
-                            ;; Region (Section cut OR Elevation fill!)
-                            ((= oType "ACDBREGION")
-                             (setq en     (vlax-vla-object->ename e)
-                                   rgbInt (scproj:r2l-get-orig-rgb en))
-                             (if rgbInt
-                               (progn
-                                 (scproj:r2l-save-orig-rgb en rgbInt)
-                                 (setq row (scproj:r2l-match-row rgbInt card3Rows rgbTol))
-                                 (if row
-                                   (progn
-                                     (setq act       (strcase (vl-princ-to-string (cdr (assoc 'action row))))
-                                           targetLay (sca2d:sanitize-layer-name (cdr (assoc 'layer row))))
-                                     (if (/= act "SKIP")
-                                       (progn
-                                         (vl-catch-all-apply 'vla-put-Layer (list e targetLay))
-                                         (vl-catch-all-apply 'vla-put-Color (list e 256))
-                                         (vl-catch-all-apply 'vla-put-Linetype
-                                           (list e (if (= (strcase propsMode) "BYBLOCK") "ByBlock" "ByLayer")))
-                                         (vl-catch-all-apply 'vla-put-Lineweight
-                                           (list e (if (= (strcase propsMode) "BYBLOCK") -2 -1)))
-                                         (setq relayedCnt (1+ relayedCnt))
-
-                                         ;; Generate native B-Rep Hatch for BOTH Section AND Elevation regions!
-                                         (if (and createHatch (or isSecBlk isElevBlk))
-                                           (progn
-                                             (setq pat  (if isElevBlk "SOLID"
-                                                          (if (cdr (assoc 'hatch-pat row)) (cdr (assoc 'hatch-pat row)) "ANSI31"))
-                                                   hSc  (* scaleMult (if (numberp (cdr (assoc 'h-scale row))) (float (cdr (assoc 'h-scale row))) 1.0))
-                                                   hAng (if (numberp (cdr (assoc 'h-angle row))) (float (cdr (assoc 'h-angle row))) 0.0)
-                                                   hTr  (if (and (cdr (assoc 'h-transp row)) (/= (cdr (assoc 'h-transp row)) "-"))
-                                                          (cdr (assoc 'h-transp row))
-                                                          hTranspDef))
-                                             (if (and (not isElevBlk) (= (strcase pat) "ANSI31") autoAlign
-                                                      (setq align (scproj:r2l-resolve-ansi31 e)))
-                                               (setq pat (nth 0 align) hAng (nth 1 align))
-                                             )
-                                             (if (/= (strcase pat) "NONE")
-                                               (progn
-                                                 (setq newHatches
-                                                   (append newHatches
-                                                     (scproj:hatch-region-native doc blkDef e pat hSc hAng targetLay
-                                                       (if isElevBlk "BYLAYER" hColorDef) hTr propsMode)))
-                                                 (setq hatchCnt (+ hatchCnt (length newHatches)))
-                                               )
-                                             )
-                                           )
-                                         )
-                                       )
-                                     )
-                                   )
-                                 )
-                               )
-                             )
-                            )
-                            ;; Direct curves inside block definition
-                            ((not (member oType '("ACDBHATCH" "ACDBTEXT" "ACDBMTEXT")))
-                             (setq en     (vlax-vla-object->ename e)
-                                   rgbInt (scproj:r2l-get-orig-rgb en))
-                             (if rgbInt
-                               (progn
-                                 (scproj:r2l-save-orig-rgb en rgbInt)
-                                 (setq row (scproj:r2l-match-row rgbInt card3Rows rgbTol))
-                                 (if row
-                                   (progn
-                                     (setq act       (strcase (vl-princ-to-string (cdr (assoc 'action row))))
-                                           targetLay (sca2d:sanitize-layer-name (cdr (assoc 'layer row))))
-                                     (if (/= act "SKIP")
-                                       (progn
-                                         (vl-catch-all-apply 'vla-put-Layer (list e targetLay))
-                                         (vl-catch-all-apply 'vla-put-Color (list e 256))
-                                         (vl-catch-all-apply 'vla-put-Linetype
-                                           (list e (if (= (strcase propsMode) "BYBLOCK") "ByBlock" "ByLayer")))
-                                         (vl-catch-all-apply 'vla-put-Lineweight
-                                           (list e (if (= (strcase propsMode) "BYBLOCK") -2 -1)))
-                                         (setq relayedCnt (1+ relayedCnt))
-                                       )
-                                     )
-                                   )
-                                 )
-                               )
-                             )
-                            )
-                          )
-                        )
-                      )
-                    )
-
-                    (if newHatches (scproj:set-draw-order blkDef newHatches nil))
-                    (if (fboundp 'CadSetup:ScA2dWriteXrec)
-                      (CadSetup:ScA2dWriteXrec (vla-get-Handle blk) "SCA2D_R2L_SYNC_SIG" (list sig))
-                    )
-                  )
+      ;; Optional Auto-Fill Missing RGBs when AUTO_FILL_MISSING = T and views are dirty (or table empty)
+      (if (and autoFillP (or dirtyBlks (null card3Rows)) (fboundp 'scmat:scan-missing-rgbs))
+        (progn
+          (setq afRes     (scmat:scan-missing-rgbs doc (if dirtyBlks dirtyBlks blkVlas) card3Rows rgbTol layMode)
+                afGenRows (nth 0 afRes))
+          (if afGenRows
+            (progn
+              (setq card3Rows     (append card3Rows afGenRows)
+                    afCluster     (if (> rgbTol 0)
+                                    (scmat:cluster-rows-by-tolerance card3Rows rgbTol layMode)
+                                    (list card3Rows 0))
+                    card3Rows     (nth 0 afCluster)
+                    autoFilledCnt (length afGenRows)
+                    sig           (scproj:r2l-card3-sig card3Kv card3Rows)
+                    dirtyBlks     (vl-remove-if-not
+                                    '(lambda (b) (and (sca2d:live-vla-p b)
+                                                      (= (strcase (vla-get-ObjectName b)) "ACDBBLOCKREFERENCE")))
+                                    blkVlas))
+              ;; Update live Card 3 MText in place so newly auto-filled rows are visible & editable!
+              (if (and ownerHandle (fboundp 'sca2d:cards-collect)
+                       (setq card3Rec (car (sca2d:cards-collect ownerHandle "CARD3"))))
+                (progn
+                  (setq c3Obj  (cdr (assoc 'obj card3Rec))
+                        c3Meta (cdr (assoc 'meta card3Rec))
+                        curH   (vl-catch-all-apply 'vla-get-Height (list c3Obj)))
+                  (if (or (vl-catch-all-error-p curH) (not (numberp curH)) (<= curH 0.0)) (setq curH 18.0))
+                  (setq fmtRes (sca2d:card-format "CARD3" (cdr (assoc 'raw-name c3Meta)) nil
+                                 *SCA2D-CARD3-KV-SCHEMA* card3Kv
+                                 "MATERIALS -> LAYERS & HATCHES (SC_RAW / R2L_STUDIO)"
+                                 *SCA2D-CARD3-TABLE-SCHEMA* card3Rows))
+                  (vl-catch-all-apply 'vla-put-TextString (list c3Obj (nth 0 fmtRes)))
+                  (sca2d:mt-fit-width c3Obj curH (nth 1 fmtRes))
+                  (sca2d:mt-apply-bg-mask c3Obj)
+                  (sca2d:card-write-xrec c3Obj ownerHandle "CARD3" (cdr (assoc 'raw-name c3Meta)) (sca2d:str-hash (nth 0 fmtRes)))
+                  (if (fboundp 'scmat:save-card3-props) (scmat:save-card3-props ownerHandle card3Rows))
                 )
               )
             )
@@ -1276,58 +1625,237 @@
         )
       )
 
-      ;; 4. Re-lock originally locked layers
-      (foreach bName lockedLayers
-        (if (tblsearch "LAYER" bName)
-          (progn
-            (setq layObj (vl-catch-all-apply 'vla-Item (list layers bName)))
-            (if (sca2d:live-vla-p layObj)
-              (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-true))
+      (if (or (null card3Rows) (null dirtyBlks))
+        (list 0 0 0 0 autoFilledCnt nil)
+        (progn
+          (setq lookupBundle (scmat:build-lookup card3Rows)
+                uniqueRows   (nth 0 lookupBundle)
+                syncedLayers (mapcar '(lambda (x) (strcase (sca2d:sanitize-layer-name (cdr (assoc 'layer x))))) uniqueRows))
+
+          ;; 1. Sync Card 3 layers upfront (full ACI/RGB + inherited Ltype/Lwt/Plot/Transp/Desc)
+          (scproj:sync-card3-layers-ex doc uniqueRows overwriteP layColMode savedProps)
+
+          ;; 2. Temporarily unlock all locked layers once
+          (setq layers (vla-get-Layers doc) lockedLayers nil)
+          (vlax-for layObj layers
+            (if (= (vla-get-Lock layObj) :vlax-true)
+              (progn
+                (setq lockedLayers (cons (vla-get-Name layObj) lockedLayers))
+                (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false))
+              )
             )
           )
+
+          ;; 3. Process each dirty named view block definition (deduped by block def name!)
+          (setq layCache nil)
+          (foreach blk dirtyBlks
+            (setq bName      (vla-get-Name blk)
+                  bLayU      (strcase (vla-get-Layer blk))
+                  blkDef     (if (not (member (strcase bName) processedBlkNames))
+                               (vl-catch-all-apply 'vla-Item (list (vla-get-Blocks doc) bName))
+                               nil)
+                  ents       nil
+                  oldHatches nil
+                  newHatches nil)
+            (if (sca2d:live-vla-p blkDef)
+              (progn
+                (setq processedBlkNames (cons (strcase bName) processedBlkNames))
+                (vlax-for e blkDef
+                  (if (sca2d:live-vla-p e) (setq ents (cons e ents)))
+                )
+                (setq ents (reverse ents))
+
+                ;; Remove prior R2L-generated hatches first (100% idempotent!)
+                (foreach e ents
+                  (if (and (= (strcase (vla-get-ObjectName e)) "ACDBHATCH")
+                           (scproj:r2l-is-gen-hatch-p (vlax-vla-object->ename e)))
+                    (setq oldHatches (cons e oldHatches))
+                  )
+                )
+                (foreach e oldHatches (if (sca2d:safe-delete e) (setq modifiedP T)))
+
+                ;; Walk remaining entities inside blkDef
+                (foreach e ents
+                  (if (sca2d:live-vla-p e)
+                    (progn
+                      (setq oType (strcase (vla-get-ObjectName e)))
+                      (cond
+                        ;; Nested SOLPROF anonymous sub-block (PV-* / PH-*) -> relayer curves & preserve HIDDEN ByBlock!
+                        ((= oType "ACDBBLOCKREFERENCE")
+                         (setq subRes      (scproj:r2l-relayer-subblock doc (vla-get-Name e) lookupBundle rgbTol propsMode nil nil layCache)
+                               relayedCnt  (+ relayedCnt  (nth 0 subRes))
+                               revertedCnt (+ revertedCnt (nth 1 subRes)))
+                         (if (or (> (nth 0 subRes) 0) (> (nth 1 subRes) 0)) (setq modifiedP T))
+                         (foreach r (nth 2 subRes) (if (not (member r unmatchedRgbs)) (setq unmatchedRgbs (cons r unmatchedRgbs))))
+                        )
+                        ;; Region (Section cut OR Elevation fill!)
+                        ((= oType "ACDBREGION")
+                         (setq en      (vlax-vla-object->ename e)
+                               xdRgb   (scproj:r2l-get-orig-rgb-xd en)
+                               colRes  (scmat:resolve-entity-rgb doc en nil nil layCache *SCA2D-R2L-XD-ORIG-RGB*)
+                               colSpec (nth 0 colRes)
+                               layCache (nth 1 colRes)
+                               rgbInt  (if colSpec (nth 1 colSpec) nil))
+                         (if rgbInt
+                           (progn
+                             (if (null xdRgb) (scproj:r2l-save-orig-rgb en rgbInt))
+                             (setq row (scmat:lookup-row rgbInt lookupBundle rgbTol))
+                             (cond
+                               ((listp row)
+                                (setq regRole   (scproj:r2l-detect-region-role en bName bLayU)
+                                      targetLay (sca2d:sanitize-layer-name (cdr (assoc 'layer row))))
+                                (if (scproj:r2l-assign-layer en e targetLay propsMode)
+                                  (setq relayedCnt (1+ relayedCnt) modifiedP T)
+                                )
+                                (if (and createHatch regRole)
+                                  (progn
+                                    (setq pat  (if (= regRole "ELEVATION")
+                                                 "SOLID"
+                                                 (if (cdr (assoc 'hatch-pat row)) (cdr (assoc 'hatch-pat row)) "NONE"))
+                                          hSc  (* scaleMult (if (numberp (cdr (assoc 'h-scale row))) (float (cdr (assoc 'h-scale row))) 1.0))
+                                          hAng (if (numberp (cdr (assoc 'h-angle row))) (float (cdr (assoc 'h-angle row))) 0.0))
+                                    (if (and (= regRole "SECTION") (= (strcase pat) "ANSI31") autoAlign
+                                             (setq align (scproj:r2l-resolve-ansi31 e)))
+                                      (setq pat (nth 0 align) hAng (nth 1 align))
+                                    )
+                                    (setq created (scproj:hatch-region-native doc blkDef e pat hSc hAng targetLay
+                                                    (if (= regRole "ELEVATION") "BYLAYER" hColorDef)
+                                                    hTranspDef propsMode regRole))
+                                    (if created
+                                      (progn
+                                        (setq newHatches (append newHatches created)
+                                              modifiedP  T)
+                                        (if (= regRole "ELEVATION")
+                                          (setq elevHatches (+ elevHatches (length created)))
+                                          (progn
+                                            (setq secHatches (+ secHatches (length created)))
+                                            (if (and (/= (strcase pat) "SOLID") (/= (strcase pat) "NONE") (/= pat ""))
+                                              (foreach hChk created
+                                                (setq hPatActual (vl-catch-all-apply 'vla-get-PatternName (list hChk)))
+                                                (if (and (= (type hPatActual) 'STR) (= (strcase hPatActual) "SOLID"))
+                                                  (progn
+                                                    (setq fallbackCnt (1+ fallbackCnt))
+                                                    (if (not (member (strcat targetLay " : '" pat "' -> SOLID") hatchWarns))
+                                                      (setq hatchWarns (cons (strcat targetLay " : '" pat "' -> SOLID") hatchWarns))
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                      (progn
+                                        (setq failedRegCnt (1+ failedRegCnt))
+                                        (if (not (member (strcat targetLay " : region failed to hatch ('" pat "')") hatchWarns))
+                                          (setq hatchWarns (cons (strcat targetLay " : region failed to hatch ('" pat "')") hatchWarns))
+                                        )
+                                      )
+                                    )
+                                  )
+                                ))
+                               (T
+                                (if (and xdRgb (scproj:r2l-revert-entity en e rgbInt))
+                                  (setq revertedCnt (1+ revertedCnt) modifiedP T)
+                                )
+                                (if (and (not (eq row 'SKIPPED)) (not (member rgbInt unmatchedRgbs)))
+                                  (setq unmatchedRgbs (cons rgbInt unmatchedRgbs))
+                                ))
+                             )
+                           )
+                         )
+                        )
+                        ;; Direct curves inside block definition
+                        ((not (member oType '("ACDBHATCH" "ACDBTEXT" "ACDBMTEXT")))
+                         (setq en      (vlax-vla-object->ename e)
+                               xdRgb   (scproj:r2l-get-orig-rgb-xd en)
+                               colRes  (scmat:resolve-entity-rgb doc en nil nil layCache *SCA2D-R2L-XD-ORIG-RGB*)
+                               colSpec (nth 0 colRes)
+                               layCache (nth 1 colRes)
+                               rgbInt  (if colSpec (nth 1 colSpec) nil))
+                         (if rgbInt
+                           (progn
+                             (if (null xdRgb) (scproj:r2l-save-orig-rgb en rgbInt))
+                             (setq row (scmat:lookup-row rgbInt lookupBundle rgbTol))
+                             (cond
+                               ((listp row)
+                                (setq targetLay (sca2d:sanitize-layer-name (cdr (assoc 'layer row))))
+                                (if (scproj:r2l-assign-layer en e targetLay propsMode)
+                                  (setq relayedCnt (1+ relayedCnt) modifiedP T)
+                                ))
+                               (T
+                                (if (and xdRgb (scproj:r2l-revert-entity en e rgbInt))
+                                  (setq revertedCnt (1+ revertedCnt) modifiedP T)
+                                )
+                                (if (and (not (eq row 'SKIPPED)) (not (member rgbInt unmatchedRgbs)))
+                                  (setq unmatchedRgbs (cons rgbInt unmatchedRgbs))
+                                ))
+                             )
+                           )
+                         )
+                        )
+                      )
+                    )
+                  )
+                )
+
+                (if newHatches (scproj:set-draw-order blkDef newHatches nil))
+              )
+            )
+            (if (fboundp 'CadSetup:ScA2dWriteXrec)
+              (CadSetup:ScA2dWriteXrec (vla-get-Handle blk) "SCA2D_R2L_SYNC_SIG" (list sig))
+            )
+          )
+
+          ;; 4. Restore layer lock states (respecting LOCKED preset flags on synced layers!)
+          (setq finalLockList nil)
+          (foreach bName lockedLayers
+            (if (not (member (strcase bName) syncedLayers))
+              (setq finalLockList (cons bName finalLockList))
+            )
+          )
+          (foreach r uniqueRows
+            (setq e (if (fboundp 'scmat:resolve-row-layer-props) (scmat:resolve-row-layer-props r savedProps) nil))
+            (if (and e (cdr (assoc 'locked e)))
+              (setq finalLockList (cons (sca2d:sanitize-layer-name (cdr (assoc 'layer r))) finalLockList))
+            )
+          )
+          (foreach bName finalLockList
+            (if (tblsearch "LAYER" bName)
+              (progn
+                (setq layObj (vl-catch-all-apply 'vla-Item (list layers bName)))
+                (if (sca2d:live-vla-p layObj)
+                  (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-true))
+                )
+              )
+            )
+          )
+
+          ;; 5. Force viewport regeneration with HPMAXLOOPS >= 200000 so block hatches render immediately!
+          (if modifiedP
+            (progn
+              (scproj:r2l-ensure-hpmaxloops 200000)
+              (vl-catch-all-apply 'vla-Regen (list doc (if (boundp 'acAllViewports) acAllViewports 1)))
+            )
+          )
+
+          (if hatchWarns
+            (foreach r (reverse hatchWarns)
+              (princ (strcat "\n  [SCA2D-R2L Hatch WARN] " r))
+            )
+          )
+
+          (list relayedCnt secHatches elevHatches revertedCnt autoFilledCnt (reverse unmatchedRgbs))
         )
       )
-      (list relayedCnt hatchCnt)
     )
   )
 )
 
-(defun scproj:r2l-relayer-subblock (doc subBlkName card3Rows rgbTol propsMode /
-                                    subDef e en rgbInt row act targetLay)
-  (setq subDef (vl-catch-all-apply 'vla-Item (list (vla-get-Blocks doc) subBlkName)))
-  (if (sca2d:live-vla-p subDef)
-    (vlax-for e subDef
-      (if (and (sca2d:live-vla-p e)
-               (not (member (strcase (vla-get-ObjectName e)) '("ACDBHATCH" "ACDBBLOCKREFERENCE"))))
-        (progn
-          (setq en     (vlax-vla-object->ename e)
-                rgbInt (scproj:r2l-get-orig-rgb en))
-          (if rgbInt
-            (progn
-              (scproj:r2l-save-orig-rgb en rgbInt)
-              (setq row (scproj:r2l-match-row rgbInt card3Rows rgbTol))
-              (if row
-                (progn
-                  (setq act       (strcase (vl-princ-to-string (cdr (assoc 'action row))))
-                        targetLay (sca2d:sanitize-layer-name (cdr (assoc 'layer row))))
-                  (if (/= act "SKIP")
-                    (progn
-                      (vl-catch-all-apply 'vla-put-Layer (list e targetLay))
-                      (vl-catch-all-apply 'vla-put-Color (list e 256))
-                      (vl-catch-all-apply 'vla-put-Linetype
-                        (list e (if (= (strcase propsMode) "BYBLOCK") "ByBlock" "ByLayer")))
-                      (vl-catch-all-apply 'vla-put-Lineweight
-                        (list e (if (= (strcase propsMode) "BYBLOCK") -2 -1)))
-                    )
-                  )
-                )
-              )
-            )
-          )
-        )
-      )
-    )
-  )
+;; Backward-compatible 4-arg wrapper returning (list relayedCnt totalHatches)
+(defun scproj:apply-card3-r2l-on-blocks (doc blkVlas card3Kv card3Rows / res)
+  (setq res (scproj:apply-card3-r2l-on-blocks-ex doc blkVlas card3Kv card3Rows nil nil))
+  (list (nth 0 res) (+ (nth 1 res) (nth 2 res)))
 )
 
 ;;; ----------------------------------------------------------------------------

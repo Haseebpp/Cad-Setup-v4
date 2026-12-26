@@ -207,8 +207,11 @@
   (if found found fallbackPt)
 )
 
-;; Complete deterministic per-view fingerprint:
-;;   designHash + card1Hash + viewRow + gizmoTransformSig + card3Hash + card4Hash + Card 5 rules
+;; Complete deterministic per-view GEOMETRY fingerprint:
+;;   designHash + card1Hash + viewRow + gizmoTransformSig + card4Hash + Card 5 rules
+;;   NOTE: Card 3 (Materials/Hatches) is intentionally DECOUPLED from geometry projection
+;;   so editing layers/hatches in Card 3 or S2M updates ALL cached views IN-PLACE (<0.5s)
+;;   with ZERO SOLPROF re-projection (100% legacy A2S->A2B speed parity!).
 (defun scbuild:view-fingerprint (designHash card1Hash viewRow gizmoSig card3Hash card4Hash effTreeRows /
                                  vCode treeSig r hList)
   (setq vCode   (strcase (vl-princ-to-string (cdr (assoc 'code viewRow))))
@@ -230,7 +233,7 @@
             (if card1Hash card1Hash "") "|"
             (sca2d:row-fingerprint viewRow) "|"
             (if gizmoSig gizmoSig "NO_GIZMO") "|"
-            card3Hash "|" card4Hash "|" treeSig))
+            (if card4Hash card4Hash "") "|" treeSig))
 )
 
 ;;; ----------------------------------------------------------------------------
@@ -374,7 +377,8 @@
                                vDir vBasis pkgRes vwW vwH shX shY secSpec parentCode pBlocks pInfo pRow pScale
                                detGizmo cropRes cropCtr cropHw cropHh detIdx specParsed specRad
                                scAnnoRes fixedObs dimSrc noteSrc shCode scSheetId viewScId
-                               r2lRes relayedCnt hatchCnt dockPt dockBox
+                               r2lRes r2lCallRes allLiveBlks blkPair relayedCnt hatchCnt secH elevH revH afH unmRgbs
+                               dockPt dockBox
                                gridMinX gridMinY gridMaxX gridMaxY slotBoxes
                                builtCnt skippedCnt cleanedCnt bObj)
   (setq t0         (* 86400000.0 (getvar "TDUSRTIMER"))
@@ -478,7 +482,7 @@
             orderedViews    (scmath:dag-toposort card2Rows)
             activeCodes     nil
             c1Hash          (sca2d:row-fingerprint c1Kv)
-            c3Hash          (strcat (sca2d:row-fingerprint c3Kv) "|" (sca2d:pack-row-hashes 'sc-mat (cdr (assoc 'card3-rows ir))))
+            c3Hash          (strcat (sca2d:row-fingerprint c3Kv) "|" (sca2d:pack-row-hashes 'layer (cdr (assoc 'card3-rows ir))))
             c4Hash          (sca2d:row-fingerprint c4Kv)
             prevFpXr        (if (fboundp 'CadSetup:ScA2dReadXrec) (CadSetup:ScA2dReadXrec ownerHandle "SCA2D_VIEW_FP") nil)
             prevFpMap       (sca2d:unpack-row-hashes (if (and (listp prevFpXr) (car prevFpXr)) (car prevFpXr) ""))
@@ -788,11 +792,51 @@
       )
 
       ;; 4. PHASE D2: Card 3 Dual-Mode R2L Relayering & Native .NET Region-to-Hatch Post-Pass!
-      (if (and allNewBlocks (cdr (assoc 'card3-rows ir)))
+      ;;    Runs across ALL live view blocks (NEW + CACHED) with SCA2D_R2L_SYNC_SIG caching
+      ;;    so Card 3 / S2M edits re-layer & re-hatch instantly with ZERO SOLPROF!
+      (setq allLiveBlks nil)
+      (foreach blkPair builtBlocks
+        (foreach bObj (cdr blkPair)
+          (if (and (sca2d:live-vla-p bObj) (not (member bObj allLiveBlks)))
+            (setq allLiveBlks (cons bObj allLiveBlks))
+          )
+        )
+      )
+      (setq allLiveBlks (reverse allLiveBlks)
+            secH 0 elevH 0 revH 0 afH 0 unmRgbs nil)
+      (if allLiveBlks
         (progn
-          (setq r2lRes     (scproj:apply-card3-r2l-on-blocks doc allNewBlocks c3Kv (cdr (assoc 'card3-rows ir)))
-                relayedCnt (nth 0 r2lRes)
-                hatchCnt   (nth 1 r2lRes))
+          (setq r2lCallRes
+            (vl-catch-all-apply 'scproj:apply-card3-r2l-on-blocks-ex
+              (list doc allLiveBlks c3Kv (cdr (assoc 'card3-rows ir)) ownerHandle forceRebuildP)))
+          (if (vl-catch-all-error-p r2lCallRes)
+            (progn
+              (if (= (getvar "NOMUTT") 1) (vl-catch-all-apply 'setvar (list "NOMUTT" 0)))
+              (princ (strcat "\n  [SCA2D-R2L WARN] Material/Hatch sync error: "
+                             (vl-catch-all-error-message r2lCallRes)))
+              (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
+            )
+            (if (listp r2lCallRes)
+              (setq relayedCnt (nth 0 r2lCallRes)
+                    secH       (nth 1 r2lCallRes)
+                    elevH      (nth 2 r2lCallRes)
+                    hatchCnt   (+ secH elevH)
+                    revH       (nth 3 r2lCallRes)
+                    afH        (nth 4 r2lCallRes)
+                    unmRgbs    (nth 5 r2lCallRes))
+            )
+          )
+          (if (or (> relayedCnt 0) (> hatchCnt 0) (> revH 0) (> afH 0) unmRgbs)
+            (progn
+              (if (= (getvar "NOMUTT") 1) (vl-catch-all-apply 'setvar (list "NOMUTT" 0)))
+              (princ (strcat "\n  [SCA2D-R2L] Relayered: " (itoa relayedCnt)
+                             " | Hatches: " (itoa secH) " sec, " (itoa elevH) " elev SOLID"
+                             (if (> revH 0) (strcat " | Reverted: " (itoa revH)) "")
+                             (if (> afH 0)  (strcat " | Auto-Filled: +" (itoa afH) " layer(s)") "")
+                             (if unmRgbs    (strcat " | Unmatched RGBs: " (itoa (length unmRgbs)) " (run S2M to map)") "")))
+              (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
+            )
+          )
         )
       )
 

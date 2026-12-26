@@ -108,6 +108,7 @@
 (defun c:REA   () (initcommandversion) (command "_.REGENALL")  (princ)) ; REA   -> Regenerate all viewports and model tabs
 (defun c:VR    () (c:VPCLIPRECTANGLE))                                  ; VR    -> Copy Viewport & Clip with Rectangle (VPCLIPRECTANGLE)
 (defun c:VD    () (c:VPCLIPDELETE))                                     ; VD    -> Delete viewport clipping boundary (VPCLIPDELETE)
+(defun c:SHS   () (c:SHEETSERIES))                                      ; SHS   -> Interactive ISO Sheet Scale Series Generator (SHEETSERIES)
 (defun c:ZA    () (c:ZOOMANNO))                                         ; ZA    -> Dynamic Annotative Scale from Zoom (ZOOMANNO)
 (defun c:ZANNO () (c:ZOOMANNO))                                         ; ZANNO -> Dynamic Annotative Scale from Zoom (ZOOMANNO)
 
@@ -166,6 +167,18 @@
 (defun c:SCS            () (c:SC-SYNC))                           ; SCS            -> Re-export & sync all SolidCraft-linked assemblies
 (defun c:SCINF          () (c:SC-INFO))                           ; SCINF          -> Inspect extracted SolidCraft materials, BOM & metadata
 (defun c:SCEXP          () (c:SC-EXPORT))                         ; SCEXP          -> Headless export .sc/.solidcraft -> .step + .sc.json
+
+;;; --- SOLIDCRAFT A2D PROJECTOR LINK (14_SolidCraftA2DProjectorLink) --------
+(defun c:S2S            () (c:SC2D-STAGE))                        ; S2S            -> Initial Setup DCL -> Stage 3D model, gizmos & 5 MText cards
+(defun c:S2S-NEW        () (c:SC2D-STAGE-NEW))                    ; S2S-NEW        -> Stage additional .sc or 3D CAD assembly side-by-side
+(defun c:S2S-SET-ORIGIN () (c:SC2D-STAGE-SET-ORIGIN))             ; S2S-SET-ORIGIN -> Pick custom 1:1 Canonical Model Space grid origin
+(defun c:S2B            () (c:SC2D-BUILD))                        ; S2B            -> Zero-prompt incremental DAG build from 5 MText cards & gizmos
+(defun c:S2BR           () (c:SC2D-REBUILD))                      ; S2BR           -> Full clean rebuild bypassing view fingerprint cache
+(defun c:S2SYNC         () (c:SC2D-SYNC))                         ; S2SYNC         -> Re-export .sc & 3-way user-edits-win merge into 5 cards
+(defun c:S2D            () (c:SC2D))                              ; S2D            -> Re-open 2-way DCL synced with live 5 MText cards
+(defun c:S2TREE         () (c:SC2D-TREE))                         ; S2TREE         -> Apply Card 5 Component Browser VIS/OPAC live to 3D preview
+(defun c:S2REC          () (c:SC2D-RECOVER))                      ; S2REC          -> Blackboard sysvar & SCA2D_TEMP_DEBRIS crash recovery
+(defun c:S2RELOAD       () (c:SC2D-RELOAD))                       ; S2RELOAD       -> Hot-reload 14_SolidCraftA2DProjectorLink modules & schemas
 
 (if *CadSetup-Debug*
   (princ "\n[99_Aliases.lsp] Consolidated personal aliases loaded successfully.")

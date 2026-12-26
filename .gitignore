@@ -20,6 +20,9 @@ Logs/
 bin/
 obj/
 
+# Local scratch / issue tracking
+.scratch/
+
 # OS and IDE files
 .DS_Store
 Thumbs.db

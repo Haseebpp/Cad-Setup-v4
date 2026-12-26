@@ -28,6 +28,8 @@ Target environment: **AutoCAD 2027 (.NET 10, `net10.0-windows`)** on Windows for
      - `04_Layout-Views.lsp`, `05_Selection-Filters.lsp`, `06_Utilities.lsp`, `07_Copy-Utilities.lsp`, `08_Dynamic-Stretch.lsp`, `09_Shrinkwrap.lsp`
      - `10_Auto2DProjector/` (`00_`..`11_`, `12_Stage/12a..12d`, `13_RGBToLayer/13a..13f`, `14_A2D_Stage_Settings_MText.lsp`, `15_A2D_Client_Clean.lsp`)
      - `11_PolyConverter.lsp`, `12_Editor-Macros.lsp`
+     - `13_SolidCraftLink/` (SolidCraft `.sc` → `.step` + `.sc.json` live-link)
+     - `14_SolidCraftA2DProjectorLink/` (self-contained SolidCraft 2D drawing bridge & staging suite — see [`Commands/14_SolidCraftA2DProjectorLink/AGENTS.md`](Commands/14_SolidCraftA2DProjectorLink/AGENTS.md))
      - `99_Aliases.lsp` (**always loads last**; pure 1-line aliases and overrides only)
    - **Level 4 — `UI/`**: `*-CTRL.lsp` controllers paired with static `.dcl` dialogs.
    - **Level 5 — `DotNet/`**: Compiles changed `DotNet_*.cs` files into `DotNet/bin/<Module>/<yyyymmddhhmmss>/<Module>_<stamp>.dll` and `NETLOAD`s them once per AutoCAD process (tracked via `vl-bb-ref '*CadSetup-DotNet-Loaded*`).

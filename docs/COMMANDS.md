@@ -4,9 +4,9 @@
 
 ## Summary
 
-- **AutoLISP Commands (c:*):** 353 (220 module commands + 133 consolidated aliases in `Commands/99_Aliases.lsp`)
+- **AutoLISP Commands (c:*):** 391 (247 module commands + 144 consolidated aliases in `Commands/99_Aliases.lsp`)
 - **.NET AutoCAD Commands ([CommandMethod]):** 2
-- **.NET AutoLISP Bridges ([LispFunction]):** 53
+- **.NET AutoLISP Bridges ([LispFunction]):** 73
 
 ---
 
@@ -132,10 +132,15 @@
 | Command | Line | Description |
 | :--- | ---: | :--- |
 | `TS` | L15 | Toggle Layout between Dark Mode and Presentation White Paper (with Plot Styles) |
-| `A3SERIES` | L75 | Generate A3 Scaled Reference Frames Diagonally (1:1 to 1:50) |
-| `VPCLIPRECTANGLE` | L245 | Copy Viewport and Clip with User-Drawn Rectangle |
-| `VPCLIPDELETE` | L410 | Delete clipping boundary polygon from viewport(s) via VPCLIP |
-| `ZOOMANNO` | L516 | Keyword options: [Current/Window/Object] <Current> |
+| `SHEETSERIES` | L307 | Interactive ISO Sheet Scale Series Generator (A0-A4, Landscape/Portrait) |
+| `A0SERIES` | L317 | Generate ISO A0 Scaled Reference Frames Diagonally (1:1 to 1:50, 141mm right TB strip) |
+| `A1SERIES` | L320 | Generate ISO A1 Scaled Reference Frames Diagonally (1:1 to 1:50, 100mm right TB strip) |
+| `A2SERIES` | L323 | Generate ISO A2 Scaled Reference Frames Diagonally (1:1 to 1:50, 71mm right TB strip) |
+| `A3SERIES` | L326 | Generate ISO A3 Scaled Reference Frames Diagonally (1:1 to 1:50, 50mm / 5cm right TB strip) |
+| `A4SERIES` | L329 | Generate ISO A4 Scaled Reference Frames Diagonally (1:1 to 1:50, 35mm right TB strip) |
+| `VPCLIPRECTANGLE` | L371 | Copy Viewport and Clip with User-Drawn Rectangle |
+| `VPCLIPDELETE` | L536 | Delete clipping boundary polygon from viewport(s) via VPCLIP |
+| `ZOOMANNO` | L642 | Keyword options: [Current/Window/Object] <Current> |
 
 ### `Commands/05_Selection-Filters.lsp`
 
@@ -384,6 +389,78 @@
 | `SC-INFO` | L174 | — |
 | `SC-EXPORT` | L236 | — |
 
+### `Commands/14_SolidCraftA2DProjectorLink/00_SCA2D_Config.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `SC2D-RELOAD` | L180 | — |
+
+### `Commands/14_SolidCraftA2DProjectorLink/02_SCA2D_Schema_Translator.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `SC2D-INSPECT-SC` | L288 | — |
+
+### `Commands/14_SolidCraftA2DProjectorLink/04_SCA2D_Stage_Cards.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `SC2D-CARDS-DEMO` | L1075 | Spawns a live 5-card cluster seeded with H31-CF04 sample data |
+| `SC2D-CARDS-VALIDATE` | L1144 | Parses, validates & re-beautifies all staged SCA2D MText cards |
+
+### `Commands/14_SolidCraftA2DProjectorLink/06_SCA2D_Stage_Commands.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `SC2D-RECOVER` | L82 | — |
+| `SC2D-STAGE` | L314 | — |
+| `SC2D-STAGE-NEW` | L315 | — |
+| `SC2D-SYNC` | L320 | — |
+| `SC2D-TREE` | L439 | — |
+| `SC2D-STAGE-FLIP-SEC` | L456 | — |
+| `SC2D-STAGE-CLEAR` | L470 | — |
+
+### `Commands/14_SolidCraftA2DProjectorLink/07_SCA2D_Projection_Engine.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `SC2D-PROJ` | L459 | Standalone 1:1 Native Projection Command (SC2D-PROJ) |
+
+### `Commands/14_SolidCraftA2DProjectorLink/08_SCA2D_Section_Detail_Engine.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `SC2D-SECT` | L201 | — |
+| `SC2D-DET` | L249 | — |
+
+### `Commands/14_SolidCraftA2DProjectorLink/09_SCA2D_Annotation_Tables.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `SC2D-DIM` | L224 | — |
+| `SC2D-LEAD` | L247 | — |
+| `SC2D-BOM` | L275 | — |
+
+### `Commands/14_SolidCraftA2DProjectorLink/10_SCA2D_Canonical_Layout.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `SC2D-STAGE-SET-ORIGIN` | L209 | — |
+| `SC2D-SHEET` | L231 | — |
+
+### `Commands/14_SolidCraftA2DProjectorLink/11_SCA2D_Builder_Orchestrator.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `SC2D-BUILD` | L365 | — |
+| `SC2D-REBUILD` | L366 | — |
+
+### `Commands/14_SolidCraftA2DProjectorLink/12_SCA2D_UI_Controller.lsp`
+
+| Command | Line | Description |
+| :--- | ---: | :--- |
+| `SC2D` | L362 | — |
+
 ### `Core/00_Init.lsp`
 
 | Command | Line | Description |
@@ -486,56 +563,67 @@
 | `REA` | L108 | Regenerate all viewports and model tabs |
 | `VR` | L109 | Copy Viewport & Clip with Rectangle (VPCLIPRECTANGLE) |
 | `VD` | L110 | Delete viewport clipping boundary (VPCLIPDELETE) |
-| `ZA` | L111 | Dynamic Annotative Scale from Zoom (ZOOMANNO) |
-| `ZANNO` | L112 | Dynamic Annotative Scale from Zoom (ZOOMANNO) |
-| `DA` | L115 | Aligned dimension (follows curve angle) |
-| `DDD` | L116 | Alias for DD (Smart Dim) |
-| `DQ` | L117 | Quick Dimension (QDIM) |
-| `QD` | L118 | Quick Dimension (QDIM) |
-| `DR` | L119 | Radial dimension for arcs and circles |
-| `DDI` | L120 | Diameter dimension for circles |
-| `DAN` | L121 | Angular dimension between two vectors |
-| `DC` | L122 | Chain-continue from previous dimension extension line |
-| `DE` | L123 | Edit dimension text / orientation |
-| `TE` | L124 | Edit MText, DText, or Dimension string |
-| `CA` | L125 | Advanced Annotative Scale Manager (CANNO) |
-| `VSCA` | L126 | Sync annotative scales of objects inside selected viewport(s) (SVCA) |
-| `CL` | L129 | Close current active drawing window |
-| `0` | L132 | Workflow Key 0: Layer 0 & ByLayer Normalizer |
-| `BY0` | L133 | Mnemonic alias for Layer 0 & ByLayer Normalizer |
-| `1` | L134 | Workflow Key 1: Help Line & Guide Points |
-| `1M` | L135 | Switch Help Line Mode (0=Points, 1=Lines, 2=Xlines) |
-| `HLM` | L136 | Switch Help Line Mode |
-| `1X` | L137 | Toggle Help Line Mode between 1 (Lines) and 2 (Xlines) |
-| `1XX` | L138 | Set HLMODE=2 (Infinite Xlines) & launch HL |
-| `2` | L139 | Workflow Key 2: Viewport Boundary |
-| `3` | L140 | Workflow Key 3: Structural Grid Generator |
-| `GLS` | L141 | Single Structural Grid Line |
-| `GL1` | L142 | Single Structural Grid Line |
-| `4` | L143 | Workflow Key 4: Drafting & Annotations Suite (R-ANNO-*) |
-| `5` | L144 | Workflow Key 5: Materials & Elements Suite (R-MAT-*) |
-| `-` | L145 | R-Layer Selector |
-| `R-` | L146 | R-Layer Selector |
-| `RLAY` | L147 | R-Layer Selector |
-| `/` | L148 | Toggle 01-HELP-LINE layer ON/OFF |
-| `THL` | L149 | Toggle 01-HELP-LINE layer ON/OFF |
-| `RL` | L150 | Load/Sync standard layers from database |
-| `RELOAD-LAYERS` | L151 | Load/Sync standard layers from database |
-| `DCL` | L152 | Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR |
-| `DEFAULT-LAYERS` | L153 | Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR |
-| `BLL` | L154 | Draw model-space layer legend |
-| `LAYER-LEGEND` | L155 | Draw model-space layer legend |
-| `RSV` | L156 | Re-apply recommended system variables |
-| `WR` | L157 | Draw rectangle and convert to wipeout |
-| `QA` | L158 | Deep purge and audit |
-| `LST` | L159 | Load standard text & dim styles |
-| `TESS` | L160 | Tessellate curves/polylines to faceted polylines |
-| `2PL` | L161 | Universal entity-to-LWPOLYLINE converter (ANY2PL) |
-| `CADSETTINGS` | L162 | Open CAD-SETTINGS dialog |
-| `SCI` | L165 | Import SolidCraft .sc/.solidcraft (Stage or BlockOnly) |
-| `SCS` | L166 | Re-export & sync all SolidCraft-linked assemblies |
-| `SCINF` | L167 | Inspect extracted SolidCraft materials, BOM & metadata |
-| `SCEXP` | L168 | Headless export .sc/.solidcraft -> .step + .sc.json |
+| `SHS` | L111 | Interactive ISO Sheet Scale Series Generator (SHEETSERIES) |
+| `ZA` | L112 | Dynamic Annotative Scale from Zoom (ZOOMANNO) |
+| `ZANNO` | L113 | Dynamic Annotative Scale from Zoom (ZOOMANNO) |
+| `DA` | L116 | Aligned dimension (follows curve angle) |
+| `DDD` | L117 | Alias for DD (Smart Dim) |
+| `DQ` | L118 | Quick Dimension (QDIM) |
+| `QD` | L119 | Quick Dimension (QDIM) |
+| `DR` | L120 | Radial dimension for arcs and circles |
+| `DDI` | L121 | Diameter dimension for circles |
+| `DAN` | L122 | Angular dimension between two vectors |
+| `DC` | L123 | Chain-continue from previous dimension extension line |
+| `DE` | L124 | Edit dimension text / orientation |
+| `TE` | L125 | Edit MText, DText, or Dimension string |
+| `CA` | L126 | Advanced Annotative Scale Manager (CANNO) |
+| `VSCA` | L127 | Sync annotative scales of objects inside selected viewport(s) (SVCA) |
+| `CL` | L130 | Close current active drawing window |
+| `0` | L133 | Workflow Key 0: Layer 0 & ByLayer Normalizer |
+| `BY0` | L134 | Mnemonic alias for Layer 0 & ByLayer Normalizer |
+| `1` | L135 | Workflow Key 1: Help Line & Guide Points |
+| `1M` | L136 | Switch Help Line Mode (0=Points, 1=Lines, 2=Xlines) |
+| `HLM` | L137 | Switch Help Line Mode |
+| `1X` | L138 | Toggle Help Line Mode between 1 (Lines) and 2 (Xlines) |
+| `1XX` | L139 | Set HLMODE=2 (Infinite Xlines) & launch HL |
+| `2` | L140 | Workflow Key 2: Viewport Boundary |
+| `3` | L141 | Workflow Key 3: Structural Grid Generator |
+| `GLS` | L142 | Single Structural Grid Line |
+| `GL1` | L143 | Single Structural Grid Line |
+| `4` | L144 | Workflow Key 4: Drafting & Annotations Suite (R-ANNO-*) |
+| `5` | L145 | Workflow Key 5: Materials & Elements Suite (R-MAT-*) |
+| `-` | L146 | R-Layer Selector |
+| `R-` | L147 | R-Layer Selector |
+| `RLAY` | L148 | R-Layer Selector |
+| `/` | L149 | Toggle 01-HELP-LINE layer ON/OFF |
+| `THL` | L150 | Toggle 01-HELP-LINE layer ON/OFF |
+| `RL` | L151 | Load/Sync standard layers from database |
+| `RELOAD-LAYERS` | L152 | Load/Sync standard layers from database |
+| `DCL` | L153 | Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR |
+| `DEFAULT-LAYERS` | L154 | Apply default CLAYER/DIMLAYER/HPLAYER/HPCOLOR |
+| `BLL` | L155 | Draw model-space layer legend |
+| `LAYER-LEGEND` | L156 | Draw model-space layer legend |
+| `RSV` | L157 | Re-apply recommended system variables |
+| `WR` | L158 | Draw rectangle and convert to wipeout |
+| `QA` | L159 | Deep purge and audit |
+| `LST` | L160 | Load standard text & dim styles |
+| `TESS` | L161 | Tessellate curves/polylines to faceted polylines |
+| `2PL` | L162 | Universal entity-to-LWPOLYLINE converter (ANY2PL) |
+| `CADSETTINGS` | L163 | Open CAD-SETTINGS dialog |
+| `SCI` | L166 | Import SolidCraft .sc/.solidcraft (Stage or BlockOnly) |
+| `SCS` | L167 | Re-export & sync all SolidCraft-linked assemblies |
+| `SCINF` | L168 | Inspect extracted SolidCraft materials, BOM & metadata |
+| `SCEXP` | L169 | Headless export .sc/.solidcraft -> .step + .sc.json |
+| `S2S` | L172 | Initial Setup DCL -> Stage 3D model, gizmos & 5 MText cards |
+| `S2S-NEW` | L173 | Stage additional .sc or 3D CAD assembly side-by-side |
+| `S2S-SET-ORIGIN` | L174 | Pick custom 1:1 Canonical Model Space grid origin |
+| `S2B` | L175 | Zero-prompt incremental DAG build from 5 MText cards & gizmos |
+| `S2BR` | L176 | Full clean rebuild bypassing view fingerprint cache |
+| `S2SYNC` | L177 | Re-export .sc & 3-way user-edits-win merge into 5 cards |
+| `S2D` | L178 | Re-open 2-way DCL synced with live 5 MText cards |
+| `S2TREE` | L179 | Apply Card 5 Component Browser VIS/OPAC live to 3D preview |
+| `S2REC` | L180 | Blackboard sysvar & SCA2D_TEMP_DEBRIS crash recovery |
+| `S2RELOAD` | L181 | Hot-reload 14_SolidCraftA2DProjectorLink modules & schemas |
 
 ---
 
@@ -587,6 +675,26 @@
 | `CadSetup:NetKbHasStack` | `DotNet/DotNet_KbBlockEdit.cs` | L2066 |
 | `CadSetup:NetKbStatus` | `DotNet/DotNet_KbBlockEdit.cs` | L2078 |
 | `CadSetup:NetAddLayersToGroup` | `DotNet/DotNet_LayerGroup.cs` | L37 |
+| `CadSetup:ScA2dSetCliPath` | `DotNet/DotNet_ScA2dBridge.cs` | L81 |
+| `CadSetup:ScA2dSetScriptPath` | `DotNet/DotNet_ScA2dBridge.cs` | L89 |
+| `CadSetup:ScA2dPickFile` | `DotNet/DotNet_ScA2dBridge.cs` | L100 |
+| `CadSetup:ScA2dInspectArchive` | `DotNet/DotNet_ScA2dBridge.cs` | L148 |
+| `CadSetup:ScA2dReadDrawing` | `DotNet/DotNet_ScA2dBridge.cs` | L224 |
+| `CadSetup:ScA2dReadComponentTree` | `DotNet/DotNet_ScA2dBridge.cs` | L381 |
+| `CadSetup:ScA2dReadMaterials` | `DotNet/DotNet_ScA2dBridge.cs` | L490 |
+| `CadSetup:ScA2dExportBundle` | `DotNet/DotNet_ScA2dBridge.cs` | L629 |
+| `CadSetup:ScA2dReadSceneAnchors` | `DotNet/DotNet_ScA2dBridge.cs` | L730 |
+| `CadSetup:ScA2dImportOrReplaceStep` | `DotNet/DotNet_ScA2dBridge.cs` | L819 |
+| `CadSetup:ScA2dApplyTreePreview` | `DotNet/DotNet_ScA2dBridge.cs` | L876 |
+| `CadSetup:ScA2dBuildTable` | `DotNet/DotNet_ScA2dBridge.cs` | L935 |
+| `CadSetup:ScA2dReadXrec` | `DotNet/DotNet_ScA2dBridge.cs` | L993 |
+| `CadSetup:ScA2dWriteXrec` | `DotNet/DotNet_ScA2dBridge.cs` | L1016 |
+| `CadSetup:ScA2dFilterValidSolids` | `DotNet/DotNet_ScA2dEngine.cs` | L55 |
+| `CadSetup:ScA2dSectionSlice` | `DotNet/DotNet_ScA2dEngine.cs` | L88 |
+| `CadSetup:ScA2dColorizeSolprof` | `DotNet/DotNet_ScA2dEngine.cs` | L196 |
+| `CadSetup:ScA2dBuildElevFill` | `DotNet/DotNet_ScA2dEngine.cs` | L267 |
+| `CadSetup:ScA2dTagDebris` | `DotNet/DotNet_ScA2dEngine.cs` | L352 |
+| `CadSetup:ScA2dSweepDebris` | `DotNet/DotNet_ScA2dEngine.cs` | L376 |
 | `CadSetup:ScSetCliPath` | `DotNet/DotNet_SolidCraftLink.cs` | L73 |
 | `CadSetup:ScSetScriptPath` | `DotNet/DotNet_SolidCraftLink.cs` | L87 |
 | `CadSetup:ScPickFile` | `DotNet/DotNet_SolidCraftLink.cs` | L104 |

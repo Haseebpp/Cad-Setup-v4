@@ -2,7 +2,7 @@
 ;;; 04_Layout-Views.lsp - Zoom, Views, Annotation Shortcuts & Layout Presentation
 ;;; Layer: Commands (Priority 04)
 ;;; Author   : Haseeb
-;;; Commands : TS, A3SERIES, VPCLIPRECTANGLE (VR), VPCLIPDELETE (VD), ZOOMANNO (ZA, ZANNO)
+;;; Commands : TS, SHEETSERIES (SHS), A0SERIES..A4SERIES, VPCLIPRECTANGLE (VR), VPCLIPDELETE (VD), ZOOMANNO (ZA, ZANNO)
 ;;; ==========================================================================
 
 (vl-load-com)
@@ -68,20 +68,57 @@
 )
 
 ;;; --------------------------------------------------------------------------
-;;; 2. A3 SCALE SERIES GENERATOR
+;;; 2. ISO SHEET SCALE SERIES GENERATOR (A0 / A1 / A2 / A3 / A4)
 ;;; --------------------------------------------------------------------------
 
-;; A3SERIES : Generate A3 Scaled Reference Frames Diagonally (1:1 to 1:50)
-(defun c:A3SERIES ( / *error* doc old-echo old-osmode old-layer
-                      targetLayer userPt startPt baseW baseH scaleList
-                      currentScale curW curH pt1 pt2 gapX gapY
-                      textHt textMargin textPt textStr )
+;; Session defaults for SHEETSERIES
+(if (not (boundp '*CadSetup-SheetSeries-LastSize*))
+  (setq *CadSetup-SheetSeries-LastSize* "A3")
+)
+(if (not (boundp '*CadSetup-SheetSeries-LastOrient*))
+  (setq *CadSetup-SheetSeries-LastOrient* "Landscape")
+)
+
+;; Helper: Lookup ISO A-series sheet dimensions & proportional right-edge title-block strip (mm)
+;; Base reference: A3 = 420x297 mm with 50 mm (5 cm) right-edge title-block strip inside the sheet.
+;; Returns (list sizeKey baseW baseH tbStripW) adjusted for orientation, or nil if unknown.
+(defun CadSetup:GetSheetSeriesSpec (sheetSize orientation / key raw orient w h tb)
+  (setq key    (strcase (if sheetSize sheetSize "A3"))
+        orient (strcase (if orientation orientation "Landscape"))
+        raw    (assoc key '(("A0" 1189.0 841.0 141.0)
+                            ("A1"  841.0 594.0 100.0)
+                            ("A2"  594.0 420.0  71.0)
+                            ("A3"  420.0 297.0  50.0)
+                            ("A4"  297.0 210.0  35.0))))
+  (if raw
+    (progn
+      (setq w  (nth 1 raw)
+            h  (nth 2 raw)
+            tb (nth 3 raw))
+      (if (= orient "PORTRAIT")
+        (list key h w tb)
+        (list key w h tb)
+      )
+    )
+    nil
+  )
+)
+
+;; Shared Engine: Generate ISO Scaled Reference Frames Diagonally (1:1 to 1:50)
+;; Each frame includes the outer ISO sheet boundary and an inner right-edge title-block divider.
+(defun CadSetup:GenerateSheetSeries (sheetSize defaultOrient cmdTag / *error* doc old-echo old-osmode old-layer
+                                     orient loopDone userInput startPt spec sizeKey baseW baseH tbStripW
+                                     targetLayer scaleList currentScale curW curH curTbW usableW
+                                     pt1 pt2 xDiv divPt1 divPt2 gapX gapY
+                                     sizeFactor textHt textMargin textPt textStr )
   (setq old-echo   (getvar "CMDECHO")
         old-osmode (getvar "OSMODE")
         old-layer  (getvar "CLAYER")
         doc        (if (vlax-get-acad-object)
                      (vla-get-activedocument (vlax-get-acad-object))
-                   ))
+                   )
+        orient     (if defaultOrient defaultOrient "Landscape")
+        cmdTag     (if cmdTag cmdTag "SHEETSERIES"))
 
   (defun *error* (msg)
     (if old-osmode (setvar "OSMODE"  old-osmode))
@@ -92,17 +129,55 @@
       (if doc (vla-endundomark doc))
     )
     (if (and msg (not (wcmatch (strcase msg t) "*cancel*,*quit*,*exit*")))
-      (princ (strcat "\n[A3SERIES] Error: " msg))
+      (princ (strcat "\n[" cmdTag "] Error: " msg))
     )
     (princ)
   )
 
-  ;; 1. Prompt for origin / starting insertion point (before turning off OSMODE)
-  (setq userPt (getpoint "\n[A3SERIES] Specify starting insertion point <0,0,0>: "))
-  (setq startPt (if userPt userPt '(0.0 0.0 0.0)))
+  ;; 1. Prompt for starting insertion point with inline [Landscape/Portrait] toggle
+  (setq loopDone nil
+        startPt  '(0.0 0.0 0.0))
+  (while (not loopDone)
+    (initget "Landscape Portrait")
+    (setq userInput
+      (getpoint
+        (strcat "\n[" cmdTag "] Specify starting insertion point or [Landscape/Portrait] <0,0,0> (" orient "): ")
+      )
+    )
+    (cond
+      ((= userInput "Landscape")
+       (setq orient "Landscape")
+      )
+      ((= userInput "Portrait")
+       (setq orient "Portrait")
+      )
+      ((listp userInput)
+       (setq startPt  (if userInput userInput '(0.0 0.0 0.0))
+             loopDone T)
+      )
+      (T
+       (setq startPt  '(0.0 0.0 0.0)
+             loopDone T)
+      )
+    )
+  )
   (if (not (caddr startPt))
     (setq startPt (list (car startPt) (cadr startPt) 0.0))
   )
+
+  (setq spec (CadSetup:GetSheetSeriesSpec sheetSize orient))
+  (if (not spec)
+    (progn
+      (princ (strcat "\n[" cmdTag "] Unsupported sheet size: " (vl-princ-to-string sheetSize)))
+      (exit)
+    )
+  )
+  (setq sizeKey  (nth 0 spec)
+        baseW    (nth 1 spec)
+        baseH    (nth 2 spec)
+        tbStripW (nth 3 spec)
+        *CadSetup-SheetSeries-LastSize*   sizeKey
+        *CadSetup-SheetSeries-LastOrient* orient)
 
   ;; 2. Start undo group and silence command echoing
   (if (boundp 'CadSetup:UndoStart)
@@ -125,21 +200,24 @@
     )
   )
 
-  ;; 4. Dimensions and scale list
-  (setq baseW 420.0   ;; ISO A3 width (mm)
-        baseH 297.0)  ;; ISO A3 height (mm)
+  ;; 4. Scale list and proportional label factor (A3 short side = 297 mm -> factor 1.0)
+  (setq scaleList  '(1 5 10 15 20 25 30 35 40 45 50)
+        sizeFactor (/ (min baseW baseH) 297.0))
 
-  (setq scaleList '(1 5 10 15 20 25 30 35 40 45 50))
-
-  ;; 5. Generate frames and inside labels along ascending diagonal (+X, +Y)
+  ;; 5. Generate frames, right-edge title-block divider, and inside labels along (+X, +Y)
   (foreach currentScale scaleList
-    (setq curW (* baseW currentScale)
-          curH (* baseH currentScale))
+    (setq curW    (* baseW currentScale)
+          curH    (* baseH currentScale)
+          curTbW  (* tbStripW currentScale)
+          usableW (- curW curTbW))
 
-    (setq pt1 startPt
-          pt2 (list (+ (car pt1) curW) (+ (cadr pt1) curH) (caddr pt1)))
+    (setq pt1    startPt
+          pt2    (list (+ (car pt1) curW) (+ (cadr pt1) curH) (caddr pt1))
+          xDiv   (+ (car pt1) usableW)
+          divPt1 (list xDiv (cadr pt1) (caddr pt1))
+          divPt2 (list xDiv (cadr pt2) (caddr pt1)))
 
-    ;; Draw boundary frame (LWPOLYLINE with fallback to RECTANG)
+    ;; Draw outer ISO sheet boundary (LWPOLYLINE with fallback to RECTANG)
     (if (not (entmake
                (list
                  '(0 . "LWPOLYLINE")
@@ -156,11 +234,27 @@
       (command "._RECTANG" "_non" pt1 "_non" pt2)
     )
 
-    ;; Inside label: positioned 0.5x textHt inset from bottom-left corner, bottom-left aligned
-    (setq textHt     (* 10.0 currentScale)
-          textMargin (* 5.0 currentScale)
+    ;; Draw inner vertical divider for right-edge title-block strip
+    (if (not (entmake
+               (list
+                 '(0 . "LINE")
+                 '(100 . "AcDbEntity")
+                 (cons 8 targetLayer)
+                 '(100 . "AcDbLine")
+                 (cons 10 divPt1)
+                 (cons 11 divPt2)
+               )))
+      (command "._LINE" "_non" divPt1 "_non" divPt2 "")
+    )
+
+    ;; Inside label: positioned inset from bottom-left corner of usable drawing area
+    (setq textHt     (* 10.0 sizeFactor currentScale)
+          textMargin (* 5.0  sizeFactor currentScale)
           textPt     (list (+ (car pt1) textMargin) (+ (cadr pt1) textMargin) (caddr pt1))
-          textStr    (strcat "A3 @ 1:" (itoa currentScale)))
+          textStr    (if (= (strcase orient) "PORTRAIT")
+                       (strcat sizeKey " (Portrait) @ 1:" (itoa currentScale))
+                       (strcat sizeKey " @ 1:" (itoa currentScale))
+                     ))
 
     ;; Create MTEXT with Bottom-Left justification (Attachment 71 = 7)
     (if (not (entmake
@@ -198,9 +292,41 @@
   )
   (setvar "CMDECHO" old-echo)
   (setvar "OSMODE"  old-osmode)
-  (princ (strcat "\n[A3SERIES] Success: Created " (itoa (length scaleList)) " diagonal A3 scale frames (1:1 to 1:50) on layer \"" targetLayer "\"."))
+  (princ
+    (strcat "\n[" cmdTag "] Success: Created " (itoa (length scaleList))
+            " diagonal " sizeKey " " orient " frames (1:1 to 1:50, "
+            (rtos baseW 2 0) "x" (rtos baseH 2 0) " mm, drawing area "
+            (rtos (- baseW tbStripW) 2 0) "x" (rtos baseH 2 0) " mm + "
+            (rtos tbStripW 2 0) " mm right TB strip) on layer \"" targetLayer "\"."
+    )
+  )
   (princ)
 )
+
+;; SHEETSERIES : Interactive ISO Sheet Scale Series Generator (A0-A4, Landscape/Portrait)
+(defun c:SHEETSERIES ( / defSize chosenSize defOrient )
+  (setq defSize   (if *CadSetup-SheetSeries-LastSize* *CadSetup-SheetSeries-LastSize* "A3")
+        defOrient (if *CadSetup-SheetSeries-LastOrient* *CadSetup-SheetSeries-LastOrient* "Landscape"))
+  (initget "A0 A1 A2 A3 A4")
+  (setq chosenSize (getkword (strcat "\n[SHEETSERIES] Choose sheet size [A0/A1/A2/A3/A4] <" defSize ">: ")))
+  (if (not chosenSize) (setq chosenSize defSize))
+  (CadSetup:GenerateSheetSeries chosenSize defOrient "SHEETSERIES")
+)
+
+;; A0SERIES : Generate ISO A0 Scaled Reference Frames Diagonally (1:1 to 1:50, 141mm right TB strip)
+(defun c:A0SERIES () (CadSetup:GenerateSheetSeries "A0" "Landscape" "A0SERIES"))
+
+;; A1SERIES : Generate ISO A1 Scaled Reference Frames Diagonally (1:1 to 1:50, 100mm right TB strip)
+(defun c:A1SERIES () (CadSetup:GenerateSheetSeries "A1" "Landscape" "A1SERIES"))
+
+;; A2SERIES : Generate ISO A2 Scaled Reference Frames Diagonally (1:1 to 1:50, 71mm right TB strip)
+(defun c:A2SERIES () (CadSetup:GenerateSheetSeries "A2" "Landscape" "A2SERIES"))
+
+;; A3SERIES : Generate ISO A3 Scaled Reference Frames Diagonally (1:1 to 1:50, 50mm / 5cm right TB strip)
+(defun c:A3SERIES () (CadSetup:GenerateSheetSeries "A3" "Landscape" "A3SERIES"))
+
+;; A4SERIES : Generate ISO A4 Scaled Reference Frames Diagonally (1:1 to 1:50, 35mm right TB strip)
+(defun c:A4SERIES () (CadSetup:GenerateSheetSeries "A4" "Landscape" "A4SERIES"))
 
 ;;; --------------------------------------------------------------------------
 ;;; 3. VPCLIP RECTANGLE DUPLICATOR (VPCLIPRECTANGLE / VR)

@@ -21,11 +21,19 @@
 //   CadSetup:A2dSweepTempDebris ()         -> sweptCount
 //   CadSetup:A2dHatchFromRegion (regHandle patTypeInt patName scaleVal angRad)
 //     -> ((hatchHandle ...) outcomeStr detailStr)
+//   CadSetup:A2dInspectBlockChildren (blkHandleOrName [expandKeysList])
+//     -> (looseCount ((blockName variantKey parentPath parentBlk depth hasChildren
+//                      contentHash localMin localMax scaleSign
+//                      worldOrigin worldNormal worldRot worldScale worldMin worldMax) ...))
+//   CadSetup:A2dHashBlockDef (blkNameOrHandle)
+//     -> "16HEXCHARS" or nil
 // ==========================================================================
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text;
 using Autodesk.AutoCAD.BoundaryRepresentation;
 using Autodesk.AutoCAD.Colors;
 using Autodesk.AutoCAD.DatabaseServices;
@@ -2168,4 +2176,523 @@ public class A2dEngineCommands
         rb.Add(new TypedValue((int)LispDataType.Int32, count));
         return rb;
     }
+
+    // ======================================================================
+    // LISP API 8: Read-Only Nested Block Inspector for Dismantle & Segregation
+    // (CadSetup:A2dInspectBlockChildren blkHandleOrName [expandKeysList])
+    //   -> (looseCount ((blockName variantKey parentPath parentBlk depth hasChildren
+    //                    contentHash localMin localMax scaleSign
+    //                    worldOrigin worldNormal worldRot worldScale worldMin worldMax) ...))
+    // ======================================================================
+    [LispFunction("CadSetup:A2dInspectBlockChildren")]
+    public ResultBuffer? A2dInspectBlockChildren(ResultBuffer? args)
+    {
+        var doc = CoreApp.DocumentManager.MdiActiveDocument;
+        if (doc is null || args is null) return null;
+
+        var topArgs = SplitTopLevelArgs(args);
+        if (topArgs.Count < 1) return null;
+
+        string target = ExtractString(topArgs[0], string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(target)) return null;
+
+        var expandSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (topArgs.Count >= 2)
+        {
+            foreach (string key in ExtractStrings(topArgs[1]))
+            {
+                if (!string.IsNullOrWhiteSpace(key))
+                    expandSet.Add(key.Trim());
+            }
+        }
+
+        var db = doc.Database;
+        int looseCount = 0;
+        var rows = new List<NestedBlockInstanceRow>();
+
+        using (var tr = db.TransactionManager.StartTransaction())
+        {
+            var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+            BlockTableRecord? rootBtr = null;
+            Matrix3d rootXform = Matrix3d.Identity;
+            string rootName = target;
+
+            if (TryResolveHandle(db, target, out ObjectId entId) &&
+                tr.GetObject(entId, OpenMode.ForRead, false) is BlockReference rootRef)
+            {
+                rootBtr = GetEffectiveBlockRecord(tr, rootRef);
+                rootXform = rootRef.BlockTransform;
+                rootName = rootBtr is not null ? rootBtr.Name : target;
+            }
+            else if (bt.Has(target))
+            {
+                rootBtr = tr.GetObject(bt[target], OpenMode.ForRead) as BlockTableRecord;
+                if (rootBtr is not null) rootName = rootBtr.Name;
+            }
+
+            if (rootBtr is null || rootBtr.IsLayout)
+            {
+                tr.Commit();
+                return null;
+            }
+
+            var extCache = new Dictionary<ObjectId, Extents3d?>();
+            var hashCache = new Dictionary<ObjectId, ulong>();
+            var stack = new HashSet<ObjectId> { rootBtr.ObjectId };
+
+            CollectNestedBlockInstances(
+                db, tr, rootBtr, rootXform, rootName, string.Empty, 1,
+                expandSet, stack, extCache, hashCache, rows, ref looseCount);
+
+            tr.Commit();
+        }
+
+        var rb = new ResultBuffer();
+        rb.Add(new TypedValue((int)LispDataType.Int32, looseCount));
+        if (rows.Count == 0)
+        {
+            rb.Add(new TypedValue((int)LispDataType.Nil));
+        }
+        else
+        {
+            rb.Add(new TypedValue((int)LispDataType.ListBegin));
+            foreach (var r in rows)
+            {
+                rb.Add(new TypedValue((int)LispDataType.ListBegin));
+                rb.Add(new TypedValue((int)LispDataType.Text, r.BlockName));
+                rb.Add(new TypedValue((int)LispDataType.Text, r.VariantKey));
+                rb.Add(new TypedValue((int)LispDataType.Text, r.ParentPath));
+                rb.Add(new TypedValue((int)LispDataType.Text, r.ParentBlockName));
+                rb.Add(new TypedValue((int)LispDataType.Int32, r.Depth));
+                rb.Add(new TypedValue((int)LispDataType.Int32, r.HasChildren ? 1 : 0));
+                rb.Add(new TypedValue((int)LispDataType.Text, r.ContentHash));
+                rb.Add(new TypedValue((int)LispDataType.Point3d, r.LocalMin));
+                rb.Add(new TypedValue((int)LispDataType.Point3d, r.LocalMax));
+                rb.Add(new TypedValue((int)LispDataType.Point3d, r.ScaleSign));
+                rb.Add(new TypedValue((int)LispDataType.Point3d, r.WorldOrigin));
+                rb.Add(new TypedValue((int)LispDataType.Point3d, r.WorldNormal));
+                rb.Add(new TypedValue((int)LispDataType.Double, r.WorldRot));
+                rb.Add(new TypedValue((int)LispDataType.Point3d, r.WorldScale));
+                rb.Add(new TypedValue((int)LispDataType.Point3d, r.WorldMin));
+                rb.Add(new TypedValue((int)LispDataType.Point3d, r.WorldMax));
+                rb.Add(new TypedValue((int)LispDataType.ListEnd));
+            }
+            rb.Add(new TypedValue((int)LispDataType.ListEnd));
+        }
+        return rb;
+    }
+
+    // ======================================================================
+    // LISP API 9: Deterministic Order-Independent Block Content Hash
+    // (CadSetup:A2dHashBlockDef blkNameOrHandle) -> "16HEXCHARS" or nil
+    // ======================================================================
+    [LispFunction("CadSetup:A2dHashBlockDef")]
+    public object? A2dHashBlockDef(ResultBuffer? args)
+    {
+        var doc = CoreApp.DocumentManager.MdiActiveDocument;
+        if (doc is null || args is null) return null;
+
+        var topArgs = SplitTopLevelArgs(args);
+        if (topArgs.Count < 1) return null;
+
+        string target = ExtractString(topArgs[0], string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(target)) return null;
+
+        var db = doc.Database;
+        using var tr = db.TransactionManager.StartTransaction();
+        var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+        BlockTableRecord? btr = null;
+
+        if (TryResolveHandle(db, target, out ObjectId entId) &&
+            tr.GetObject(entId, OpenMode.ForRead, false) is BlockReference br)
+        {
+            btr = GetEffectiveBlockRecord(tr, br);
+        }
+        else if (bt.Has(target))
+        {
+            btr = tr.GetObject(bt[target], OpenMode.ForRead) as BlockTableRecord;
+        }
+
+        if (btr is null || btr.IsLayout)
+        {
+            tr.Commit();
+            return null;
+        }
+
+        var hashCache = new Dictionary<ObjectId, ulong>();
+        ulong h = ComputeBlockContentHash(db, tr, btr, new HashSet<ObjectId>(), hashCache);
+        tr.Commit();
+        return new TypedValue((int)LispDataType.Text, h.ToString("X16", CultureInfo.InvariantCulture));
+    }
+
+    private sealed class NestedBlockInstanceRow
+    {
+        public string BlockName { get; init; } = string.Empty;
+        public string VariantKey { get; init; } = string.Empty;
+        public string ParentPath { get; init; } = string.Empty;
+        public string ParentBlockName { get; init; } = string.Empty;
+        public int Depth { get; init; }
+        public bool HasChildren { get; init; }
+        public string ContentHash { get; init; } = string.Empty;
+        public Point3d LocalMin { get; init; }
+        public Point3d LocalMax { get; init; }
+        public Point3d ScaleSign { get; init; }
+        public Point3d WorldOrigin { get; init; }
+        public Point3d WorldNormal { get; init; }
+        public double WorldRot { get; init; }
+        public Point3d WorldScale { get; init; }
+        public Point3d WorldMin { get; init; }
+        public Point3d WorldMax { get; init; }
+    }
+
+    private static BlockTableRecord? GetEffectiveBlockRecord(Transaction tr, BlockReference br)
+    {
+        try
+        {
+            ObjectId id = (br.IsDynamicBlock && !br.DynamicBlockTableRecord.IsNull)
+                ? br.DynamicBlockTableRecord
+                : br.BlockTableRecord;
+            if (id.IsNull || id.IsErased) return null;
+            return tr.GetObject(id, OpenMode.ForRead) as BlockTableRecord;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsIgnorableNestedBlock(BlockTableRecord btr)
+    {
+        if (btr.IsLayout || btr.IsFromExternalReference) return true;
+        string n = btr.Name ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(n)) return true;
+        if (n.StartsWith("*", StringComparison.Ordinal)) return true;
+        if (n.StartsWith("A2D_GVIEW", StringComparison.OrdinalIgnoreCase) ||
+            n.StartsWith("A2D_GSEC", StringComparison.OrdinalIgnoreCase) ||
+            n.StartsWith("A2D_GDET", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    private static bool BlockHasNestedChildren(Transaction tr, BlockTableRecord btr)
+    {
+        foreach (ObjectId id in btr)
+        {
+            if (id.IsErased) continue;
+            if (tr.GetObject(id, OpenMode.ForRead, false) is BlockReference subRef)
+            {
+                var subBtr = GetEffectiveBlockRecord(tr, subRef);
+                if (subBtr is not null && !IsIgnorableNestedBlock(subBtr))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static void CollectNestedBlockInstances(
+        Database db,
+        Transaction tr,
+        BlockTableRecord parentBtr,
+        Matrix3d parentXform,
+        string parentPath,
+        string parentBlockName,
+        int depth,
+        HashSet<string> expandSet,
+        HashSet<ObjectId> visiting,
+        Dictionary<ObjectId, Extents3d?> extCache,
+        Dictionary<ObjectId, ulong> hashCache,
+        List<NestedBlockInstanceRow> rows,
+        ref int looseCount)
+    {
+        if (depth > 16) return;
+
+        foreach (ObjectId id in parentBtr)
+        {
+            if (id.IsErased) continue;
+            if (tr.GetObject(id, OpenMode.ForRead, false) is not Entity ent) continue;
+
+            if (ent is BlockReference childRef)
+            {
+                var childBtr = GetEffectiveBlockRecord(tr, childRef);
+                if (childBtr is null || IsIgnorableNestedBlock(childBtr)) continue;
+                if (visiting.Contains(childBtr.ObjectId)) continue;
+
+                Matrix3d worldXform = parentXform * childRef.BlockTransform;
+                DecomposeMatrix3d(worldXform, out Point3d wOrigin, out Vector3d wNormal, out double wRot, out Point3d wScale);
+
+                double sgnX = wScale.X < 0.0 ? -1.0 : 1.0;
+                double sgnY = wScale.Y < 0.0 ? -1.0 : 1.0;
+                double sgnZ = wScale.Z < 0.0 ? -1.0 : 1.0;
+                bool isMirrored = (sgnX * sgnY * sgnZ) < 0.0;
+
+                double ax = Math.Max(1e-4, Math.Abs(wScale.X));
+                double ay = Math.Max(1e-4, Math.Abs(wScale.Y));
+                double az = Math.Max(1e-4, Math.Abs(wScale.Z));
+                double sMin = Math.Min(ax, Math.Min(ay, az));
+                double sMax = Math.Max(ax, Math.Max(ay, az));
+                bool nonUniform = (sMax / sMin) > 1.02;
+
+                string bName = childBtr.Name;
+                string variantKey = bName;
+                if (isMirrored)
+                    variantKey += FormattableString.Invariant($"|MIR_{(sgnX < 0 ? "N" : "P")}{(sgnY < 0 ? "N" : "P")}{(sgnZ < 0 ? "N" : "P")}");
+                if (nonUniform)
+                    variantKey += FormattableString.Invariant($"|SCL_{Math.Round(ax, 2)}_{Math.Round(ay, 2)}_{Math.Round(az, 2)}");
+
+                string curPath = string.IsNullOrEmpty(parentPath) ? bName : $"{parentPath}/{bName}";
+                bool hasChildren = BlockHasNestedChildren(tr, childBtr);
+                ulong hVal = ComputeBlockContentHash(db, tr, childBtr, new HashSet<ObjectId>(), hashCache);
+
+                Point3d localMin = Point3d.Origin;
+                Point3d localMax = Point3d.Origin;
+                Point3d worldMin = wOrigin;
+                Point3d worldMax = wOrigin;
+
+                if (TryGetBlockLocalExtents(tr, childBtr, new HashSet<ObjectId>(), extCache, out Extents3d locExt))
+                {
+                    localMin = locExt.MinPoint;
+                    localMax = locExt.MaxPoint;
+                    Extents3d wExt = TransformExtents(locExt, worldXform);
+                    worldMin = wExt.MinPoint;
+                    worldMax = wExt.MaxPoint;
+                }
+
+                rows.Add(new NestedBlockInstanceRow
+                {
+                    BlockName = bName,
+                    VariantKey = variantKey,
+                    ParentPath = curPath,
+                    ParentBlockName = parentBlockName,
+                    Depth = depth,
+                    HasChildren = hasChildren,
+                    ContentHash = hVal.ToString("X16", CultureInfo.InvariantCulture),
+                    LocalMin = localMin,
+                    LocalMax = localMax,
+                    ScaleSign = new Point3d(sgnX, sgnY, sgnZ),
+                    WorldOrigin = wOrigin,
+                    WorldNormal = new Point3d(wNormal.X, wNormal.Y, wNormal.Z),
+                    WorldRot = wRot,
+                    WorldScale = wScale,
+                    WorldMin = worldMin,
+                    WorldMax = worldMax
+                });
+
+                bool shouldExpand = hasChildren &&
+                    (expandSet.Contains(variantKey) || expandSet.Contains(bName) || expandSet.Contains(curPath));
+                if (shouldExpand)
+                {
+                    visiting.Add(childBtr.ObjectId);
+                    int childLoose = 0;
+                    CollectNestedBlockInstances(
+                        db, tr, childBtr, worldXform, curPath, variantKey, depth + 1,
+                        expandSet, visiting, extCache, hashCache, rows, ref childLoose);
+                    visiting.Remove(childBtr.ObjectId);
+                }
+            }
+            else if (depth == 1 && (ent is Solid3d || ent is Body || ent is Autodesk.AutoCAD.DatabaseServices.Surface || ent is SubDMesh || ent is Autodesk.AutoCAD.DatabaseServices.Face))
+            {
+                looseCount++;
+            }
+        }
+    }
+
+    private static bool TryGetBlockLocalExtents(
+        Transaction tr,
+        BlockTableRecord btr,
+        HashSet<ObjectId> visiting,
+        Dictionary<ObjectId, Extents3d?> cache,
+        out Extents3d result)
+    {
+        result = default;
+        if (cache.TryGetValue(btr.ObjectId, out Extents3d? cached))
+        {
+            if (cached.HasValue) { result = cached.Value; return true; }
+            return false;
+        }
+        if (visiting.Contains(btr.ObjectId)) return false;
+
+        visiting.Add(btr.ObjectId);
+        bool hasAny = false;
+        Extents3d acc = default;
+
+        try
+        {
+            foreach (ObjectId id in btr)
+            {
+                if (id.IsErased) continue;
+                if (tr.GetObject(id, OpenMode.ForRead, false) is not Entity ent) continue;
+
+                if (ent is BlockReference subRef)
+                {
+                    var subBtr = GetEffectiveBlockRecord(tr, subRef);
+                    if (subBtr is not null && !IsIgnorableNestedBlock(subBtr) &&
+                        TryGetBlockLocalExtents(tr, subBtr, visiting, cache, out Extents3d subExt))
+                    {
+                        Extents3d tx = TransformExtents(subExt, subRef.BlockTransform);
+                        if (!hasAny) { acc = tx; hasAny = true; }
+                        else acc.AddExtents(tx);
+                    }
+                }
+                else
+                {
+                    try
+                    {
+                        Extents3d eExt = ent.GeometricExtents;
+                        if (!hasAny) { acc = eExt; hasAny = true; }
+                        else acc.AddExtents(eExt);
+                    }
+                    catch { /* Skip entities without valid GeometricExtents */ }
+                }
+            }
+        }
+        finally
+        {
+            visiting.Remove(btr.ObjectId);
+        }
+
+        cache[btr.ObjectId] = hasAny ? acc : null;
+        if (hasAny) result = acc;
+        return hasAny;
+    }
+
+    private static Extents3d TransformExtents(Extents3d ext, Matrix3d xform)
+    {
+        double[] xs = { ext.MinPoint.X, ext.MaxPoint.X };
+        double[] ys = { ext.MinPoint.Y, ext.MaxPoint.Y };
+        double[] zs = { ext.MinPoint.Z, ext.MaxPoint.Z };
+        bool first = true;
+        Extents3d outExt = default;
+        foreach (double x in xs)
+            foreach (double y in ys)
+                foreach (double z in zs)
+                {
+                    Point3d p = new Point3d(x, y, z).TransformBy(xform);
+                    if (first) { outExt = new Extents3d(p, p); first = false; }
+                    else outExt.AddPoint(p);
+                }
+        return outExt;
+    }
+
+    private static void DecomposeMatrix3d(
+        Matrix3d m,
+        out Point3d origin,
+        out Vector3d normal,
+        out double rot,
+        out Point3d scale)
+    {
+        CoordinateSystem3d cs = m.CoordinateSystem3d;
+        origin = cs.Origin;
+        Vector3d vx = cs.Xaxis;
+        Vector3d vy = cs.Yaxis;
+        Vector3d vz = cs.Zaxis;
+
+        double sx = vx.Length;
+        double sy = vy.Length;
+        double sz = vz.Length;
+        if (sx < 1e-9) sx = 1.0;
+        if (sy < 1e-9) sy = 1.0;
+        if (sz < 1e-9) sz = 1.0;
+
+        Vector3d ux = vx.Length > 1e-9 ? vx.GetNormal() : Vector3d.XAxis;
+        Vector3d uy = vy.Length > 1e-9 ? vy.GetNormal() : Vector3d.YAxis;
+        Vector3d uz = vz.Length > 1e-9 ? vz.GetNormal() : Vector3d.ZAxis;
+
+        if (ux.CrossProduct(uy).DotProduct(uz) < 0.0)
+        {
+            sx = -sx;
+            ux = -ux;
+        }
+
+        normal = uz;
+        Matrix3d planeToWcs = Matrix3d.PlaneToWorld(normal);
+        Vector3d ocsX = Vector3d.XAxis.TransformBy(planeToWcs).GetNormal();
+        Vector3d ocsY = Vector3d.YAxis.TransformBy(planeToWcs).GetNormal();
+        rot = Math.Atan2(ux.DotProduct(ocsY), ux.DotProduct(ocsX));
+        scale = new Point3d(sx, sy, sz);
+    }
+
+    private static ulong ComputeBlockContentHash(
+        Database db,
+        Transaction tr,
+        BlockTableRecord btr,
+        HashSet<ObjectId> visiting,
+        Dictionary<ObjectId, ulong> cache)
+    {
+        if (cache.TryGetValue(btr.ObjectId, out ulong existing)) return existing;
+        if (visiting.Contains(btr.ObjectId)) return 0x9E3779B97F4A7C15UL;
+
+        visiting.Add(btr.ObjectId);
+        var sigs = new List<string>();
+        try
+        {
+            foreach (ObjectId id in btr)
+            {
+                if (id.IsErased) continue;
+                if (tr.GetObject(id, OpenMode.ForRead, false) is not Entity ent) continue;
+
+                Color col = ResolveEffectiveColor(db, tr, ent);
+                string colTag = col.IsByColor
+                    ? FormattableString.Invariant($"RGB:{col.Red},{col.Green},{col.Blue}")
+                    : FormattableString.Invariant($"ACI:{col.ColorIndex}");
+
+                if (ent is BlockReference subRef)
+                {
+                    var subBtr = GetEffectiveBlockRecord(tr, subRef);
+                    if (subBtr is null || IsIgnorableNestedBlock(subBtr)) continue;
+                    ulong subHash = ComputeBlockContentHash(db, tr, subBtr, visiting, cache);
+                    DecomposeMatrix3d(subRef.BlockTransform, out Point3d o, out Vector3d n, out double r, out Point3d s);
+                    sigs.Add(FormattableString.Invariant(
+                        $"BLK|{subBtr.Name}|{subHash:X16}|{Q1(o.X)},{Q1(o.Y)},{Q1(o.Z)}|{Q3(n.X)},{Q3(n.Y)},{Q3(n.Z)}|{Q3(r)}|{Q2(s.X)},{Q2(s.Y)},{Q2(s.Z)}|{colTag}"));
+                }
+                else
+                {
+                    string extTag = "NOEXT";
+                    try
+                    {
+                        Extents3d ex = ent.GeometricExtents;
+                        extTag = FormattableString.Invariant(
+                            $"{Q1(ex.MinPoint.X)},{Q1(ex.MinPoint.Y)},{Q1(ex.MinPoint.Z)}:{Q1(ex.MaxPoint.X)},{Q1(ex.MaxPoint.Y)},{Q1(ex.MaxPoint.Z)}");
+                    }
+                    catch { /* Skip extents */ }
+
+                    string volTag = "";
+                    if (ent is Solid3d s3d)
+                    {
+                        try
+                        {
+                            var mp = s3d.MassProperties;
+                            volTag = FormattableString.Invariant(
+                                $"|V:{Math.Round(mp.Volume)}|C:{Q1(mp.Centroid.X)},{Q1(mp.Centroid.Y)},{Q1(mp.Centroid.Z)}");
+                        }
+                        catch { /* Skip mass props on degenerate solid */ }
+                    }
+                    sigs.Add($"{ent.GetType().Name}|{extTag}{volTag}|{colTag}");
+                }
+            }
+        }
+        finally
+        {
+            visiting.Remove(btr.ObjectId);
+        }
+
+        sigs.Sort(StringComparer.Ordinal);
+        ulong h = 14695981039346656037UL; // FNV-1a 64-bit offset basis
+        foreach (string s in sigs)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(s);
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                h ^= bytes[i];
+                h *= 1099511628211UL;
+            }
+            h ^= (byte)'\n';
+            h *= 1099511628211UL;
+        }
+        cache[btr.ObjectId] = h;
+        return h;
+    }
+
+    private static long Q1(double v) => (long)Math.Round(v * 10.0);
+    private static long Q2(double v) => (long)Math.Round(v * 100.0);
+    private static long Q3(double v) => (long)Math.Round(v * 1000.0);
 }

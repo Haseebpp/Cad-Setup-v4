@@ -454,6 +454,7 @@
   (a2d:safe-load-config-lsp (a2d:schema-path "A2D_Settings_Schema.lsp"))
   (a2d:safe-load-config-lsp (a2d:schema-path "A2D_StageCard_Schema.lsp"))
   (a2d:safe-load-config-lsp (a2d:schema-path "A2D_R2L_Schema.lsp"))
+  (a2d:safe-load-config-lsp (a2d:schema-path "A2D_MasterCache_Schema.lsp"))
   T
 )
 
@@ -586,6 +587,17 @@
     )
   )
   (if out (reverse out) '(("X" 0.50 nil) ("Y" 0.50 nil)))
+)
+
+(defun a2d:stage-dismantle-cfg (keySym defVal / row)
+  (setq row (if (and (boundp '*A2D-STAGE-DISMANTLE-CONFIG*)
+                     (listp *A2D-STAGE-DISMANTLE-CONFIG*))
+              (assoc keySym *A2D-STAGE-DISMANTLE-CONFIG*)
+              nil))
+  (if (and row (>= (length row) 2))
+    (nth 1 row)
+    defVal
+  )
 )
 
 ;; Extract profile column values from *A2D-SETTINGS-DATA* into a cfg alist

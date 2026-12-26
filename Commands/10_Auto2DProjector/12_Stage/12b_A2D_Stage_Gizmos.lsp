@@ -577,8 +577,9 @@
   (1+ maxN)
 )
 
-;; Helper: Find staged assembly closest to a 3D point (or the single staged assembly)
-(defun stage:pick-staged-owner-near (pt3dOrNil / gizmos ownersMap g meta own anc bestOwn bestD d item)
+;; Helper: Find staged assembly (or segregated component) closest to a 3D point
+(defun stage:pick-staged-owner-near (pt3dOrNil / gizmos ownersMap g meta own anc bestOwn bestD d item
+                                                 liveComps lc cObj cH cMeta cBB cCtr)
   (setq gizmos (stage:collect-gizmos nil nil)
         ownersMap nil)
   (foreach g gizmos
@@ -586,6 +587,26 @@
           own  (cdr (assoc 'owner meta)))
     (if (not (assoc own ownersMap))
       (setq ownersMap (cons (cons own meta) ownersMap))
+    )
+  )
+  ;; Also include live segregated components so A2S-ADD-SEC / A2S-ADD-VIEW work directly on them!
+  (if (fboundp 'dism:collect-live-components)
+    (foreach lc (dism:collect-live-components nil)
+      (setq cObj  (cdr (assoc 'obj lc))
+            cH    (cdr (assoc 'handle lc))
+            cMeta (cdr (assoc 'meta lc)))
+      (if (and cH (not (assoc cH ownersMap)) (util:live-vla-p cObj))
+        (progn
+          (setq cBB  (geom:get-bbox cObj)
+                cCtr (if cBB (v* (v+ (car cBB) (cadr cBB)) 0.5) '(0.0 0.0 0.0)))
+          (setq ownersMap
+            (cons (cons cH (list (cons 'owner       cH)
+                                 (cons 'raw-name    (cdr (assoc 'block-name cMeta)))
+                                 (cons 'members-csv cH)
+                                 (cons 'anchor-3d   cCtr)))
+                  ownersMap))
+        )
+      )
     )
   )
   (cond
@@ -686,7 +707,8 @@
                                   jobAfRes jobAfGen jobAfMerge jobAfBuilt
                                   job entVlaList rawName ownerHandle membersCsv obj
                                   decomp allTemp featData features asmBB minP maxP center3d
-                                  vIdx vk sIdx secList secSpec secObjs nDet totalAsms)
+                                  vIdx vk sIdx secList secSpec secObjs nDet totalAsms
+                                  nestedInfo dismMode dismKw)
   (defun build-baseline-secs (loPt hiPt / rows row ax ratio flip lo hi coord out)
     (setq rows (if (fboundp 'a2d:stage-baseline-sections)
                  (a2d:stage-baseline-sections)
@@ -920,6 +942,43 @@
                              (existMtRec ", R2L MText (preserved)")
                              (T ""))
                            "."))
+
+            ;; 6. Register Master Assembly into A2D_MASTER_SCHEMA & check for nested blocks
+            (if (fboundp 'cache:sync-assembly-record)
+              (cache:sync-assembly-record doc ownerHandle rawName membersCsv nil nil nil nil nil nil nil nil)
+            )
+            (if (and (fboundp 'dism:has-nested-blocks-p)
+                     (setq nestedInfo (dism:has-nested-blocks-p doc entVlaList)))
+              (progn
+                (setq dismMode (strcase (vl-princ-to-string
+                                          (if (fboundp 'a2d:stage-dismantle-cfg)
+                                            (a2d:stage-dismantle-cfg 'dismantle-on-stage "PROMPT")
+                                            "PROMPT"))))
+                (cond
+                  ((= dismMode "AUTO")
+                    (if (fboundp 'dism:run-for-master)
+                      (dism:run-for-master doc mspace ownerHandle rawName membersCsv nil nil)
+                    )
+                  )
+                  ((= dismMode "PROMPT")
+                    (initget "Yes No")
+                    (setq dismKw (getkword
+                                   (strcat "\n[A2D-STAGE] Found " (itoa (nth 0 nestedInfo))
+                                           " unique nested block(s) (" (itoa (nth 1 nestedInfo))
+                                           " inst) in [" rawName
+                                           "]. Dismantle & segregate now? [Yes/No] <No>: ")))
+                    (if (and (= dismKw "Yes") (fboundp 'dism:run-for-master))
+                      (dism:run-for-master doc mspace ownerHandle rawName membersCsv nil nil)
+                      (princ "\n  Tip: Run A2DIS (A2D-DISMANTLE) anytime before A2B to segregate nested blocks.")
+                    )
+                  )
+                  (T
+                    (princ (strcat "\n  [A2D-STAGE] " (itoa (nth 0 nestedInfo))
+                                   " nested block(s) detected — run A2DIS before A2B to dismantle & segregate."))
+                  )
+                )
+              )
+            )
           )
         )
       )
@@ -930,8 +989,8 @@
       (a2d:undo-end doc)
       (princ (strcat "\n[A2D-STAGE OK] " (itoa totalAsms)
                      " assembly(s) staged on layer A2D-STAGE."
-                     "\n  Edit freely: MOVE / ROTATE / COPY / ERASE / SCALE (double-click CFG or R2L MText to edit)"
-                     "\n  1-Click helpers: A2S (Replace STEP) | A2S-NEW (+STEP) | A2S-SYNC (Reload All) | A2S-ADD-SEC | A2S-ADD-DET | A2S-FLIP-SEC | A2S-ADD-VIEW | A2S-CFG | A2S-R2L | A2S-SET-ORIGIN | A2B"))
+                     "\n  Edit freely: MOVE / ROTATE / COPY / ERASE / SCALE (double-click CFG, R2L or COMPONENTS MText to edit)"
+                     "\n  1-Click helpers: A2DIS (Dismantle) | A2DIS-GIZ | A2INFO (Cache) | A2S (Replace STEP) | A2S-SYNC | A2S-ADD-SEC | A2S-ADD-DET | A2S-SET-ORIGIN | A2B"))
     )
   )
 )

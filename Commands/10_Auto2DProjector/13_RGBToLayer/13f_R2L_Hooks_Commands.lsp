@@ -281,7 +281,10 @@
                                      hRes hOk hOutcome hWarn warnKey
                                      finalLockList lName newBody prevNomutt
                                      _ProcessViewSubEntity _ProcessViewBlockDef)
-  (setq mtRec (a2d:r2l-find-owner-mtext ownerHandle))
+  (setq mtRec (a2d:r2l-find-owner-mtext
+                (if (and (boundp '*A2D-R2L-CARD-OWNER*) *A2D-R2L-CARD-OWNER*)
+                  *A2D-R2L-CARD-OWNER*
+                  ownerHandle)))
   (if (null mtRec)
     nil
     (progn
@@ -884,7 +887,10 @@
 (defun a2d:r2l-update-owner-name (ownerHandle newRawName /
                                   mtRec mtObj meta parsed entries r2lSettings invalidCount
                                   curH bodyStr)
-  (setq mtRec (a2d:r2l-find-owner-mtext ownerHandle))
+  (setq mtRec (a2d:r2l-find-owner-mtext
+                (if (and (boundp '*A2D-R2L-CARD-OWNER*) *A2D-R2L-CARD-OWNER*)
+                  *A2D-R2L-CARD-OWNER*
+                  ownerHandle)))
   (if (and mtRec newRawName (= (type newRawName) 'STR) (> (strlen newRawName) 0))
     (progn
       (setq mtObj (cdr (assoc 'obj mtRec))
@@ -922,7 +928,10 @@
                                    mtRec mtObj parsed uniqueRows lookup r2lSettings rgbTol labLookup
                                    layCache visited unmapped
                                    obj en _WalkEnt _WalkBlk)
-  (setq mtRec (a2d:r2l-find-owner-mtext ownerHandle))
+  (setq mtRec (a2d:r2l-find-owner-mtext
+                (if (and (boundp '*A2D-R2L-CARD-OWNER*) *A2D-R2L-CARD-OWNER*)
+                  *A2D-R2L-CARD-OWNER*
+                  ownerHandle)))
   (if (null mtRec)
     nil
     (progn

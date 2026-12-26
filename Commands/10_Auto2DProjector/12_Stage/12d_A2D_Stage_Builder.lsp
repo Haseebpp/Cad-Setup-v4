@@ -982,9 +982,18 @@
 ;;   - Strictly zone-scoped to the assembly's 2D Canonical Grid Zone Box so copies placed OUTSIDE
 ;;     remain parked untouched with their exact same blocks & A2D tags (auto-updating on rebuild/R2L!).
 ;;   - Draws/updates the Three-Level Zone Boxes on layer A2D-ZONE (multi-colored, hidden by default).
-(defun stage:build-single-assembly (doc mspace ownerHandle rawName membersCsv usedBases scratchLay forceRebuild /
+;; Backward-compatible 8-arg wrapper (Master Assembly build)
+(defun stage:build-single-assembly (doc mspace ownerHandle rawName membersCsv usedBases scratchLay forceRebuild)
+  (stage:build-single-assembly-ex doc mspace ownerHandle rawName membersCsv usedBases scratchLay forceRebuild nil)
+)
+
+;; Unified Master + Segregated Component Incremental Builder (compCtx = nil for Master, or
+;; (list masterOwner compRec compSettings floorYOverride baseMsXOverride) for a dismantled component).
+(defun stage:build-single-assembly-ex (doc mspace ownerHandle rawName membersCsv usedBases scratchLay forceRebuild compCtx /
                                     tStart tEnd elapsed ents asmBB minP maxP center3d
                                     spanX spanY spanZ maxSpan baseName blkPrefix sfx lay3dName
+                                    isCompP masterOwner compRec compSettings floorYOverride baseMsXOverride
+                                    compId compQty compHash qtySuffix dispRawName
                                     prev2dZone rawFrames dedupFrRes existingFrames builtHandles
                                     rawViews rawSecs rawDets
                                     sortedViews sortedSecs sortedDets
@@ -1018,8 +1027,23 @@
                                     heroDir rearDir top3dDir xrayDir vsPrim sLay
                                     frMinX frMinY frMaxX frMaxY padInit)
   (setq tStart          (* 86400.0 (getvar "TDUSRTIMER"))
+        isCompP         (not (null compCtx))
+        masterOwner     (if isCompP (nth 0 compCtx) ownerHandle)
+        compRec         (if isCompP (nth 1 compCtx) nil)
+        compSettings    (if isCompP (nth 2 compCtx) nil)
+        floorYOverride  (if isCompP (nth 3 compCtx) nil)
+        baseMsXOverride (if isCompP (nth 4 compCtx) nil)
+        compId          (if compRec (cache:alist-get compRec 'comp-id "") "")
+        compQty         (if compRec (cache:alist-get compRec 'qty 1) 1)
+        qtySuffix       (if (and isCompP (> compQty 1) (cache:alist-get compSettings 'show-qty-title T))
+                          (strcat " (x" (itoa compQty) ")")
+                          "")
+        dispRawName     (if isCompP (strcat compId "_" rawName) rawName)
+        compHash        (if (and isCompP (fboundp 'dism:hash-block-def))
+                          (dism:hash-block-def (cache:alist-get compRec 'block-name ownerHandle))
+                          "")
         ents            (stage:resolve-assembly-ents ownerHandle membersCsv)
-        cfgScopeRes     (if (fboundp 'a2d:cfg-apply-scoped) (a2d:cfg-apply-scoped doc ownerHandle) (list nil nil))
+        cfgScopeRes     (if (fboundp 'a2d:cfg-apply-scoped) (a2d:cfg-apply-scoped doc masterOwner) (list nil nil))
         cfgSheetChanged (cadr cfgScopeRes)
         preLockedLayers nil
         buildRes        nil
@@ -1042,14 +1066,20 @@
                 spanZ    (max 1.0 (- (caddr maxP) (caddr minP)))
                 maxSpan  (max spanX spanY spanZ)
                 sfx       (a2d:cfg 'sheet-2d-suffix)
-                baseName  (sheet:resolve-unique-base doc rawName ownerHandle usedBases)
-                blkPrefix (util:resolve-unique-block-prefix rawName baseName)
+                baseName  (sheet:resolve-unique-base doc dispRawName ownerHandle usedBases)
+                blkPrefix (util:resolve-unique-block-prefix dispRawName baseName)
                 lay3dName (strcat baseName "_3D"))
           (if (or (null sfx) (= sfx "")) (setq sfx "_2D"))
 
           ;; 0. Unlock any locked layers (e.g. R2L LOCK=YES) so block & view cleanup NEVER fails silently!
           (setq preLockedLayers (stage:unlock-all-layers doc)
                 *A2D-BUILD-LOCKED-LAYERS* preLockedLayers)
+
+          ;; 0A. Self-heal any accidentally deleted A2D-VPFRAMEs / origins from A2D_MASTER_SCHEMA
+          (if (and (not forceRebuild) (fboundp 'cache:heal-owner-cache))
+            (cache:heal-owner-cache doc mspace ownerHandle
+              (if isCompP compRec (if (fboundp 'cache:read-assembly) (cache:read-assembly ownerHandle) nil)))
+          )
 
           ;; 0B. Resolve previous Outer 2D Canonical Grid Zone Box so all deletions/dedup/relocations
           ;;     operate strictly INSIDE the 2D zone box â€” leaving outside copied blocks untouched!
@@ -1089,7 +1119,7 @@
             (if (and gh (/= gh "")) (setq builtHandles (cons gh builtHandles)))
           )
 
-          ;; Collect all live 3D gizmos for this assembly
+          ;; Collect all live 3D gizmos for this assembly (or synthesize lightweight CARD views for components!)
           (setq rawViews (stage:collect-gizmos ownerHandle "VIEW")
                 rawSecs  (stage:collect-gizmos ownerHandle "SECTION")
                 rawDets  (stage:collect-gizmos ownerHandle "DETAIL"))
@@ -1106,37 +1136,50 @@
                 viewMovedAny   nil
                 normViews      nil
                 vIdx           1)
-          (foreach g sortedViews
-            (setq obj  (cdr (assoc 'obj g))
-                  h    (cdr (assoc 'handle g))
-                  meta (cdr (assoc 'meta g))
-                  xf   (cdr (assoc 'xform g))
-                  vKey (strcase (cdr (assoc 'view-key meta)))
-                  vdir (vnorm (cdr (assoc 'z-ax xf)))
-                  code (stage:fmt-code "E" vIdx))
-            ;; Rebuild block def if code changed or user COPY'd another arrow sharing the same def name
-            (if (or (/= (strcase (cdr (assoc 'code meta))) code)
-                    (member (strcase (vla-get-Name obj)) usedDefNames))
-              (progn
-                (if (/= (strcase (cdr (assoc 'code meta))) code) (setq renumberedAny T))
-                (setq newDef (stage:make-view-arrow-def doc code vKey (cdr (assoc 'base-hw meta)) (stage:view-color vKey)))
-                (stage:swap-blk-def obj newDef)
-                (setq meta (stage:meta-set meta 'code code))
-                (stage:set-meta obj meta)
+          (if (and isCompP (null rawViews) (null rawSecs) (fboundp 'dism:build-card-norm-views))
+            ;; Lightweight CARD-mode component views (zero 3D gizmo clutter; deterministic cache keys!)
+            (setq normViews
+              (mapcar
+                (function (lambda (it)
+                  (if (/= qtySuffix "")
+                    (subst (cons 'view-title (strcat (cdr (assoc 'view-title it)) qtySuffix))
+                           (assoc 'view-title it) it)
+                    it)))
+                (dism:build-card-norm-views ownerHandle (cache:alist-get compRec 'views-spec "FRONT|TOP|RIGHT|ISO"))))
+            (progn
+              (foreach g sortedViews
+                (setq obj  (cdr (assoc 'obj g))
+                      h    (cdr (assoc 'handle g))
+                      meta (cdr (assoc 'meta g))
+                      xf   (cdr (assoc 'xform g))
+                      vKey (strcase (cdr (assoc 'view-key meta)))
+                      vdir (vnorm (cdr (assoc 'z-ax xf)))
+                      code (stage:fmt-code "E" vIdx))
+                ;; Rebuild block def if code changed or user COPY'd another arrow sharing the same def name
+                (if (or (/= (strcase (cdr (assoc 'code meta))) code)
+                        (member (strcase (vla-get-Name obj)) usedDefNames))
+                  (progn
+                    (if (/= (strcase (cdr (assoc 'code meta))) code) (setq renumberedAny T))
+                    (setq newDef (stage:make-view-arrow-def doc code vKey (cdr (assoc 'base-hw meta)) (stage:view-color vKey)))
+                    (stage:swap-blk-def obj newDef)
+                    (setq meta (stage:meta-set meta 'code code))
+                    (stage:set-meta obj meta)
+                  )
+                )
+                (setq usedDefNames (cons (strcase (vla-get-Name obj)) usedDefNames)
+                      normViews (cons (list (cons 'kind 'VIEW)
+                                            (cons 'code code)
+                                            (cons 'view-key vKey)
+                                            (cons 'vdir vdir)
+                                            (cons 'gizmo-handle h)
+                                            (cons 'view-title (strcat (sym:default-view-title vKey) qtySuffix))
+                                            (cons 'obj obj))
+                                      normViews)
+                      vIdx (1+ vIdx))
               )
+              (setq normViews (reverse normViews))
             )
-            (setq usedDefNames (cons (strcase (vla-get-Name obj)) usedDefNames)
-                  normViews (cons (list (cons 'kind 'VIEW)
-                                        (cons 'code code)
-                                        (cons 'view-key vKey)
-                                        (cons 'vdir vdir)
-                                        (cons 'gizmo-handle h)
-                                        (cons 'view-title (sym:default-view-title vKey))
-                                        (cons 'obj obj))
-                                  normViews)
-                  vIdx (1+ vIdx))
           )
-          (setq normViews (reverse normViews))
 
           ;; Normalize & Sync Section Planes (S01, S02...)
           (setq normSecs nil secMap nil sIdx 1)
@@ -1278,13 +1321,18 @@
           ;; 3. Build Canonical State Signatures & Atomic Stage-1 Pre-Pass!
           ;;    Uses translation-invariant 3D extents + orientation/scale (and origin-relative section p0)
           ;;    so A2S-SET-ORIGIN shifts the 3D origin & 2D Canonical Grid with ZERO SOLPROF/ACIS regeneration!
-          (setq stepLinkInfo (stage:read-step-link ownerHandle)
-                sig3d  (strcat (stage:vec-sig (v- maxP minP) 1)
-                               (stage:assembly-xform-sig ents)
-                               "|N" (itoa (length ents))
-                               (if (and stepLinkInfo (cdr (assoc 'rev-stamp stepLinkInfo)))
-                                 (strcat "|SL" (cdr (assoc 'rev-stamp stepLinkInfo)))
-                                 ""))
+          (setq stepLinkInfo (if isCompP nil (stage:read-step-link ownerHandle))
+                sig3d  (if isCompP
+                         (strcat "CH:" compHash "|"
+                                 (stage:vec-sig (v- maxP minP) 1)
+                                 (stage:assembly-xform-sig ents)
+                                 "|Q" (itoa compQty))
+                         (strcat (stage:vec-sig (v- maxP minP) 1)
+                                 (stage:assembly-xform-sig ents)
+                                 "|N" (itoa (length ents))
+                                 (if (and stepLinkInfo (cdr (assoc 'rev-stamp stepLinkInfo)))
+                                   (strcat "|SL" (cdr (assoc 'rev-stamp stepLinkInfo)))
+                                   "")))
                 asmSig (strcat sig3d
                                "|H" (itoa (a2d:cfg 'show-hidden))
                                "|C" (strcase (vl-princ-to-string (a2d:cfg 'color-mode)))
@@ -1491,13 +1539,15 @@
                               (T (max 0.005 (min 2.0 estSc))))
                 uScale      (/ 1.0 (max 1e-4 targetScale))
                 gapMS       (max (* 0.35 maxSpan) (* 26.0 uScale))
-                middleGap   (max (* (max 0.2 (a2d:cfg-or 'ms-model-gap-ratio 1.35)) maxSpan)
-                                 (* 95.0 uScale))
+                middleGap   (if floorYOverride
+                              (max (* 0.35 maxSpan) (* 45.0 uScale))
+                              (max (* (max 0.2 (a2d:cfg-or 'ms-model-gap-ratio 1.35)) maxSpan)
+                                   (* 95.0 uScale)))
                 titleDrop   (* 18.0 uScale)
                 estIsoH     (+ (* 0.42 (+ spanX spanY)) (* 0.82 spanZ))
                 topEstH     (max spanY spanZ estIsoH)
-                globalMinY  (cadr minP)
-                baseMsX     (car minP)
+                globalMinY  (if floorYOverride (float floorYOverride) (cadr minP))
+                baseMsX     (if baseMsXOverride (float baseMsXOverride) (car minP))
                 baseTopY    (- globalMinY middleGap (* 0.5 topEstH))
                 baseElevY   (- baseTopY (* 0.5 topEstH) titleDrop gapMS (* 0.5 spanZ))
                 layoutShiftedAny nil)
@@ -2024,7 +2074,8 @@
             (setq orphanDelCnt (stage:sweep-orphan-2d-inside-zone ownerHandle prev2dZone validTags)
                   dup2dDelCount (+ dup2dDelCount orphanDelCnt))
           )
-          (setq new2dZone (stage:draw-three-level-zones doc mspace ownerHandle rawName minP maxP
+          (setq new2dZone (stage:draw-three-level-zones doc mspace ownerHandle
+                            (strcat dispRawName qtySuffix) minP maxP
                             liveViews liveSecs liveDets targetScale gapMS)
                 *A2D-ACTIVE-2D-ZONE* new2dZone)
 
@@ -2043,7 +2094,8 @@
           ;;           Signature-cached: skips unchanged views & MText with zero Regen!
           ;;           Fault-isolated: an unexpected R2L error never aborts A2B or sheets.
           ;; ----------------------------------------------------------------
-          (setq r2lCallRes nil)
+          (setq r2lCallRes nil
+                *A2D-R2L-CARD-OWNER* (if isCompP masterOwner nil))
           (cond
             ((fboundp 'a2d:r2l-apply-to-assembly-ex)
               (setq r2lCallRes
@@ -2067,6 +2119,7 @@
                     targetScale)))
             )
           )
+          (setq *A2D-R2L-CARD-OWNER* nil)
           (if (vl-catch-all-error-p r2lCallRes)
             (progn
               (setq *R2L-LayersAllUnlocked* nil
@@ -2194,12 +2247,27 @@
                            " | Layout:" layStatus
                            " (" (rtos elapsed 2 2) "s)\n"))
           )
-          (setq buildRes (list baseName createdLayouts))
+          ;; ----------------------------------------------------------------
+          ;; PHASE F: Persist Complete Drawing & Cache Snapshot to A2D_MASTER_SCHEMA
+          ;; ----------------------------------------------------------------
+          (if isCompP
+            (if (fboundp 'cache:sync-component-build)
+              (cache:sync-component-build doc masterOwner compId ownerHandle compHash
+                liveViews liveSecs liveDets targetScale new2dZone)
+            )
+            (if (fboundp 'cache:sync-assembly-record)
+              (cache:sync-assembly-record doc ownerHandle rawName membersCsv baseName sig3d asmSig
+                liveViews liveSecs liveDets targetScale new2dZone)
+            )
+          )
+
+          (setq buildRes (list baseName createdLayouts new2dZone))
         )
       )
     )
   )
-  (setq *A2D-ACTIVE-2D-ZONE* nil)
+  (setq *A2D-ACTIVE-2D-ZONE* nil
+        *A2D-R2L-CARD-OWNER* nil)
   (if preLockedLayers
     (progn
       (stage:restore-layer-locks doc preLockedLayers)
@@ -2219,9 +2287,13 @@
 ;; ============================================================================
 (defun stage:run-build (forceRebuild / *error* doc mspace oldCmd oldOs oldLay oldTab oldXclip oldPslt
                                        oldRegenMode oldHighlight oldLayRegen oldNomutt
-                                       cmdTag autoActive scratchLay ssPick i ent obj meta targetOwners
-                                       allGizmos ownerMap g own pair all3dEnts all3dBB usedBases
+                                       cmdTag autoActive scratchLay ssPick i ent obj meta cMeta compFound
+                                       targetOwners pickedCompTargets
+                                       allGizmos ownerMap cachedAsms asm g own pair all3dEnts all3dBB usedBases
                                        guardLocked guardRes newOwnerMap r3d d3d c3d
+                                       mOwn mName mCsv dismRes compSettings compsList projectMasterP
+                                       masterEnts masterBB masterZone2d compBaseX compFloorY stripGap
+                                       cRec cOwn cId cName cGuardRes cRes cZone2d tComp mAsm compCard
                                        res clean-up restore-auto-cfg)
   (setq doc          (vla-get-ActiveDocument (vlax-get-acad-object))
         mspace       (vla-get-ModelSpace doc)
@@ -2250,6 +2322,7 @@
 
   (defun clean-up ( / sLay layRec lName toDel layEnt o)
     (setq *A2D-ACTIVE-2D-ZONE*       nil
+          *A2D-R2L-CARD-OWNER*       nil
           *A2D-BUILD-OVERWROTE-LAYERS* nil)
     (foreach o *A2D-SOLPROF-TMP* (util:safe-delete o))
     (setq *A2D-SOLPROF-TMP* nil)
@@ -2283,6 +2356,7 @@
 
   (defun *error* (msg)
     (setq *A2D-ACTIVE-2D-ZONE*         nil
+          *A2D-R2L-CARD-OWNER*         nil
           *A2D-BUILD-OVERWROTE-LAYERS* nil
           *R2L-LayersAllUnlocked*      nil
           *R2L-XDataAppsReady*         nil)
@@ -2312,46 +2386,153 @@
   ;; Auto-recover any leaked temp debris or sysvars from a previous aborted/crashed build!
   (stage:recover-session doc T)
 
-  ;; Discover all staged assemblies in Model Space (filtered by PickFirst selection if any)
-  (setq allGizmos (stage:collect-gizmos nil nil))
-  (if (null allGizmos)
-    (princ (strcat "\n[" cmdTag "] No staged assemblies found on layer A2D-STAGE. Run A2D-STAGE (A2S) first."))
+  ;; Inspect PickFirst selection (supports surgical single-component rebuild OR Master assembly build!)
+  (setq targetOwners      nil
+        pickedCompTargets nil
+        ssPick            (ssget "_I"))
+  (if ssPick
     (progn
-      (setq targetOwners nil
-            ssPick (ssget "_I"))
-      (if ssPick
-        (progn
-          (setq i 0)
-          (while (< i (sslength ssPick))
-            (setq ent (ssname ssPick i)
-                  obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
-            (if (util:live-vla-p obj)
-              (progn
-                (setq meta (stage:read-meta obj))
-                (if meta
-                  (setq targetOwners (cons (cdr (assoc 'owner meta)) targetOwners))
-                  (setq targetOwners (cons (vla-get-Handle obj) targetOwners))
-                )
+      (setq i 0)
+      (while (< i (sslength ssPick))
+        (setq ent (ssname ssPick i)
+              obj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
+        (if (util:live-vla-p obj)
+          (progn
+            (setq meta      (stage:read-meta obj)
+                  cMeta     (if (fboundp 'dism:read-comp-meta) (dism:read-comp-meta obj) nil)
+                  own       (cond
+                              (cMeta (vla-get-Handle obj))
+                              (meta  (cdr (assoc 'owner meta)))
+                              (T     (vla-get-Handle obj)))
+                  compFound (if (fboundp 'cache:find-component-by-owner)
+                              (cache:find-component-by-owner own)
+                              nil))
+            (if compFound
+              (if (not (vl-some (function (lambda (x) (= (strcase (cache:alist-get (nth 1 x) 'comp-owner "")) (strcase own))))
+                                pickedCompTargets))
+                (setq pickedCompTargets (cons compFound pickedCompTargets))
               )
+              (setq targetOwners (cons own targetOwners))
             )
-            (setq i (1+ i))
+          )
+        )
+        (setq i (1+ i))
+      )
+      (setq pickedCompTargets (reverse pickedCompTargets))
+    )
+  )
+
+  ;; Discover all staged Master assemblies (from A2D-STAGE gizmos + A2D_MASTER_SCHEMA)
+  ;; Exclude segregated component owners that have their own 3D gizmos so they build under their Master!
+  (setq allGizmos  (stage:collect-gizmos nil nil)
+        cachedAsms (if (fboundp 'cache:list-assemblies) (cache:list-assemblies) nil)
+        ownerMap   nil)
+
+  (cond
+    ;; CASE 1: Surgical PickFirst on segregated component(s) ONLY -> rebuild ONLY those component(s)!
+    ((and pickedCompTargets (null targetOwners))
+      (stage:sysvar-snapshot-save)
+      (a2d:begin-auto-cfg)
+      (setq autoActive T)
+      (a2d:undo-start doc)
+      (setvar "CMDECHO"    0)
+      (setvar "OSMODE"     0)
+      (setvar "XCLIPFRAME" 0)
+      (setvar "PSLTSCALE"  1)
+      (vl-catch-all-apply 'setvar (list "LAYOUTREGENCTL" 2))
+      (vl-catch-all-apply 'setvar (list "NOMUTT"         1))
+      (setvar "CTAB"       "Model")
+      (draft:ensure-layers doc)
+
+      (setq usedBases nil
+            *A2D-BUILD-OVERWROTE-LAYERS* nil
+            *A2D-MS2D-NEXT-X* nil
+            *A2D-SOLPROF-TMP* nil)
+      (foreach tComp pickedCompTargets
+        (setq mOwn         (nth 0 tComp)
+              cRec         (nth 1 tComp)
+              cId          (cache:alist-get cRec 'comp-id "")
+              cOwn         (cache:alist-get cRec 'comp-owner "")
+              cName        (cache:alist-get cRec 'block-name cId)
+              mAsm         (cache:read-assembly mOwn)
+              compCard     (if (fboundp 'dism:find-comp-card) (dism:find-comp-card mOwn) nil)
+              compSettings (if compCard
+                             (nth 0 (dism:read-comp-card (cdr (assoc 'obj compCard))))
+                             (if (fboundp 'dism:default-settings) (dism:default-settings) nil))
+              ;; Guard this component's segregated 3D coordinate first
+              guardLocked  (stage:unlock-all-layers doc)
+              *A2D-BUILD-LOCKED-LAYERS* guardLocked)
+        (stage:enforce-3d-origin doc cOwn cName cOwn)
+        (if guardLocked
+          (progn (stage:restore-layer-locks doc guardLocked) (setq guardLocked nil *A2D-BUILD-LOCKED-LAYERS* nil))
+        )
+        ;; Anchor in existing 2D strip slot if present, else below Master's 2D zone
+        (setq cZone2d      (cache:alist-get cRec 'zone-2d-box nil)
+              masterZone2d (if mAsm (cache:alist-get mAsm 'zone-2d-box nil) nil)
+              compBaseX    (cond
+                             (cZone2d      (+ (nth 0 cZone2d) 60.0))
+                             (masterZone2d (+ (nth 0 masterZone2d) 60.0))
+                             (T nil))
+              compFloorY   (cond
+                             (cZone2d      (+ (nth 3 cZone2d) 80.0))
+                             (masterZone2d (- (nth 1 masterZone2d) 120.0))
+                             (T nil)))
+        (setq cRes
+          (vl-catch-all-apply
+            'stage:build-single-assembly-ex
+            (list doc mspace cOwn cName cOwn usedBases scratchLay forceRebuild
+                  (list mOwn cRec compSettings compFloorY compBaseX))))
+        (if (and (not (vl-catch-all-error-p cRes)) (listp cRes) (car cRes))
+          (setq usedBases (cons (strcase (car cRes)) usedBases))
+          (if (vl-catch-all-error-p cRes)
+            (progn
+              (setq *A2D-ACTIVE-2D-ZONE* nil *A2D-R2L-CARD-OWNER* nil)
+              (vl-catch-all-apply 'setvar (list "NOMUTT" 0))
+              (princ (strcat "\n[" cmdTag " WARN] Component [" cId "] " cName " error: "
+                             (vl-catch-all-error-message cRes) "\n"))
+              (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
+            )
           )
         )
       )
+      (clean-up)
+    )
 
-      (setq ownerMap nil)
+    ;; CASE 2: No staged assemblies and no cached Master assemblies
+    ((and (null allGizmos) (null cachedAsms))
+      (princ (strcat "\n[" cmdTag "] No staged assemblies found on layer A2D-STAGE. Run A2D-STAGE (A2S) first."))
+    )
+
+    ;; CASE 3: Full Master + Segregated Components Incremental Build
+    (T
       (foreach g allGizmos
         (setq meta (cdr (assoc 'meta g))
               own  (cdr (assoc 'owner meta)))
+        ;; Skip segregated component owners (they are built under their Master Assembly below)
         (if (and (or (null targetOwners) (member own targetOwners))
-                 (not (assoc own ownerMap)))
+                 (not (assoc own ownerMap))
+                 (not (and (fboundp 'cache:find-component-by-owner)
+                           (cache:find-component-by-owner own))))
           (setq ownerMap (cons (list own (cdr (assoc 'raw-name meta)) (cdr (assoc 'members-csv meta))) ownerMap))
+        )
+      )
+      ;; Also include any dismantled-only Master assemblies registered in A2D_MASTER_SCHEMA
+      (foreach asm cachedAsms
+        (setq mOwn  (cache:alist-get asm 'owner-handle "")
+              mName (cache:alist-get asm 'raw-name "")
+              mCsv  (cache:alist-get asm 'members-csv mOwn))
+        (if (and (/= mOwn "")
+                 (or (null targetOwners) (member mOwn targetOwners))
+                 (not (assoc mOwn ownerMap))
+                 (cache:list-components mOwn)
+                 (stage:resolve-assembly-ents mOwn mCsv))
+          (setq ownerMap (cons (list mOwn mName mCsv) ownerMap))
         )
       )
       (setq ownerMap (reverse ownerMap))
 
       (if (null ownerMap)
-        (princ (strcat "\n[" cmdTag "] None of the selected objects have staged gizmos."))
+        (princ (strcat "\n[" cmdTag "] None of the selected objects have staged gizmos or dismantled components."))
         (progn
           (stage:sysvar-snapshot-save)
           (a2d:begin-auto-cfg)
@@ -2366,7 +2547,7 @@
           (setvar "CTAB"       "Model")
           (draft:ensure-layers doc)
 
-          ;; STEP 0: 3D Source Assembly Origin Guard FIRST (before global bbox or 2D grid math!):
+          ;; STEP 0: 3D Source Assembly Origin Guard FIRST (Master + all active Segregated Components!):
           ;;   Deletes duplicate 3D copies everywhere, adopts surviving copy if original deleted,
           ;;   restores full original 3D transform, and smart co-moves co-moved gizmos/cards!
           (setq guardLocked (stage:unlock-all-layers doc)
@@ -2377,7 +2558,8 @@
                   r3d      (nth 2 guardRes)
                   d3d      (nth 3 guardRes)
                   c3d      (nth 4 guardRes)
-                  newOwnerMap (cons (list (nth 0 guardRes) (nth 1 pair) (nth 1 guardRes)) newOwnerMap))
+                  mOwn     (nth 0 guardRes)
+                  newOwnerMap (cons (list mOwn (nth 1 pair) (nth 1 guardRes)) newOwnerMap))
             (if (or (> r3d 0) (> d3d 0))
               (progn
                 (vl-catch-all-apply 'setvar (list "NOMUTT" 0))
@@ -2387,6 +2569,32 @@
                                (if (> d3d 0) (strcat ", deleted " (itoa d3d) " duplicate 3D copy(s)") "")
                                "."))
                 (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
+              )
+            )
+            ;; Enforce 3D origin guard on every segregated component belonging to this Master!
+            (if (fboundp 'cache:list-components)
+              (foreach cRec (cache:list-components mOwn)
+                (setq cOwn  (cache:alist-get cRec 'comp-owner "")
+                      cId   (cache:alist-get cRec 'comp-id "")
+                      cName (cache:alist-get cRec 'block-name cId))
+                (if (and (/= cOwn "") (/= (cache:alist-get cRec 'status "") "MISSING_IN_MASTER"))
+                  (progn
+                    (setq cGuardRes (stage:enforce-3d-origin doc cOwn (strcat cId "_" cName) cOwn))
+                    (if (and (nth 0 cGuardRes) (/= (strcase (nth 0 cGuardRes)) (strcase cOwn)))
+                      (cache:write-component mOwn cId (cache:alist-set cRec 'comp-owner (nth 0 cGuardRes)))
+                    )
+                    (if (or (> (nth 2 cGuardRes) 0) (> (nth 3 cGuardRes) 0))
+                      (progn
+                        (vl-catch-all-apply 'setvar (list "NOMUTT" 0))
+                        (princ (strcat "\n  [A2D-ORIGIN] Component [" cId "] " cName
+                                       (if (> (nth 2 cGuardRes) 0) " restored 3D transform" "")
+                                       (if (> (nth 3 cGuardRes) 0) (strcat ", deleted " (itoa (nth 3 cGuardRes)) " dup copy(s)") "")
+                                       "."))
+                        (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
+                      )
+                    )
+                  )
+                )
               )
             )
           )
@@ -2412,33 +2620,132 @@
           (setq usedBases nil
                 *A2D-BUILD-OVERWROTE-LAYERS* nil)
           (foreach pair ownerMap
-            (setq res
-              (vl-catch-all-apply
-                'stage:build-single-assembly
-                (list doc mspace
-                  (nth 0 pair) (nth 1 pair) (nth 2 pair) usedBases scratchLay forceRebuild)))
-            (cond
-              ((vl-catch-all-error-p res)
-                (setq *A2D-ACTIVE-2D-ZONE*    nil
-                      *R2L-LayersAllUnlocked* nil
-                      *R2L-XDataAppsReady*    nil)
-                (if (and (boundp '*A2D-BUILD-LOCKED-LAYERS*) *A2D-BUILD-LOCKED-LAYERS*)
-                  (progn
-                    (stage:restore-layer-locks doc *A2D-BUILD-LOCKED-LAYERS*)
-                    (setq *A2D-BUILD-LOCKED-LAYERS* nil)
+            (setq mOwn           (nth 0 pair)
+                  mName          (nth 1 pair)
+                  mCsv           (nth 2 pair)
+                  compsList      nil
+                  compSettings   nil
+                  projectMasterP T
+                  masterZone2d   nil)
+
+            ;; Reconcile COMPONENTS card & segregated bay edits (EXPAND / ORIENT / PROJECT / VIEWS)
+            (if (and (fboundp 'dism:run-for-master)
+                     (or (and (fboundp 'dism:find-comp-card) (dism:find-comp-card mOwn))
+                         (and (fboundp 'cache:list-components) (cache:list-components mOwn))))
+              (progn
+                (setq dismRes (vl-catch-all-apply 'dism:run-for-master (list doc mspace mOwn mName mCsv nil T)))
+                (if (and (not (vl-catch-all-error-p dismRes)) (listp dismRes))
+                  (setq compsList      (nth 0 dismRes)
+                        compSettings   (nth 1 dismRes)
+                        projectMasterP (cache:alist-get compSettings 'project-master T))
+                  (setq compsList (if (fboundp 'cache:list-components) (cache:list-components mOwn) nil))
+                )
+              )
+            )
+
+            ;; A. Build Master Assembly (when PROJECT_MASTER = T and Master has 3D gizmos)
+            (if (and projectMasterP (stage:collect-gizmos mOwn nil))
+              (progn
+                (setq res
+                  (vl-catch-all-apply
+                    'stage:build-single-assembly-ex
+                    (list doc mspace mOwn mName mCsv usedBases scratchLay forceRebuild nil)))
+                (cond
+                  ((vl-catch-all-error-p res)
+                    (setq *A2D-ACTIVE-2D-ZONE*    nil
+                          *A2D-R2L-CARD-OWNER*    nil
+                          *R2L-LayersAllUnlocked* nil
+                          *R2L-XDataAppsReady*    nil)
+                    (if (and (boundp '*A2D-BUILD-LOCKED-LAYERS*) *A2D-BUILD-LOCKED-LAYERS*)
+                      (progn
+                        (stage:restore-layer-locks doc *A2D-BUILD-LOCKED-LAYERS*)
+                        (setq *A2D-BUILD-LOCKED-LAYERS* nil)
+                      )
+                    )
+                    (while (and (boundp '*A2D-STAGE-CFG-STACK*) *A2D-STAGE-CFG-STACK* (fboundp 'a2d:cfg-restore-scoped))
+                      (a2d:cfg-restore-scoped)
+                    )
+                    (vl-catch-all-apply 'setvar (list "NOMUTT" 0))
+                    (princ (strcat "\n[" cmdTag " WARN] [" mName "] encountered an error ("
+                                   (vl-catch-all-error-message res)
+                                   ") - continuing remaining assemblies.\n"))
+                    (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
+                  )
+                  ((and (listp res) (car res))
+                    (setq usedBases    (cons (strcase (car res)) usedBases)
+                          masterZone2d (nth 2 res))
                   )
                 )
-                (while (and (boundp '*A2D-STAGE-CFG-STACK*) *A2D-STAGE-CFG-STACK* (fboundp 'a2d:cfg-restore-scoped))
-                  (a2d:cfg-restore-scoped)
-                )
-                (vl-catch-all-apply 'setvar (list "NOMUTT" 0))
-                (princ (strcat "\n[" cmdTag " WARN] [" (nth 1 pair) "] encountered an error ("
-                               (vl-catch-all-error-message res)
-                               ") - continuing remaining assemblies.\n"))
-                (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
               )
-              ((and (listp res) (car res))
-                (setq usedBases (cons (strcase (car res)) usedBases))
+            )
+
+            ;; B. Build All Active Segregated Component 2D Strips neatly below Master 2D Grid!
+            (if compsList
+              (progn
+                (setq masterEnts (stage:resolve-assembly-ents mOwn mCsv)
+                      masterBB   (if masterEnts (geom:group-bbox masterEnts) nil)
+                      compBaseX  (if masterBB (car (car masterBB)) 0.0)
+                      stripGap   (if masterBB
+                                   (max 250.0 (* 0.25 (max 10.0
+                                                        (- (car (cadr masterBB)) (car (car masterBB)))
+                                                        (- (cadr (cadr masterBB)) (cadr (car masterBB))))))
+                                   300.0)
+                      compFloorY (cond
+                                   (masterZone2d (- (float (nth 1 masterZone2d)) stripGap))
+                                   (masterBB     (- (float (cadr (car masterBB))) (* 2.5 stripGap)))
+                                   (T            -1000.0)))
+                (foreach cRec compsList
+                  (setq cOwn  (cache:alist-get cRec 'comp-owner "")
+                        cId   (cache:alist-get cRec 'comp-id "")
+                        cName (cache:alist-get cRec 'block-name cId))
+                  (if (and (cache:alist-get cRec 'project T)
+                           (/= (cache:alist-get cRec 'status "") "MISSING_IN_MASTER")
+                           (/= cOwn "")
+                           (handent cOwn))
+                    (progn
+                      (setq cRes
+                        (vl-catch-all-apply
+                          'stage:build-single-assembly-ex
+                          (list doc mspace cOwn cName cOwn usedBases scratchLay forceRebuild
+                                (list mOwn cRec compSettings compFloorY compBaseX))))
+                      (cond
+                        ((vl-catch-all-error-p cRes)
+                          (setq *A2D-ACTIVE-2D-ZONE*    nil
+                                *A2D-R2L-CARD-OWNER*    nil
+                                *R2L-LayersAllUnlocked* nil
+                                *R2L-XDataAppsReady*    nil)
+                          (if (and (boundp '*A2D-BUILD-LOCKED-LAYERS*) *A2D-BUILD-LOCKED-LAYERS*)
+                            (progn
+                              (stage:restore-layer-locks doc *A2D-BUILD-LOCKED-LAYERS*)
+                              (setq *A2D-BUILD-LOCKED-LAYERS* nil)
+                            )
+                          )
+                          (while (and (boundp '*A2D-STAGE-CFG-STACK*) *A2D-STAGE-CFG-STACK* (fboundp 'a2d:cfg-restore-scoped))
+                            (a2d:cfg-restore-scoped)
+                          )
+                          (vl-catch-all-apply 'setvar (list "NOMUTT" 0))
+                          (princ (strcat "\n[" cmdTag " WARN] Component [" cId "] " cName " error ("
+                                         (vl-catch-all-error-message cRes) ") - continuing.\n"))
+                          (vl-catch-all-apply 'setvar (list "NOMUTT" 1))
+                        )
+                        ((and (listp cRes) (car cRes))
+                          (setq usedBases (cons (strcase (car cRes)) usedBases)
+                                cZone2d   (nth 2 cRes))
+                          (if (and cZone2d (= (length cZone2d) 4))
+                            (setq compFloorY (- (float (nth 1 cZone2d)) stripGap))
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+                ;; Refresh Master's COMPONENTS card so live view counts & cache status stay current!
+                (if (and masterBB (fboundp 'dism:spawn-comp-card) (fboundp 'cache:list-components))
+                  (dism:spawn-comp-card doc mspace mOwn mName mCsv
+                    (car masterBB) (cadr masterBB) (v* (v+ (car masterBB) (cadr masterBB)) 0.5)
+                    (if compSettings compSettings (dism:default-settings))
+                    (cache:list-components mOwn))
+                )
               )
             )
           )
@@ -2834,6 +3141,12 @@
                   ;; Shift Paper Space viewports' Target in-place (zero rebuild!)
                   (setq nShiftedVp (stage:shift-owner-paper-viewports doc ownerHandle dx dy dz))
                 )
+              )
+
+              ;; Sync updated Master 3D origin & shifted 2D zone into A2D_MASTER_SCHEMA
+              (if (fboundp 'cache:sync-assembly-record)
+                (cache:sync-assembly-record doc ownerHandle rawName membersCsv nil nil nil nil nil nil nil
+                  (stage:read-owner-2d-zone-box ownerHandle))
               )
 
               (if lockedLayers

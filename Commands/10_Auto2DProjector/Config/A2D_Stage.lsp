@@ -48,4 +48,21 @@
   ("Z"     0.50   nil   nil      "[0.0..1.0] Center Horizontal Plan Section (disabled by default)")
 
 ))
+
+;; ===========================================================================
+;; 4. DISMANTLE & COMPONENT SEGREGATION DEFAULTS (A2D-DISMANTLE / A2DIS)
+;; Format: (Key | Value | Description)
+;; ===========================================================================
+(setq *A2D-STAGE-DISMANTLE-CONFIG* '(
+
+  ;; Key               Value                   Description
+  (dismantle-on-stage  "PROMPT"                "[PROMPT|AUTO|MANUAL] Prompt during A2S when nested blocks are found")
+  (bay-side            "RIGHT"                 "[RIGHT|TOP|LEFT] 3D Component Segregation Bay placement side")
+  (bay-gap-ratio       0.45                    "[0.15..3.0] Gap ratio between dismantled 3D blocks in the bay")
+  (default-orient      "LOCAL"                 "[LOCAL|WORLD] Normalize dismantled INSERTs to local 0-deg axes")
+  (default-views       "FRONT|TOP|RIGHT|ISO"   "Default lightweight card views for each dismantled component")
+  (show-qty-title      T                       "[T|nil] Append (QTY: N) to component 2D titles when QTY > 1")
+  (project-master      T                       "[T|nil] Keep projecting overall Master Assembly alongside components")
+
+))
 (princ)

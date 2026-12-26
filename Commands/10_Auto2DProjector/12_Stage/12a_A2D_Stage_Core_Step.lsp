@@ -713,6 +713,15 @@
               (if (fboundp 'a2d:r2l-scan-unmapped-rgbs)
                 (setq unmappedRgbs (a2d:r2l-scan-unmapped-rgbs doc ownerHandle (list blkObj)))
               )
+              ;; Reconcile dismantled nested components & Master Cache automatically after STEP replace
+              (if (and (fboundp 'cache:list-components)
+                       (cache:list-components ownerHandle)
+                       (fboundp 'dism:run-for-master))
+                (dism:run-for-master doc (vla-get-ModelSpace doc) ownerHandle newRawName newHandle nil T)
+                (if (fboundp 'cache:sync-assembly-record)
+                  (cache:sync-assembly-record doc ownerHandle newRawName newHandle nil nil nil nil nil nil nil nil)
+                )
+              )
             )
           )
 
@@ -1033,6 +1042,24 @@
       )
     )
   )
+  (if (fboundp 'dism:find-comp-card)
+    (if (setq cfgRec (dism:find-comp-card oldOwner))
+      (progn
+        (setq obj  (cdr (assoc 'obj cfgRec))
+              meta (stage:read-meta obj))
+        (if (and (util:live-vla-p obj) meta)
+          (progn
+            (setq meta (stage:meta-set meta 'owner newOwner))
+            (if newMembersCsv (setq meta (stage:meta-set meta 'members-csv newMembersCsv)))
+            (stage:set-meta obj meta)
+          )
+        )
+      )
+    )
+  )
+  (if (fboundp 'cache:relink-master-owner)
+    (cache:relink-master-owner oldOwner newOwner newMembersCsv)
+  )
   ;; 3. If ownerHandle actually changed, re-tag ALL MS A2D-* entities (including outside copies!),
   ;;    VPFRAMEs, ZONE boxes, and Paper Space layouts!
   (if (/= (strcase oldOwner) (strcase newOwner))
@@ -1184,9 +1211,10 @@
           )
         )
       )
-      ;; 2. Check CFG & R2L MText cards
+      ;; 2. Check CFG, R2L & COMPONENTS MText cards
       (foreach cardRec (list (if (fboundp 'a2d:cfg-find-owner-mtext) (a2d:cfg-find-owner-mtext ownerHandle) nil)
-                             (if (fboundp 'a2d:r2l-find-owner-mtext) (a2d:r2l-find-owner-mtext ownerHandle) nil))
+                             (if (fboundp 'a2d:r2l-find-owner-mtext) (a2d:r2l-find-owner-mtext ownerHandle) nil)
+                             (if (fboundp 'dism:find-comp-card)      (dism:find-comp-card ownerHandle)      nil))
         (if (and cardRec (util:live-vla-p (setq cardObj (cdr (assoc 'obj cardRec)))))
           (progn
             (setq cardBB (if (fboundp 'geom:get-bbox) (geom:get-bbox cardObj) nil)

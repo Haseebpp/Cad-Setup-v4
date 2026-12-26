@@ -127,7 +127,9 @@
     "A2D_STAGE_ORIGIN"
     "A2D_STEP_LINK"
     "A2D_SC_LINK"
-    "A2D_ZONE_META"))
+    "A2D_ZONE_META"
+    "A2D_COMP_META"
+    "A2D_3D_SIG"))
 
 (setq *A2CLN-XDATA-APPS*
   '("A2D_R2L_ORIG_RGB"
@@ -212,6 +214,7 @@
           (or (wcmatch uTxt "*AUTO2DPROJECTOR*")
               (wcmatch uTxt "*R2L SETTINGS*")
               (wcmatch uTxt "*ASSEMBLY DRAWING SETTINGS*")
+              (wcmatch uTxt "*COMPONENT SEGREGATION*")
               (and (wcmatch uTxt "*ELONG:*") (wcmatch uTxt "*FLAT:*"))
               (and (wcmatch uTxt "*FILL:*%*") (wcmatch uTxt "*|*")))
         )
@@ -464,7 +467,7 @@
 ;;; ----------------------------------------------------------------------------
 
 (defun c:A2D-CLEAN ( / *error* doc blocks layers oldCmd oldLay oldTile
-                       kwAnno delAnno kwPurge doPurge
+                       kwAnno delAnno kwPurge doPurge kwBay delBay hasBayComps
                        lockedLayers layList layObj layName uLay
                        blkList blkDef blkName isModel isLayout
                        entList entObj objName ename entLay uEntLay vpLay
@@ -510,6 +513,18 @@
   (initget "Yes No")
   (setq kwPurge (getkword "\n[A2D-CLEAN] Run deep PURGE (incl. RegApps) & AUDIT at end? [Yes/No] <Yes>: "))
   (setq doPurge (if (or (null kwPurge) (= kwPurge "Yes")) T nil))
+
+  ;; Optional prompt only if dismantled 3D component bay copies exist in this drawing
+  (setq hasBayComps (and (fboundp 'dism:collect-live-components)
+                         (not (null (dism:collect-live-components nil))))
+        delBay      nil)
+  (if hasBayComps
+    (progn
+      (initget "Yes No")
+      (setq kwBay  (getkword "\n[A2D-CLEAN] Delete dismantled 3D component bay copies? [Yes/No] <Yes>: ")
+            delBay (if (or (null kwBay) (= kwBay "Yes")) T nil))
+    )
+  )
 
   ;; Save environment & start single Undo mark
   (setq oldCmd  (getvar "CMDECHO")
@@ -578,7 +593,8 @@
              (= uEntLay "A2D-ZONE")
              (a2cln:is-stage-gizmo-p entObj objName)
              (a2cln:has-xrecord-p ename "A2D_STAGE_META")
-             (a2cln:has-xrecord-p ename "A2D_ZONE_META"))
+             (a2cln:has-xrecord-p ename "A2D_ZONE_META")
+             (and delBay (a2cln:has-xrecord-p ename "A2D_COMP_META")))
          (setq toDelete  (cons entObj toDelete)
                nDelStage (1+ nDelStage))
         )
@@ -641,6 +657,14 @@
                 nXData    (+ nXData (a2cln:strip-xdata-from-ename layObjEnt)))
         )
       )
+    )
+  )
+
+  ;; Strip A2D_MASTER_SCHEMA dictionary from Named Object Dictionary
+  (if (dictsearch (namedobjdict) "A2D_MASTER_SCHEMA")
+    (progn
+      (vl-catch-all-apply 'dictremove (list (namedobjdict) "A2D_MASTER_SCHEMA"))
+      (setq nXRec (1+ nXRec))
     )
   )
 

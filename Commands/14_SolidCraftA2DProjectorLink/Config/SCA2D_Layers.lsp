@@ -1,14 +1,15 @@
 ;;; ============================================================================
 ;;; SCA2D_Layers.lsp - Role Layers for 14_SolidCraftA2DProjectorLink
 ;;; Role   : Config (Pure Data - Loaded by 00_SCA2D_Config.lsp)
-;;; Note   : Material layers use raw sanitized SolidCraft material names;
-;;;          SCA2D-* layers are reserved strictly for staging, gizmos, frames,
-;;;          and drafting roles.
+;;; Note   : Material layers use raw sanitized SolidCraft material names (SC_RAW)
+;;;          or Db_RealisticLayers studio names (R2L_STUDIO); SCA2D-* layers are
+;;;          reserved strictly for staging, zones, gizmos, frames & drafting roles.
 ;;; ============================================================================
 
 ;; Format: (RoleKey LayerName ACI PlotRGB Linetype Lineweight Plot FreezeIn3D Description)
 (setq *SCA2D-LAYERS* '(
   ("STAGE"     "SCA2D-STAGE"     6   "200;80;200"  "Continuous" 25 0 1 "Interactive 3D Staging Gizmos and 5 MText Cards (Non-Plotting)")
+  ("ZONE"      "SCA2D-ZONE"      32  "235;165;65"  "DASHED"     18 0 1 "3-Level Non-Plotting Staging Zone Boundaries (ZONE_3D, GRID_2D, Slots)")
   ("GRID"      "SCA2D-GRID"      40  "245;185;60"  "DASHED"     18 0 1 "1:1 Canonical Model Space Sheet-Row & Ortho Grid Guides (Non-Plotting)")
   ("VPFRAME"   "SCA2D-VPFRAME"   250 "30;30;30"    "Continuous"  5 0 1 "Non-Plotting View Meta & Viewport Frames")
   ("VISIBLE"   "SCA2D-VISIBLE"   4   "0;110;150"   "Continuous" 25 1 1 "Fallback Visible Projected Edges")

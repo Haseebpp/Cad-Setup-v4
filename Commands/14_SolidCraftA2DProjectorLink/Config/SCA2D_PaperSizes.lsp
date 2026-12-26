@@ -5,7 +5,7 @@
 
 ;; Format: (PaperID Label WidthMM HeightMM Orientation MarginL MarginO TBW TBH Plotter MediaName)
 (setq *SCA2D-PAPERS* '(
-  ("ISO_A0_L" "ISO A0 Landscape (1189x841)" 1189.0 841.0 "Landscape" 20.0 10.0 185.0 58.0 "DWG To PDF.pc3" "ISO_full_bleed_A0_(1189.00_x_841.00_MM)")
+  ("ISO_A0_L" "ISO A0 Landscape (1189x841)" 1189.0 841.0 "Landscape" 20.0 10.0 185.0 58.0 "DWG To PDF.pc3" "ISO_full_bleed_A0_(841.00_x_1189.00_MM)")
   ("ISO_A1_L" "ISO A1 Landscape (841x594)"   841.0 594.0 "Landscape" 20.0 10.0 185.0 58.0 "DWG To PDF.pc3" "ISO_full_bleed_A1_(841.00_x_594.00_MM)")
   ("ISO_A2_L" "ISO A2 Landscape (594x420)"   594.0 420.0 "Landscape" 20.0 10.0 180.0 55.0 "DWG To PDF.pc3" "ISO_full_bleed_A2_(594.00_x_420.00_MM)")
   ("ISO_A3_L" "ISO A3 Landscape (420x297)"   420.0 297.0 "Landscape" 15.0  8.0 180.0 61.0 "DWG To PDF.pc3" "ISO_full_bleed_A3_(420.00_x_297.00_MM)")

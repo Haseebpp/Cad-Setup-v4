@@ -169,14 +169,23 @@
 (defun c:SCEXP          () (c:SC-EXPORT))                         ; SCEXP          -> Headless export .sc/.solidcraft -> .step + .sc.json
 
 ;;; --- SOLIDCRAFT A2D PROJECTOR LINK (14_SolidCraftA2DProjectorLink) --------
-(defun c:S2S            () (c:SC2D-STAGE))                        ; S2S            -> Initial Setup DCL -> Stage 3D model, gizmos & 5 MText cards
+(defun c:S2S            () (c:SC2D-STAGE))                        ; S2S            -> Context-aware Setup DCL -> Stage/Update 3D model, gizmos & 5 MText cards
 (defun c:S2S-NEW        () (c:SC2D-STAGE-NEW))                    ; S2S-NEW        -> Stage additional .sc or 3D CAD assembly side-by-side
-(defun c:S2S-SET-ORIGIN () (c:SC2D-STAGE-SET-ORIGIN))             ; S2S-SET-ORIGIN -> Pick custom 1:1 Canonical Model Space grid origin
+(defun c:S2S-ADD-SEC    () (c:SC2D-STAGE-ADD-SEC))                ; S2S-ADD-SEC    -> Add interactive 3D section plane gizmo & sync Card 2
+(defun c:S2S-ADD-DET    () (c:SC2D-STAGE-ADD-DET))                ; S2S-ADD-DET    -> Embed 3D detail callout gizmo on parent section/view & sync Card 2
+(defun c:S2S-ADD-VIEW   () (c:SC2D-STAGE-ADD-VIEW))               ; S2S-ADD-VIEW   -> Add oriented 3D view arrow gizmo & sync Card 2
+(defun c:S2S-FLIP-SEC   () (c:SC2D-STAGE-FLIP-SEC))               ; S2S-FLIP-SEC   -> Flip 3D section plane 180 deg around local Y & re-snap child details
+(defun c:S2S-SET-ORIGIN () (c:SC2D-STAGE-SET-ORIGIN))             ; S2S-SET-ORIGIN -> Legacy A2S in-place origin & 2D grid shift (zero regen)
+(defun c:S2O            () (c:SC2D-STAGE-SET-ORIGIN))             ; S2O            -> Short alias for SC2D-STAGE-SET-ORIGIN
+(defun c:S2Z            () (c:SC2D-ZONE-TOGGLE))                  ; S2Z            -> Toggle 3-level SCA2D-ZONE boxes visibility ON/OFF
+(defun c:S2S-CLEAR      () (c:SC2D-STAGE-CLEAR))                  ; S2S-CLEAR      -> Clear staging gizmos, 5 cards & zone boxes [All/Select]
 (defun c:S2B            () (c:SC2D-BUILD))                        ; S2B            -> Zero-prompt incremental DAG build from 5 MText cards & gizmos
 (defun c:S2BR           () (c:SC2D-REBUILD))                      ; S2BR           -> Full clean rebuild bypassing view fingerprint cache
-(defun c:S2SYNC         () (c:SC2D-SYNC))                         ; S2SYNC         -> Re-export .sc & 3-way user-edits-win merge into 5 cards
+(defun c:S2SYNC         () (c:SC2D-SYNC))                         ; S2SYNC         -> Cached re-export .sc & 3-way user-edits-win merge into 5 cards
 (defun c:S2D            () (c:SC2D))                              ; S2D            -> Re-open 2-way DCL synced with live 5 MText cards
 (defun c:S2TREE         () (c:SC2D-TREE))                         ; S2TREE         -> Apply Card 5 Component Browser VIS/OPAC live to 3D preview
+(defun c:S2INF          () (c:SC2D-INFO))                         ; S2INF          -> Inspect staged assembly link, cache status, cards & gizmos
+(defun c:S2CLEAN        () (c:SC2D-CLEAN))                        ; S2CLEAN        -> Zero-trace client-delivery cleaner (strips SCA2D artifacts & XRecords)
 (defun c:S2REC          () (c:SC2D-RECOVER))                      ; S2REC          -> Blackboard sysvar & SCA2D_TEMP_DEBRIS crash recovery
 (defun c:S2RELOAD       () (c:SC2D-RELOAD))                       ; S2RELOAD       -> Hot-reload 14_SolidCraftA2DProjectorLink modules & schemas
 

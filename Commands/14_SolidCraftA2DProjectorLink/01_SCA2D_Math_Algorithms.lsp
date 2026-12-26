@@ -2,15 +2,11 @@
 ;;; 01_SCA2D_Math_Algorithms.lsp - Mathematical & Algorithmic Engine
 ;;; Suite    : 14_SolidCraftA2DProjectorLink (100% Self-Contained)
 ;;; Role     : Level 2 - Core Math + 4 SolidCraft-Aware Algorithmic Upgrades
-;;; Contents :
-;;;   1. Vector/Matrix Algebra, View Basis & Scale Ratio Parser
-;;;   2. 3x3 Cyclic Jacobi Eigensolver, PCA & Hero Direction
-;;;   3. Bilateral Symmetry & Shannon Voxel Entropy / GCI
-;;;   4. Upgrade A: Component/Material-Transition Weighted 1D KDE Sections
-;;;   5. O(N) Spatial-Hash 2D DBSCAN Micro-Feature Detail Clustering
-;;;   6. Upgrade B: Parent-Child View Dependency Graph (DAG Toposort & Dirty)
-;;;   7. Upgrade C: Exact drawing.scene -> 1:1 Model Space Anchor Resolver (Q15)
-;;;   8. Upgrade D: 2D Anti-Collision Interval/Force-Directed Solver
+;;; Hardening:
+;;;   - Native C vl-sort in scmath:sort-by (O(N log N), zero recursion stack crash!)
+;;;   - Coplanar face-avoidance nudge in scalgo:detect-sections-weighted
+;;;   - Immovable fixed-obstacle support ((fixed . T)) in scmath:resolve-2d-collisions
+;;;   - scalgo:build-solid-features bridge for DotNet ScA2dDecomposeSolids metadata
 ;;; ============================================================================
 
 (vl-load-com)
@@ -33,23 +29,23 @@
   (reverse res)
 )
 
-(defun scmath:sort-by (lst keyFn desc / sorted item insert-item)
-  (defun insert-item (it sLst / k1 k2)
-    (cond
-      ((null sLst) (list it))
-      (T
-       (setq k1 (apply keyFn (list it))
-             k2 (apply keyFn (list (car sLst))))
-       (if (if desc (>= k1 k2) (<= k1 k2))
-         (cons it sLst)
-         (cons (car sLst) (insert-item it (cdr sLst)))
-       )
-      )
+;; Iterative O(N log N) sort backed by AutoCAD C vl-sort (zero stack overflow!)
+(defun scmath:sort-by (lst keyFn desc / keyed sorted)
+  (if (or (null lst) (null (cdr lst)))
+    lst
+    (progn
+      (setq keyed
+        (mapcar (function (lambda (it) (cons (apply keyFn (list it)) it))) lst))
+      (setq sorted
+        (vl-sort keyed
+          (function
+            (lambda (a b)
+              (if desc (> (car a) (car b)) (< (car a) (car b)))
+            )
+          )))
+      (mapcar 'cdr sorted)
     )
   )
-  (setq sorted nil)
-  (foreach item lst (setq sorted (insert-item item sorted)))
-  sorted
 )
 
 (defun scmath:v+ (a b) (mapcar '+ a b))
@@ -134,11 +130,39 @@
   )
 )
 
+;; Build standardized feature records from DotNet ScA2dDecomposeSolids metadata tuples
+;; Tuple: (handle compName mode opac hideCsv rgbStr origLayer minPt maxPt vol)
+(defun scalgo:build-solid-features (solidMetaList / out it p1 p2 c sz vol)
+  (setq out nil)
+  (foreach it solidMetaList
+    (if (>= (length it) 10)
+      (progn
+        (setq p1  (nth 7 it)
+              p2  (nth 8 it)
+              c   (scmath:v* (scmath:v+ p1 p2) 0.5)
+              sz  (max (abs (- (car p2) (car p1)))
+                       (abs (- (cadr p2) (cadr p1)))
+                       (abs (- (caddr p2) (caddr p1))))
+              vol (max 1.0 (float (nth 9 it)))
+              out (cons (list (cons 'handle (nth 0 it))
+                              (cons 'comp   (nth 1 it))
+                              (cons 'mat    (nth 6 it))
+                              (cons 'min    p1)
+                              (cons 'max    p2)
+                              (cons 'center c)
+                              (cons 'size   sz)
+                              (cons 'vol    vol))
+                        out))
+      )
+    )
+  )
+  (reverse out)
+)
+
 ;;; ----------------------------------------------------------------------------
 ;;; SECTION 2: 3x3 CYCLIC JACOBI EIGENSOLVER & PCA HERO ORIENTATION
 ;;; ----------------------------------------------------------------------------
 
-;; Returns sorted descending list of (eigenvalue . unitEigenvector) pairs
 (defun scmath:jacobi-3x3 (matA / A V iter maxIter p q maxOff apq app aqq tau tVal c s
                                  r arp arq newRp newRq newPp newQq vrp vrq pairs col)
   (setq A (mapcar (function (lambda (row) (mapcar 'float row))) matA)
@@ -203,7 +227,6 @@
   (scmath:sort-by pairs 'car T)
 )
 
-;; Compute weighted PCA over feature list (((center . (x y z)) (vol . v) ...) ...)
 (defun scalgo:pca-analyze (features / sumW cx cy cz f w c cxx cxy cxz cyy cyz czz dx dy dz cov eigs)
   (setq sumW 0.0 cx 0.0 cy 0.0 cz 0.0)
   (foreach f features
@@ -321,6 +344,7 @@
 
 ;;; ----------------------------------------------------------------------------
 ;;; SECTION 4: UPGRADE A — COMPONENT & MATERIAL-TRANSITION WEIGHTED 1D KDE
+;;;            WITH COPLANAR FACE-AVOIDANCE NUDGE
 ;;; ----------------------------------------------------------------------------
 
 (defun scmath:weighted-mean (vals weights / sW)
@@ -361,14 +385,30 @@
   (reverse res)
 )
 
+;; Nudge a cut coordinate away from any coplanar solid face boundary (prevents tangent 0-area cuts!)
+(defun scalgo:nudge-off-coplanar (u features axisIdx minV maxV / eps f pMin pMax hit nudge)
+  (setq eps (max 0.5 (* 0.002 (- maxV minV))) hit nil)
+  (foreach f features
+    (setq pMin (nth axisIdx (cdr (assoc 'min f)))
+          pMax (nth axisIdx (cdr (assoc 'max f))))
+    (if (or (< (abs (- u pMin)) eps) (< (abs (- u pMax)) eps))
+      (setq hit T)
+    )
+  )
+  (if hit
+    (progn
+      (setq nudge (max 1.5 (* 0.006 (- maxV minV))))
+      (if (< (+ u nudge) (- maxV eps)) (+ u nudge) (- u nudge))
+    )
+    u
+  )
+)
+
 ;; Upgrade A: Component & Material-Transition Weighted Section Discovery
-;; Each feature: ((center . (x y z)) (min . (x1 y1 z1)) (max . (x2 y2 z2)) (vol . v) (mat . "MatName"))
-;; axisIdx: 0=X, 1=Y, 2=Z
-;; Returns sorted candidate peaks: (((pos . u) (score . s) (occ . n) (mats . m)) ...)
 (defun scalgo:detect-sections-weighted (features axisIdx minV maxV nSamples maxPeaks /
                                         vals weights kdePts span minSep scored pt u dVal
                                         occ distinctMats f pMin pMax matName score
-                                        peaks idx prev cur nxt selected cand tooClose)
+                                        peaks idx prev cur nxt selected cand tooClose nudgedPos)
   (if (or (null features) (<= (- maxV minV) 1e-6))
     nil
     (progn
@@ -394,7 +434,6 @@
             )
           )
         )
-        ;; Composite score: KDE density + occluded solid count + 1.8x distinct material transitions
         (setq score  (+ (* 1.0 dVal) (* 0.35 (float occ)) (* 1.80 (float (length distinctMats))))
               scored (cons (list (cons 'pos u) (cons 'score score) (cons 'occ occ) (cons 'mats (length distinctMats))) scored))
       )
@@ -419,7 +458,13 @@
                 (setq tooClose T)
               )
             )
-            (if (null tooClose) (setq selected (cons cand selected)))
+            (if (null tooClose)
+              (progn
+                (setq nudgedPos (scalgo:nudge-off-coplanar (cdr (assoc 'pos cand)) features axisIdx minV maxV)
+                      cand      (subst (cons 'pos nudgedPos) (assoc 'pos cand) cand)
+                      selected  (cons cand selected))
+              )
+            )
           )
         )
       )
@@ -432,8 +477,6 @@
 ;;; SECTION 5: O(N) SPATIAL-HASH 2D DBSCAN MICRO-FEATURE DETAIL CLUSTERING
 ;;; ----------------------------------------------------------------------------
 
-;; pts: list of (idx u v)
-;; Returns list of clusters, each a list of member (idx u v) points
 (defun scmath:dbscan-2d-hashed (pts eps minPts / grid p gx gy key cell ptMap visited assigned
                                                 clusters nbrs queue curIdx curPt curNbrs nIdx
                                                 clusterPts grid-neighbors)
@@ -515,9 +558,6 @@
 ;;; SECTION 6: UPGRADE B — PARENT-CHILD VIEW DEPENDENCY GRAPH (DAG)
 ;;; ----------------------------------------------------------------------------
 
-;; Kahn's topological sort over Card 2 view rows: guarantees BASE -> PROJ/SEC -> DET order
-;; viewRows: list of alists containing (code . "V01") and (parent . "-" | "V01")
-;; Returns ordered list of viewRows (cycle-safe: any cycle remainder appended at end)
 (defun scmath:dag-toposort (viewRows / rowMap inDeg children row c p q ordered cur kids k deg)
   (setq rowMap nil inDeg nil children nil)
   (foreach row viewRows
@@ -557,7 +597,6 @@
       (if (= deg 0) (setq q (append q (list k))))
     )
   )
-  ;; Cycle-safe fallback: append any unvisited nodes
   (foreach row viewRows
     (if (not (member row ordered))
       (setq ordered (cons row ordered))
@@ -566,7 +605,6 @@
   (reverse ordered)
 )
 
-;; Propagate dirty flags downstream through the Parent-Child View DAG
 (defun scmath:dag-dirty-propagate (viewRows seedDirtyCodes / dirty changed row c p)
   (setq dirty   (mapcar 'strcase seedDirtyCodes)
         changed T)
@@ -587,9 +625,6 @@
 ;;; SECTION 7: UPGRADE C — EXACT drawing.scene -> 1:1 MODEL SPACE RESOLVER (Q15)
 ;;; ----------------------------------------------------------------------------
 
-;; Q15 Verified Transform:
-;;   x_ms = msCx + (sheetX - viewSheetCx) / viewScale
-;;   y_ms = msCy + (sheetY - viewSheetCy) / viewScale
 (defun scmath:scene-pt-to-ms (sheetPt viewSheetCenter viewScale msViewCenter / inv)
   (setq inv (/ 1.0 (max 1e-9 (scmath:parse-scale-ratio viewScale))))
   (list (+ (float (car msViewCenter))  (* (- (float (car sheetPt))  (float (car viewSheetCenter)))  inv))
@@ -598,32 +633,34 @@
 )
 
 ;;; ----------------------------------------------------------------------------
-;;; SECTION 8: UPGRADE D — 2D ANTI-COLLISION INTERVAL / FORCE-DIRECTED SOLVER
+;;; SECTION 8: UPGRADE D — 2D ANTI-COLLISION SOLVER (WITH IMMOVABLE FIXED OBSTACLES!)
 ;;; ----------------------------------------------------------------------------
 
-;; Resolves overlapping 2D annotation bounding boxes cleanly via bounded
-;; minimum-penetration-axis repulsion.
-;; boxes: list of ((id . str) (cx . r) (cy . r) (hw . r) (hh . r))
-;; Returns: (list resolvedBoxes remainingOverlaps iterationsUsed)
+;; Boxes: list of ((id . str) (cx . r) (cy . r) (hw . r) (hh . r) [(fixed . T)])
+;; Boxes with (fixed . T) NEVER move — movable boxes receive 100% of repulsion!
+;; Returns: (list resolvedBoxes remainingMovableOverlaps iterationsUsed)
 (defun scmath:resolve-2d-collisions (boxes pad maxIters /
-                                     cur n iter overlaps i j bi bj
+                                     cur n iter overlaps i j bi bj fixI fixJ
                                      dx dy ox oy pushX pushY signX signY
                                      _UpdateBox)
-  (defun _UpdateBox (lst idx ddx ddy / b)
-    (setq b (nth idx lst))
+  (defun _UpdateBox (lst idx ddx ddy / b fx)
+    (setq b  (nth idx lst)
+          fx (assoc 'fixed b))
     (scmath:replace-nth idx
-      (list (assoc 'id b)
-            (cons 'cx (+ (float (cdr (assoc 'cx b))) ddx))
-            (cons 'cy (+ (float (cdr (assoc 'cy b))) ddy))
-            (assoc 'hw b)
-            (assoc 'hh b))
+      (append
+        (list (assoc 'id b)
+              (cons 'cx (+ (float (cdr (assoc 'cx b))) ddx))
+              (cons 'cy (+ (float (cdr (assoc 'cy b))) ddy))
+              (assoc 'hw b)
+              (assoc 'hh b))
+        (if fx (list fx) nil))
       lst)
   )
 
-  (setq cur (mapcar (function (lambda (b) b)) boxes)
-        n   (length cur)
-        pad (max 0.0 (float pad))
-        iter 0
+  (setq cur      (mapcar (function (lambda (b) b)) boxes)
+        n        (length cur)
+        pad      (max 0.0 (float pad))
+        iter     0
         overlaps 1)
 
   (while (and (< iter (max 1 maxIters)) (> overlaps 0))
@@ -631,27 +668,44 @@
     (while (< i n)
       (setq j (1+ i))
       (while (< j n)
-        (setq bi (nth i cur)
-              bj (nth j cur)
-              dx (- (float (cdr (assoc 'cx bj))) (float (cdr (assoc 'cx bi))))
-              dy (- (float (cdr (assoc 'cy bj))) (float (cdr (assoc 'cy bi))))
-              ox (- (+ (float (cdr (assoc 'hw bi))) (float (cdr (assoc 'hw bj))) pad) (abs dx))
-              oy (- (+ (float (cdr (assoc 'hh bi))) (float (cdr (assoc 'hh bj))) pad) (abs dy)))
-        (if (and (> ox 1e-4) (> oy 1e-4))
+        (setq bi   (nth i cur)
+              bj   (nth j cur)
+              fixI (not (null (cdr (assoc 'fixed bi))))
+              fixJ (not (null (cdr (assoc 'fixed bj)))))
+        ;; Skip fixed-vs-fixed pairs (neither can move)
+        (if (not (and fixI fixJ))
           (progn
-            (setq overlaps (1+ overlaps))
-            (if (<= oy ox)
+            (setq dx (- (float (cdr (assoc 'cx bj))) (float (cdr (assoc 'cx bi))))
+                  dy (- (float (cdr (assoc 'cy bj))) (float (cdr (assoc 'cy bi))))
+                  ox (- (+ (float (cdr (assoc 'hw bi))) (float (cdr (assoc 'hw bj))) pad) (abs dx))
+                  oy (- (+ (float (cdr (assoc 'hh bi))) (float (cdr (assoc 'hh bj))) pad) (abs dy)))
+            (if (and (> ox 1e-4) (> oy 1e-4))
               (progn
-                (setq signY (if (< dy 0.0) -1.0 1.0)
-                      pushY (* 0.52 (+ oy 0.1) signY)
-                      cur   (_UpdateBox cur i 0.0 (- pushY))
-                      cur   (_UpdateBox cur j 0.0 pushY))
-              )
-              (progn
-                (setq signX (if (< dx 0.0) -1.0 1.0)
-                      pushX (* 0.52 (+ ox 0.1) signX)
-                      cur   (_UpdateBox cur i (- pushX) 0.0)
-                      cur   (_UpdateBox cur j pushX 0.0))
+                (setq overlaps (1+ overlaps))
+                (if (<= oy ox)
+                  (progn
+                    (setq signY (if (< dy 0.0) -1.0 1.0))
+                    (cond
+                      (fixI (setq cur (_UpdateBox cur j 0.0 (* 1.02 (+ oy 0.1) signY))))
+                      (fixJ (setq cur (_UpdateBox cur i 0.0 (* -1.02 (+ oy 0.1) signY))))
+                      (T
+                       (setq pushY (* 0.52 (+ oy 0.1) signY)
+                             cur   (_UpdateBox cur i 0.0 (- pushY))
+                             cur   (_UpdateBox cur j 0.0 pushY)))
+                    )
+                  )
+                  (progn
+                    (setq signX (if (< dx 0.0) -1.0 1.0))
+                    (cond
+                      (fixI (setq cur (_UpdateBox cur j (* 1.02 (+ ox 0.1) signX) 0.0)))
+                      (fixJ (setq cur (_UpdateBox cur i (* -1.02 (+ ox 0.1) signX) 0.0)))
+                      (T
+                       (setq pushX (* 0.52 (+ ox 0.1) signX)
+                             cur   (_UpdateBox cur i (- pushX) 0.0)
+                             cur   (_UpdateBox cur j pushX 0.0)))
+                    )
+                  )
+                )
               )
             )
           )
@@ -663,17 +717,23 @@
     (if (> overlaps 0) (setq iter (1+ iter)))
   )
 
-  ;; Final verification overlap count
+  ;; Final verification overlap count (excluding fixed-vs-fixed)
   (setq overlaps 0 i 0)
   (while (< i n)
     (setq j (1+ i))
     (while (< j n)
-      (setq bi (nth i cur) bj (nth j cur)
-            dx (abs (- (float (cdr (assoc 'cx bj))) (float (cdr (assoc 'cx bi)))))
-            dy (abs (- (float (cdr (assoc 'cy bj))) (float (cdr (assoc 'cy bi)))))
-            ox (- (+ (float (cdr (assoc 'hw bi))) (float (cdr (assoc 'hw bj))) pad) dx)
-            oy (- (+ (float (cdr (assoc 'hh bi))) (float (cdr (assoc 'hh bj))) pad) dy))
-      (if (and (> ox 1e-3) (> oy 1e-3)) (setq overlaps (1+ overlaps)))
+      (setq bi   (nth i cur) bj (nth j cur)
+            fixI (not (null (cdr (assoc 'fixed bi))))
+            fixJ (not (null (cdr (assoc 'fixed bj)))))
+      (if (not (and fixI fixJ))
+        (progn
+          (setq dx (abs (- (float (cdr (assoc 'cx bj))) (float (cdr (assoc 'cx bi)))))
+                dy (abs (- (float (cdr (assoc 'cy bj))) (float (cdr (assoc 'cy bi)))))
+                ox (- (+ (float (cdr (assoc 'hw bi))) (float (cdr (assoc 'hw bj))) pad) dx)
+                oy (- (+ (float (cdr (assoc 'hh bi))) (float (cdr (assoc 'hh bj))) pad) dy))
+          (if (and (> ox 1e-3) (> oy 1e-3)) (setq overlaps (1+ overlaps)))
+        )
+      )
       (setq j (1+ j))
     )
     (setq i (1+ i))
@@ -683,6 +743,6 @@
 )
 
 (if (and (boundp '*CadSetup-Debug*) *CadSetup-Debug*)
-  (princ "\n[14_SolidCraftA2DProjectorLink/01_SCA2D_Math_Algorithms.lsp] Math & Algorithmic Engine loaded.")
+  (princ "\n[14_SolidCraftA2DProjectorLink/01_SCA2D_Math_Algorithms.lsp] Hardened Math & Algorithmic Engine loaded.")
 )
 (princ)

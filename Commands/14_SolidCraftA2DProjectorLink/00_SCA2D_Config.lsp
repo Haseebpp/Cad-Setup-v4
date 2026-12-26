@@ -1,7 +1,7 @@
 ;;; ============================================================================
-;;; 00_SCA2D_Config.lsp - Root Resolver, Schema/Config Loader & Scoped State
+;;; 00_SCA2D_Config.lsp - Root Resolver, Schema/Config Loader, Layer & Bridge Sync
 ;;; Suite  : 14_SolidCraftA2DProjectorLink (100% Self-Contained)
-;;; Role   : Level 0 - Config, Schema & Pure-Data Seam
+;;; Role   : Level 0 - Config, Schema, Pure-Data Seam & Core Runtime Primitives
 ;;; ============================================================================
 
 (vl-load-com)
@@ -29,29 +29,30 @@
 )
 
 (defun sca2d:config-path (fileName / r)
-  (if (setq r (sca2d:root-dir))
-    (strcat r "\\Config\\" fileName)
-    nil
-  )
+  (if (setq r (sca2d:root-dir)) (strcat r "\\Config\\" fileName) nil)
 )
 
 (defun sca2d:schema-path (fileName / r)
-  (if (setq r (sca2d:root-dir))
-    (strcat r "\\Schemas\\" fileName)
-    nil
-  )
+  (if (setq r (sca2d:root-dir)) (strcat r "\\Schemas\\" fileName) nil)
 )
 
 (defun sca2d:ui-path (fileName / r)
-  (if (setq r (sca2d:root-dir))
-    (strcat r "\\UI\\" fileName)
-    nil
-  )
+  (if (setq r (sca2d:root-dir)) (strcat r "\\UI\\" fileName) nil)
 )
 
 (defun sca2d:script-path (fileName / r)
+  (if (setq r (sca2d:root-dir)) (strcat r "\\Scripts\\" fileName) nil)
+)
+
+(defun sca2d:logs-dir ( / r d)
   (if (setq r (sca2d:root-dir))
-    (strcat r "\\Scripts\\" fileName)
+    (progn
+      (setq d (strcat r "\\Logs"))
+      (if (not (vl-file-directory-p d))
+        (vl-catch-all-apply 'vl-mkdir (list d))
+      )
+      d
+    )
     nil
   )
 )
@@ -73,7 +74,48 @@
 )
 
 ;;; ----------------------------------------------------------------------------
-;;; 2. RUNTIME CONFIGURATION & SCOPED OVERRIDE STACK
+;;; 2. SELF-CONTAINED COM/VLA SAFETY HELPERS
+;;; ----------------------------------------------------------------------------
+(defun sca2d:variant-safearray->list (v / sv)
+  (cond
+    ((null v) nil)
+    ((listp v) v)
+    ((= (type v) 'VARIANT)
+     (setq sv (vl-catch-all-apply 'vlax-variant-value (list v)))
+     (if (and sv (not (vl-catch-all-error-p sv)))
+       (sca2d:variant-safearray->list sv)
+       nil
+     )
+    )
+    ((= (type v) 'SAFEARRAY)
+     (setq sv (vl-catch-all-apply 'vlax-safearray->list (list v)))
+     (if (vl-catch-all-error-p sv) nil sv)
+    )
+    (T nil)
+  )
+)
+
+(defun sca2d:live-vla-p (obj)
+  (and obj
+       (= (type obj) 'VLA-OBJECT)
+       (not (vl-catch-all-error-p obj))
+       (not (vlax-erased-p obj)))
+)
+
+(defun sca2d:safe-delete (obj / en)
+  (cond
+    ((sca2d:live-vla-p obj)
+     (not (vl-catch-all-error-p (vl-catch-all-apply 'vla-Delete (list obj))))
+    )
+    ((and obj (= (type obj) 'ENAME) (entget obj))
+     (not (vl-catch-all-error-p (vl-catch-all-apply 'entdel (list obj))))
+    )
+    (T nil)
+  )
+)
+
+;;; ----------------------------------------------------------------------------
+;;; 3. RUNTIME CONFIGURATION & SCOPED OVERRIDE STACK
 ;;; ----------------------------------------------------------------------------
 (if (not (boundp '*SCA2D-CFG*))       (setq *SCA2D-CFG* nil))
 (if (not (boundp '*SCA2D-CFG-STACK*)) (setq *SCA2D-CFG-STACK* nil))
@@ -103,6 +145,26 @@
   out
 )
 
+;; Filter a config alist to ONLY keys declared in a given card KV schema
+;; (prevents Card 4 defaults from clobbering Card 1 / Card 3 keys!)
+(defun sca2d:filter-cfg-by-schema (cfgAlist kvSchema / allowed item sym out pair)
+  (setq allowed nil out nil)
+  (foreach item kvSchema
+    (if (eq (car item) 'KEY)
+      (setq allowed (cons (nth 2 item) allowed))
+    )
+  )
+  (foreach sym (reverse allowed)
+    (cond
+      ((setq pair (assoc sym cfgAlist))
+       (setq out (cons pair out)))
+      ((setq pair (assoc sym *SCA2D-CFG*))
+       (setq out (cons pair out)))
+    )
+  )
+  (reverse out)
+)
+
 (defun sca2d:cfg-push (overAlist)
   (setq *SCA2D-CFG-STACK* (cons *SCA2D-CFG* *SCA2D-CFG-STACK*))
   (if overAlist
@@ -122,26 +184,74 @@
   )
 )
 
+;; Smart scene export decision (A4): only run expensive drawing.scene export
+;; when SOURCE_MODE uses SolidCraft drawings AND DIM_SOURCE or NOTE_SOURCE reads SC!
+(defun sca2d:need-drawing-scenes-p (cfg / sm dm nm)
+  (setq sm (strcase (vl-princ-to-string (if (assoc 'source-mode cfg) (cdr (assoc 'source-mode cfg)) (sca2d:cfg 'source-mode))))
+        dm (strcase (vl-princ-to-string (if (assoc 'dim-source cfg)  (cdr (assoc 'dim-source cfg))  (sca2d:cfg 'dim-source))))
+        nm (strcase (vl-princ-to-string (if (assoc 'note-source cfg) (cdr (assoc 'note-source cfg)) (sca2d:cfg 'note-source)))))
+  (and (member sm '("SC_DRAWING" "HYBRID"))
+       (or (member dm '("SC+AUTO" "SC_ONLY"))
+           (member nm '("SC+AUTO" "SC_ONLY"))))
+)
+
+;;; ----------------------------------------------------------------------------
+;;; 4. FULL ROLE & MATERIAL LAYER MANAGEMENT (LINETYPE, LINEWEIGHT, RGB, PLOT)
+;;; ----------------------------------------------------------------------------
 (defun sca2d:layer-name (roleKey / rec)
   (setq rec (assoc (strcase roleKey) *SCA2D-LAYERS*))
   (if rec (nth 1 rec) (strcat "SCA2D-" (strcase roleKey)))
 )
 
-(defun sca2d:ensure-layer (doc roleOrName aci plotP / layName layers layObj colVal)
-  (setq layName (if (assoc (strcase roleOrName) *SCA2D-LAYERS*)
-                  (sca2d:layer-name roleOrName)
-                  roleOrName)
-        colVal  (if (and (numberp aci) (>= aci 1) (<= aci 255)) (fix aci) 7))
+(defun sca2d:ensure-linetype (doc ltName / lts linFile res)
+  (if (or (null ltName) (= (strcase ltName) "CONTINUOUS") (= ltName ""))
+    "Continuous"
+    (if (tblsearch "LTYPE" ltName)
+      ltName
+      (if (and doc (= (type doc) 'VLA-OBJECT))
+        (progn
+          (setq lts (vla-get-Linetypes doc))
+          (foreach linFile '("acadiso.lin" "acad.lin")
+            (if (and (not (tblsearch "LTYPE" ltName)) (findfile linFile))
+              (vl-catch-all-apply 'vla-Load (list lts ltName linFile))
+            )
+          )
+          (if (tblsearch "LTYPE" ltName) ltName "Continuous")
+        )
+        "Continuous"
+      )
+    )
+  )
+)
+
+(defun sca2d:ensure-layer (doc roleOrName aci plotP /
+                           rec layName layers layObj colVal ltName lwt desc plotFlag)
+  (setq rec      (assoc (strcase roleOrName) *SCA2D-LAYERS*)
+        layName  (if rec (nth 1 rec) roleOrName)
+        colVal   (cond
+                   ((and (numberp aci) (>= aci 1) (<= aci 255)) (fix aci))
+                   ((and rec (numberp (nth 2 rec))) (fix (nth 2 rec)))
+                   (T 7))
+        ltName   (if (and rec (= (type (nth 4 rec)) 'STR)) (nth 4 rec) "Continuous")
+        lwt      (if (and rec (numberp (nth 5 rec))) (fix (nth 5 rec)) -3)
+        plotFlag (if rec (= (nth 6 rec) 1) (if plotP T nil))
+        desc     (if (and rec (= (type (nth 8 rec)) 'STR)) (nth 8 rec) nil))
+
+  (setq ltName (sca2d:ensure-linetype doc ltName))
+
   (if (not (tblsearch "LAYER" layName))
     (if (and doc (= (type doc) 'VLA-OBJECT))
       (progn
         (setq layers (vla-get-Layers doc)
               layObj (vl-catch-all-apply 'vla-Add (list layers layName)))
-        (if (and layObj (not (vl-catch-all-error-p layObj)))
+        (if (sca2d:live-vla-p layObj)
           (progn
             (vl-catch-all-apply 'vla-put-Color (list layObj colVal))
+            (vl-catch-all-apply 'vla-put-Linetype (list layObj ltName))
+            (if (>= lwt 0) (vl-catch-all-apply 'vla-put-Lineweight (list layObj lwt)))
             (vl-catch-all-apply 'vla-put-Plottable
-              (list layObj (if plotP :vlax-true :vlax-false)))
+              (list layObj (if plotFlag :vlax-true :vlax-false)))
+            (if desc (vl-catch-all-apply 'vla-put-Description (list layObj desc)))
           )
         )
       )
@@ -153,27 +263,137 @@
               (cons 2 layName)
               '(70 . 0)
               (cons 62 colVal)
-              '(6 . "Continuous")
-              (cons 290 (if plotP 1 0))))
+              (cons 6 ltName)
+              (cons 290 (if plotFlag 1 0))))
+    )
+    ;; Layer exists: ensure thawed, on, and unlocked so writes never fail
+    (if (and doc (= (type doc) 'VLA-OBJECT))
+      (progn
+        (setq layObj (vl-catch-all-apply 'vla-Item (list (vla-get-Layers doc) layName)))
+        (if (sca2d:live-vla-p layObj)
+          (progn
+            (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false))
+            (vl-catch-all-apply 'vla-put-LayerOn (list layObj :vlax-true))
+            (if (/= (strcase layName) (strcase (getvar "CLAYER")))
+              (vl-catch-all-apply 'vla-put-Freeze (list layObj :vlax-false))
+            )
+          )
+        )
+      )
     )
   )
   layName
 )
 
+;; Ensure a Card 3 material layer with full ACI/RGB/Linetype/Lineweight support
+(defun sca2d:ensure-mat-layer (doc layName aci rgbStr ltype lwt overwriteP /
+                               existed layers layObj colVal tc rgbP ltName)
+  (setq existed (not (null (tblsearch "LAYER" layName)))
+        colVal  (if (and (numberp aci) (>= aci 1) (<= aci 255)) (fix aci) 7)
+        ltName  (sca2d:ensure-linetype doc (if (and ltype (= (type ltype) 'STR)) ltype "Continuous")))
+  (if (and doc (= (type doc) 'VLA-OBJECT))
+    (progn
+      (setq layers (vla-get-Layers doc)
+            layObj (if existed
+                     (vl-catch-all-apply 'vla-Item (list layers layName))
+                     (vl-catch-all-apply 'vla-Add  (list layers layName))))
+      (if (sca2d:live-vla-p layObj)
+        (progn
+          (vl-catch-all-apply 'vla-put-Lock (list layObj :vlax-false))
+          (vl-catch-all-apply 'vla-put-LayerOn (list layObj :vlax-true))
+          (if (or (not existed) overwriteP)
+            (progn
+              (vl-catch-all-apply 'vla-put-Color (list layObj colVal))
+              (if (and rgbStr (fboundp 'sca2d:parse-rgb) (setq rgbP (sca2d:parse-rgb rgbStr)))
+                (progn
+                  (setq tc (vl-catch-all-apply 'vla-get-TrueColor (list layObj)))
+                  (if (and tc (not (vl-catch-all-error-p tc)))
+                    (progn
+                      (vl-catch-all-apply 'vla-SetRGB (list tc (nth 0 rgbP) (nth 1 rgbP) (nth 2 rgbP)))
+                      (vl-catch-all-apply 'vla-put-TrueColor (list layObj tc))
+                    )
+                  )
+                )
+              )
+              (vl-catch-all-apply 'vla-put-Linetype (list layObj ltName))
+              (if (and (numberp lwt) (>= lwt 0))
+                (vl-catch-all-apply 'vla-put-Lineweight (list layObj (fix lwt)))
+              )
+              (vl-catch-all-apply 'vla-put-Plottable (list layObj :vlax-true))
+            )
+          )
+        )
+      )
+    )
+    (if (not existed) (sca2d:ensure-layer nil layName colVal T))
+  )
+  layName
+)
+
 ;;; ----------------------------------------------------------------------------
-;;; 3. SCHEMA & CONFIG LOADER + HOT RELOADER (SC2D-RELOAD)
+;;; 5. BRIDGE PATH SYNC & TELEMETRY LOGGER
+;;; ----------------------------------------------------------------------------
+(defun sca2d:sync-bridge-paths ( / scr)
+  (if (and (fboundp 'CadSetup:ScA2dSetCliPath)
+           (boundp '*CadSetup-SolidCraft-Cli*)
+           (= (type *CadSetup-SolidCraft-Cli*) 'STR)
+           (> (strlen *CadSetup-SolidCraft-Cli*) 0))
+    (vl-catch-all-apply 'CadSetup:ScA2dSetCliPath (list *CadSetup-SolidCraft-Cli*))
+  )
+  (if (and (fboundp 'CadSetup:ScA2dSetScriptPath)
+           (setq scr (sca2d:script-path "Export-ScA2dBundle.ps1"))
+           (findfile scr))
+    (vl-catch-all-apply 'CadSetup:ScA2dSetScriptPath (list scr))
+  )
+  T
+)
+
+(defun sca2d:log-telemetry (eventName ownerName viewCnt elapsedMs statusStr detailStr /
+                            dir logPath needHdr fp ts clean)
+  (defun clean (s)
+    (if (and s (= (type s) 'STR))
+      (vl-string-translate ",\r\n" ";  " s)
+      (vl-string-translate ",\r\n" ";  " (vl-princ-to-string s))
+    )
+  )
+  (if (setq dir (sca2d:logs-dir))
+    (progn
+      (setq logPath (strcat dir "\\sca2d_telemetry.csv")
+            needHdr (not (findfile logPath))
+            ts      (rtos (getvar "CDATE") 2 6)
+            fp      (vl-catch-all-apply 'open (list logPath "a")))
+      (if (and fp (not (vl-catch-all-error-p fp)))
+        (progn
+          (if needHdr
+            (write-line "Timestamp,Event,Assembly,Views,ElapsedMs,Status,Detail" fp)
+          )
+          (write-line
+            (strcat ts "," (clean eventName) "," (clean ownerName) ","
+                    (itoa (if (numberp viewCnt) (fix viewCnt) 0)) ","
+                    (itoa (if (numberp elapsedMs) (fix elapsedMs) 0)) ","
+                    (clean statusStr) "," (clean detailStr))
+            fp)
+          (close fp)
+        )
+      )
+    )
+  )
+  T
+)
+
+;;; ----------------------------------------------------------------------------
+;;; 6. SCHEMA & CONFIG LOADER + HOT RELOADER (SC2D-RELOAD)
 ;;; ----------------------------------------------------------------------------
 (defun sca2d:load-schemas-and-configs ( / )
-  ;; Schemas first (pure data)
   (sca2d:safe-load-lsp (sca2d:schema-path "SCA2D_Drawing_Schema.lsp"))
   (sca2d:safe-load-lsp (sca2d:schema-path "SCA2D_Cards_Schema.lsp"))
   (sca2d:safe-load-lsp (sca2d:schema-path "SCA2D_MaterialHatch_Schema.lsp"))
   (sca2d:safe-load-lsp (sca2d:schema-path "SCA2D_TreeOutliner_Schema.lsp"))
-  ;; Configs second (pure data)
   (sca2d:safe-load-lsp (sca2d:config-path "SCA2D_Layers.lsp"))
   (sca2d:safe-load-lsp (sca2d:config-path "SCA2D_PaperSizes.lsp"))
   (sca2d:safe-load-lsp (sca2d:config-path "SCA2D_Settings.lsp"))
   (sca2d:safe-load-lsp (sca2d:config-path "SCA2D_Baseline.lsp"))
+  (sca2d:sync-bridge-paths)
   T
 )
 
@@ -195,6 +415,7 @@
           (setq ok (1+ ok))
         )
       )
+      (sca2d:sync-bridge-paths)
       (princ (strcat "\n[SC2D-RELOAD] Reloaded " (itoa ok) " module(s), " (itoa err) " error(s)."))
     )
   )
@@ -204,6 +425,6 @@
 (sca2d:load-schemas-and-configs)
 
 (if (and (boundp '*CadSetup-Debug*) *CadSetup-Debug*)
-  (princ "\n[14_SolidCraftA2DProjectorLink/00_SCA2D_Config.lsp] Config & schema loader ready.")
+  (princ "\n[14_SolidCraftA2DProjectorLink/00_SCA2D_Config.lsp] Config, schema & bridge loader ready.")
 )
 (princ)

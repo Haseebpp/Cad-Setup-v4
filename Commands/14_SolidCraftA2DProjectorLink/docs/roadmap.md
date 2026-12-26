@@ -33,7 +33,12 @@ Advance one milestone at a time. Each milestone has concrete exit criteria verif
 - **Exit Criteria:** End-to-end `S2S` → edit MText cards → `S2B` incremental rebuild test passes on `H31-CF04_Master_Assembly.sc`; toggling `CREATE_2D_SHEETS = T` generates `A3-01`..`A3-04` layouts with titleblock overrides; `S2S-NEW` multi-assembly test passes cleanly.
 
 ## M5 — Client Cleaner, Aliases, Docs & Full Regression Suite
-- [ ] Implement `13_SCA2D_Client_Clean.lsp` (`S2CLEAN` strips staging cards, gizmos, XRecords, and internal prefixes).
-- [ ] Add `S2S`, `S2S-NEW`, `S2B`, `S2BR`, `S2SYNC`, `S2D`, `S2TREE`, `S2CLEAN`, `S2REC`, `S2RELOAD` to `Commands/99_Aliases.lsp`.
-- [ ] Write `README.md`, regenerate `docs/COMMANDS.md`, and add headless `accoreconsole` regression tests to `tests/`.
+- [x] Implement `13_SCA2D_Client_Clean.lsp` (`S2CLEAN` strips staging cards, gizmos, zones, XRecords/XData, and internal prefixes with zero-trace audit).
+- [x] Add complete `S2*` alias suite (`S2S`, `S2S-NEW`, `S2S-ADD-SEC`, `S2S-ADD-DET`, `S2S-ADD-VIEW`, `S2S-FLIP-SEC`, `S2S-SET-ORIGIN`, `S2S-CLEAR`, `S2B`, `S2BR`, `S2SYNC`, `S2D`, `S2TREE`, `S2INF`, `S2CLEAN`, `S2REC`, `S2RELOAD`) to `Commands/99_Aliases.lsp`.
+- [x] Write `README.md` & `docs/diagnostics-and-hardening.md`, regenerate `docs/COMMANDS.md`, harden `setup/Verify-CadSetup.ps1`, and expand headless `accoreconsole` regression tests in `tests/Run-AcCoreTests.ps1`.
 - **Exit Criteria:** `Verify-CadSetup.ps1 -RunAcCore` passes all 8 checks with 0 warnings/errors; `10_Auto2DProjector` and `13_SolidCraftLink` remain completely unaffected.
+
+## M6 — Stability, Speed & Legacy Parity Overhaul (2026-12-26)
+- [x] `.NET 10` Engine & Bridge overhaul: single-pass `ScA2dDecomposeSolids`, B-Rep `ScA2dSectionSlice`/`ScA2dColorizeSolprof`/`ScA2dBuildElevFill`/`ScA2dHatchFromRegion`, deadlock-free `RunAcTranslator`, 0 ms sidecar hash cache, `.NET 10` `System.Text.Json` raw CLI parser (zero PS 5.1 2 MB crash), chunked code-300 XRecords, `ScA2dReadCadMaterials`, `ScA2dReadBom`, `ScA2dFormatBundleInfo`.
+- [x] Full `SOLPROF` XY transform/flatten, single reusable scratch viewport, named view block packaging (`_SCA2D-<ROLE>`), Phase D2 dual-mode (`SC_RAW | R2L_STUDIO`) R2L relayering & `.NET` Region-to-Hatch on Section & Elevation regions.
+- [x] 3D Origin Guard, 3-Level `SCA2D-ZONE` rebuild fences, zero-regen `S2S-SET-ORIGIN`, context-aware DCL-first `S2S`, interactive `S2S-ADD-SEC`/`ADD-DET`/`ADD-VIEW`/`FLIP-SEC`/`CLEAR`/`S2INF`, MaxRects+SA Paper Space sheets with `VPLAYER _Freeze`, and 4-VP `<Base>_3D` presentation sheet.

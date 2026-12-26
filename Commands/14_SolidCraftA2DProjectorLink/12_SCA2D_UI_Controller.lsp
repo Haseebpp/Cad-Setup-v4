@@ -1,36 +1,51 @@
 ;;; ============================================================================
 ;;; 12_SCA2D_UI_Controller.lsp - 2-Way Setup DCL <-> 5 Live MText Cards (S2D)
 ;;; Suite    : 14_SolidCraftA2DProjectorLink (100% Self-Contained)
-;;; Role     : Level 4 - Thin 2-Way UI Controller
+;;; Role     : Level 4 - Hardened Thin 2-Way UI Controller
 ;;; Commands : SC2D (Alias: S2D)
+;;; Fixes    :
+;;;   - Eliminates Card 1 / Card 3 KV clobbering via strict per-card schema filtering
+;;;   - Guards CadSetup:ScA2dInspectArchive on Direct STEP assemblies
+;;;   - Wires Card 3 LAYER_NAMING (SC_RAW | R2L_STUDIO) with live preview retargeting
+;;;   - Updates cards IN PLACE (preserving user positions & SC_LINK banner!)
+;;;   - Allows selecting 3D assembly block directly when multiple assemblies exist
 ;;; ============================================================================
 
 (vl-load-com)
 
 ;;; ----------------------------------------------------------------------------
-;;; SECTION 1: READ ALL 5 LIVE MTEXT CARDS BACK INTO UNIFIED IR (2-WAY SYNC)
+;;; SECTION 1: READ ALL 5 LIVE MTEXT CARDS BACK INTO UNIFIED IR (ZERO CLOBBER!)
 ;;; ----------------------------------------------------------------------------
-(defun sca2d:ui-read-live-cards (ownerHandle / c1 c2 c3 c4 c5 p1 p2 p3 p4 p5 rawName)
+(defun sca2d:ui-read-live-cards (ownerHandle / c1 c2 c3 c4 c5 p1 p2 p3 p4 p5 rawName
+                                               c1Kv c3Kv c4Kv mergedCfg linkBan)
   (setq c1 (car (sca2d:cards-collect ownerHandle "CARD1"))
         c2 (car (sca2d:cards-collect ownerHandle "CARD2"))
         c3 (car (sca2d:cards-collect ownerHandle "CARD3"))
         c4 (car (sca2d:cards-collect ownerHandle "CARD4"))
         c5 (car (sca2d:cards-collect ownerHandle "CARD5"))
         rawName (if c1 (cdr (assoc 'raw-name (cdr (assoc 'meta c1)))) "Staged_Assembly")
+        linkBan (if c1 (sca2d:card-extract-link-banner (cdr (assoc 'obj c1))) nil)
         p1 (if c1 (sca2d:card-parse (cdr (assoc 'obj c1)) *SCA2D-CARD1-KV-SCHEMA* *SCA2D-CARD1-TABLE-SCHEMA*) nil)
         p2 (if c2 (sca2d:card-parse (cdr (assoc 'obj c2)) nil *SCA2D-CARD2-TABLE-SCHEMA*) nil)
         p3 (if c3 (sca2d:card-parse (cdr (assoc 'obj c3)) *SCA2D-CARD3-KV-SCHEMA* *SCA2D-CARD3-TABLE-SCHEMA*) nil)
         p4 (if c4 (sca2d:card-parse (cdr (assoc 'obj c4)) *SCA2D-CARD4-KV-SCHEMA* nil) nil)
-        p5 (if c5 (sca2d:card-parse (cdr (assoc 'obj c5)) nil *SCA2D-CARD5-TABLE-SCHEMA*) nil))
+        p5 (if c5 (sca2d:card-parse (cdr (assoc 'obj c5)) nil *SCA2D-CARD5-TABLE-SCHEMA*) nil)
+        ;; Filter each card's KV strictly to its own schema so merging NEVER clobbers sibling cards!
+        c1Kv (sca2d:filter-cfg-by-schema (if p1 (nth 0 p1) nil) *SCA2D-CARD1-KV-SCHEMA*)
+        c3Kv (sca2d:filter-cfg-by-schema (if p3 (nth 0 p3) nil) *SCA2D-CARD3-KV-SCHEMA*)
+        c4Kv (sca2d:filter-cfg-by-schema (if p4 (nth 0 p4) nil) *SCA2D-CARD4-KV-SCHEMA*)
+        mergedCfg (sca2d:merge-cfg *SCA2D-CFG* (append c1Kv c3Kv c4Kv)))
 
   (list
     (cons 'drawing-name rawName)
-    (cons 'card1-kv     (if p1 (sca2d:merge-cfg *SCA2D-CFG* (nth 0 p1)) *SCA2D-CFG*))
+    (cons 'link-banner  linkBan)
+    (cons 'merged-cfg   mergedCfg)
+    (cons 'card1-kv     c1Kv)
     (cons 'card1-rows   (if p1 (nth 1 p1) nil))
     (cons 'card2-rows   (if p2 (nth 1 p2) nil))
-    (cons 'card3-kv     (if p3 (sca2d:merge-cfg *SCA2D-CFG* (nth 0 p3)) *SCA2D-CFG*))
+    (cons 'card3-kv     c3Kv)
     (cons 'card3-rows   (if p3 (nth 1 p3) nil))
-    (cons 'card4-kv     (if p4 (sca2d:merge-cfg *SCA2D-CFG* (nth 0 p4)) *SCA2D-CFG*))
+    (cons 'card4-kv     c4Kv)
     (cons 'card5-rows   (if p5 (nth 1 p5) nil)))
 )
 
@@ -48,8 +63,8 @@
 
 (defun sca2d:ui-show-dialog (isExistingP scPath irData drawingList /
                              dclPath dclId act curTab curMode curDrawId curScPath curIr curNotice
-                             c1Kv c4Kv projIdx gridIdx res
-                             _FillDrawings _RefreshPreview _LoadStateIntoTiles _ReadTilesIntoIr _OnPickSc _OnSelectDraw _OnModeChange)
+                             _FillDrawings _RefreshPreview _LoadStateIntoTiles _ReadTilesIntoIr
+                             _OnPickSc _OnSelectDraw _OnModeChange _OnLayModeChange)
   (setq dclPath (sca2d:ui-path "SolidCraftA2D.dcl"))
   (if (or (null dclPath) (not (findfile dclPath)))
     (progn
@@ -58,7 +73,7 @@
     )
     (progn
       (setq dclId     (load_dialog dclPath)
-            curScPath (if scPath scPath "")
+            curScPath (if (and scPath (= (type scPath) 'STR)) scPath "")
             curIr     irData
             curNotice nil
             curTab    "tab_views"
@@ -67,18 +82,25 @@
                         "AUTO")
             curMode   (if (and curIr (assoc 'source-mode (cdr (assoc 'card1-kv curIr))))
                         (cdr (assoc 'source-mode (cdr (assoc 'card1-kv curIr))))
-                        (if (/= curScPath "") "SC_DRAWING" "BASELINE")))
+                        (if (and (/= curScPath "") (sca2d:is-sc-file-p curScPath) drawingList)
+                          "SC_DRAWING"
+                          "BASELINE")))
 
-      (defun _FillDrawings ( / d items)
+      (defun _FillDrawings ( / d idx selIdx)
+        (setq selIdx 0 idx 0)
         (start_list "pop_drawing")
         (if drawingList
           (foreach d drawingList
             (add_list (strcat (nth 1 d) " (" (itoa (nth 2 d)) " sht, " (itoa (nth 3 d)) " vw)"))
+            (if (and curDrawId (= (strcase (nth 0 d)) (strcase curDrawId)))
+              (setq selIdx idx)
+            )
+            (setq idx (1+ idx))
           )
           (add_list "(No SolidCraft drawings — Baseline / AutoKDE)")
         )
         (end_list)
-        (set_tile "pop_drawing" "0")
+        (set_tile "pop_drawing" (itoa selIdx))
       )
 
       (defun _RefreshPreview ( / lines r)
@@ -145,11 +167,13 @@
         )
       )
 
-      (defun _LoadStateIntoTiles ( / k1 k4 isStep hasDraws)
+      (defun _LoadStateIntoTiles ( / k1 k3 k4 isStep hasDraws layMode)
         (setq k1       (if curIr (cdr (assoc 'card1-kv curIr)) *SCA2D-CFG*)
+              k3       (if curIr (cdr (assoc 'card3-kv curIr)) *SCA2D-CFG*)
               k4       (if curIr (cdr (assoc 'card4-kv curIr)) *SCA2D-CFG*)
               isStep   (and (/= curScPath "") (sca2d:is-step-file-p curScPath))
-              hasDraws (and (not isStep) (not (null drawingList))))
+              hasDraws (and (not isStep) (not (null drawingList)))
+              layMode  (strcase (vl-princ-to-string (if (assoc 'layer-naming k3) (cdr (assoc 'layer-naming k3)) "SC_RAW"))))
         (set_tile "lbl_source"
           (cond
             (isStep
@@ -160,9 +184,8 @@
              "Source: Staged AutoCAD Assembly (Live MText Cards)")
             (T
              "Source: <Pick .sc / .step File or Select 3D CAD>")))
-        ;; Auto-lock invalid SolidCraft drawing modes when direct STEP or 0-drawing .sc is loaded
-        (mode_tile "mode_sc"  (if (or hasDraws (and isExistingP (not isStep))) 0 1))
-        (mode_tile "mode_hyb" (if (or hasDraws (and isExistingP (not isStep))) 0 1))
+        (mode_tile "mode_sc"  (if (or hasDraws (and isExistingP (not isStep) (/= curScPath ""))) 0 1))
+        (mode_tile "mode_hyb" (if (or hasDraws (and isExistingP (not isStep) (/= curScPath ""))) 0 1))
         (mode_tile "pop_drawing" (if hasDraws 0 1))
         (set_tile "rad_mode"
           (cond ((= curMode "BASELINE") "mode_base")
@@ -171,8 +194,19 @@
                 (T "mode_sc")))
         (start_list "pop_proj") (add_list "FIRST") (add_list "THIRD") (end_list)
         (set_tile "pop_proj" (if (= (cdr (assoc 'projection k1)) "THIRD") "1" "0"))
-        (start_list "pop_grid") (add_list "SHEET_ROW") (add_list "ORTHO_ALIGNED") (end_list)
-        (set_tile "pop_grid" (if (= (cdr (assoc 'grid-mode k1)) "ORTHO_ALIGNED") "1" "0"))
+        (start_list "pop_grid")
+        (add_list "A2B_CANONICAL (Legacy 2-Row + Datum Lock)")
+        (add_list "SHEET_ROW (Adaptive SC Sheet Bands)")
+        (add_list "ORTHO_ALIGNED (First/Third Angle Cross)")
+        (add_list "COMPACT_PACK (MaxRects Tight Pack)")
+        (end_list)
+        (set_tile "pop_grid"
+          (cond ((= (cdr (assoc 'grid-mode k1)) "SHEET_ROW")     "1")
+                ((= (cdr (assoc 'grid-mode k1)) "ORTHO_ALIGNED") "2")
+                ((= (cdr (assoc 'grid-mode k1)) "COMPACT_PACK")  "3")
+                (T "0")))
+        (start_list "pop_laymode") (add_list "SC_RAW (SolidCraft Names)") (add_list "R2L_STUDIO (Db_RealisticLayers)") (end_list)
+        (set_tile "pop_laymode" (if (= layMode "R2L_STUDIO") "1" "0"))
         (set_tile "tog_hidden"   (if (= (cdr (assoc 'show-hidden k4)) 1) "1" "0"))
         (set_tile "tog_elevfill" (if (= (cdr (assoc 'enable-elev-fill k4)) 1) "1" "0"))
         (set_tile "tog_bom"      (if (= (cdr (assoc 'enable-bom-table k4)) 1) "1" "0"))
@@ -182,45 +216,75 @@
         (set_tile "tog_ps3d"     (if (= (cdr (assoc 'create-3d-sheet k4)) 1) "1" "0"))
         (set_tile "rad_tab" curTab)
         (if isExistingP
-          (set_tile "accept" "Apply Edits to 5 MText Cards")
+          (set_tile "accept" "Update Staged Assembly & 5 Cards")
         )
         (mode_tile "btn_sync" (if (and isExistingP (/= curScPath "")) 0 1))
         (_FillDrawings)
         (_RefreshPreview)
       )
 
-      (defun _ReadTilesIntoIr ( / k1 k4)
+      (defun _ReadTilesIntoIr ( / k1 k3 k4 layMode)
         (if curIr
           (progn
-            (setq k1 (sca2d:merge-cfg (cdr (assoc 'card1-kv curIr))
-                       (list
-                         (cons 'source-mode curMode)
-                         (cons 'drawing-id  curDrawId)
-                         (cons 'projection  (if (= (get_tile "pop_proj") "1") "THIRD" "FIRST"))
-                         (cons 'grid-mode   (if (= (get_tile "pop_grid") "1") "ORTHO_ALIGNED" "SHEET_ROW"))))
-                  k4 (sca2d:merge-cfg (cdr (assoc 'card4-kv curIr))
-                       (list
-                         (cons 'show-hidden      (atoi (get_tile "tog_hidden")))
-                         (cons 'enable-elev-fill (atoi (get_tile "tog_elevfill")))
-                         (cons 'enable-bom-table (atoi (get_tile "tog_bom")))
-                         (cons 'enable-rev-table (atoi (get_tile "tog_rev")))
-                         (cons 'anti-collision   (atoi (get_tile "tog_anticoll")))
-                         (cons 'create-2d-sheets (atoi (get_tile "tog_ps2d")))
-                         (cons 'create-3d-sheet  (atoi (get_tile "tog_ps3d"))))))
+            (setq layMode (if (= (get_tile "pop_laymode") "1") "R2L_STUDIO" "SC_RAW")
+                  k1 (sca2d:filter-cfg-by-schema
+                       (sca2d:merge-cfg (cdr (assoc 'card1-kv curIr))
+                         (list
+                           (cons 'source-mode curMode)
+                           (cons 'drawing-id  curDrawId)
+                           (cons 'projection  (if (= (get_tile "pop_proj") "1") "THIRD" "FIRST"))
+                           (cons 'grid-mode   (cond ((= (get_tile "pop_grid") "1") "SHEET_ROW")
+                                                    ((= (get_tile "pop_grid") "2") "ORTHO_ALIGNED")
+                                                    ((= (get_tile "pop_grid") "3") "COMPACT_PACK")
+                                                    (T "A2B_CANONICAL")))))
+                       *SCA2D-CARD1-KV-SCHEMA*)
+                  k3 (sca2d:filter-cfg-by-schema
+                       (sca2d:merge-cfg (cdr (assoc 'card3-kv curIr))
+                         (list (cons 'layer-naming layMode)))
+                       *SCA2D-CARD3-KV-SCHEMA*)
+                  k4 (sca2d:filter-cfg-by-schema
+                       (sca2d:merge-cfg (cdr (assoc 'card4-kv curIr))
+                         (list
+                           (cons 'show-hidden      (atoi (get_tile "tog_hidden")))
+                           (cons 'enable-elev-fill (atoi (get_tile "tog_elevfill")))
+                           (cons 'enable-bom-table (atoi (get_tile "tog_bom")))
+                           (cons 'enable-rev-table (atoi (get_tile "tog_rev")))
+                           (cons 'anti-collision   (atoi (get_tile "tog_anticoll")))
+                           (cons 'create-2d-sheets (atoi (get_tile "tog_ps2d")))
+                           (cons 'create-3d-sheet  (atoi (get_tile "tog_ps3d")))))
+                       *SCA2D-CARD4-KV-SCHEMA*))
             (setq curIr (subst (cons 'card1-kv k1) (assoc 'card1-kv curIr) curIr)
+                  curIr (subst (cons 'card3-kv k3) (assoc 'card3-kv curIr) curIr)
                   curIr (subst (cons 'card4-kv k4) (assoc 'card4-kv curIr) curIr))
           )
         )
       )
 
-      (defun _OnPickSc ( / picked insp tr sibSc treeRes rawTree c5Rows trItem matRows)
+      (defun _OnLayModeChange (idxStr / newMode curRows newRows k3)
+        (setq newMode (if (= idxStr "1") "R2L_STUDIO" "SC_RAW"))
+        (if curIr
+          (progn
+            (setq curRows (cdr (assoc 'card3-rows curIr))
+                  newRows (if (and curRows (fboundp 'sca2d:retarget-card3-layer-naming))
+                            (sca2d:retarget-card3-layer-naming curRows newMode)
+                            curRows)
+                  k3      (sca2d:merge-cfg (cdr (assoc 'card3-kv curIr)) (list (cons 'layer-naming newMode)))
+                  curIr   (subst (cons 'card3-kv k3) (assoc 'card3-kv curIr) curIr)
+                  curIr   (subst (cons 'card3-rows newRows) (assoc 'card3-rows curIr) curIr))
+            (_RefreshPreview)
+          )
+        )
+      )
+
+      (defun _OnPickSc ( / picked insp tr sibSc treeRes c5Rows trItem matRows layMode)
         (if (fboundp 'CadSetup:ScA2dPickFile)
           (progn
             (setq picked (CadSetup:ScA2dPickFile "Select SolidCraft (.sc) or STEP (.step) File" curScPath))
             (if picked
               (progn
                 (setq curScPath picked
-                      curNotice nil)
+                      curNotice nil
+                      layMode   (if (= (get_tile "pop_laymode") "1") "R2L_STUDIO" "SC_RAW"))
                 (cond
                   ;; Direct STEP (.step / .stp) -> bypass SolidCraft ZIP/CLI completely!
                   ((sca2d:is-step-file-p picked)
@@ -255,7 +319,9 @@
                        (setq curMode   "BASELINE"
                              curDrawId "BASELINE"
                              curIr     (cadr (sca2d:synthesize-baseline-ir (vl-filename-base picked) "ISO_A3_L"))
-                             matRows   (if (fboundp 'sca2d:seed-materials-from-sc) (sca2d:seed-materials-from-sc picked nil) nil)
+                             matRows   (if (fboundp 'sca2d:seed-materials-from-sc-ex)
+                                         (sca2d:seed-materials-from-sc-ex picked nil layMode)
+                                         nil)
                              treeRes   (if (fboundp 'CadSetup:ScA2dReadComponentTree) (CadSetup:ScA2dReadComponentTree picked) nil)
                              c5Rows    nil)
                        (if (and (listp treeRes) (= (car treeRes) "OK"))
@@ -263,6 +329,8 @@
                            (setq c5Rows
                              (cons (list (cons 'path       (nth 0 trItem))
                                          (cons 'node-tree  (nth 2 trItem))
+                                         (cons 'inst-count (nth 3 trItem))
+                                         (cons 'comp-name  (nth 4 trItem))
                                          (cons 'vis        "ON")
                                          (cons 'mode       "NORMAL")
                                          (cons 'opac       100)
@@ -276,8 +344,15 @@
                        (setq curNotice "[SolidCraft .sc — 0 drawings] Using Baseline/AutoKDE + SC Materials & Component Tree.")
                      )
                    )
+                   ;; Apply selected LAYER_NAMING mode to freshly seeded rows
+                   (if (and (= layMode "R2L_STUDIO") curIr (fboundp 'sca2d:retarget-card3-layer-naming))
+                     (setq curIr (subst (cons 'card3-rows (sca2d:retarget-card3-layer-naming (cdr (assoc 'card3-rows curIr)) layMode))
+                                        (assoc 'card3-rows curIr) curIr)
+                           curIr (subst (cons 'card3-kv (sca2d:merge-cfg (cdr (assoc 'card3-kv curIr)) (list (cons 'layer-naming layMode))))
+                                        (assoc 'card3-kv curIr) curIr))
+                   )
                   )
-                  ;; Any other unsupported extension
+                  ;; Any other CAD file
                   (T
                    (setq drawingList nil
                          curMode     "BASELINE"
@@ -293,16 +368,21 @@
         )
       )
 
-      (defun _OnSelectDraw (idxStr / idx d tr)
+      (defun _OnSelectDraw (idxStr / idx d tr layMode)
         (setq idx (atoi idxStr))
         (if (and drawingList (< idx (length drawingList)) (/= curScPath ""))
           (progn
-            (setq d  (nth idx drawingList)
-                  tr (sca2d:translate-sc-drawing curScPath (nth 0 d)))
+            (setq d       (nth idx drawingList)
+                  layMode (if (= (get_tile "pop_laymode") "1") "R2L_STUDIO" "SC_RAW")
+                  tr      (sca2d:translate-sc-drawing curScPath (nth 0 d)))
             (if (and (listp tr) (= (car tr) "OK"))
               (progn
                 (setq curIr     (cadr tr)
                       curDrawId (nth 0 d))
+                (if (and (= layMode "R2L_STUDIO") (fboundp 'sca2d:retarget-card3-layer-naming))
+                  (setq curIr (subst (cons 'card3-rows (sca2d:retarget-card3-layer-naming (cdr (assoc 'card3-rows curIr)) layMode))
+                                     (assoc 'card3-rows curIr) curIr))
+                )
                 (_RefreshPreview)
               )
             )
@@ -310,24 +390,40 @@
         )
       )
 
-      (defun _OnModeChange (val / baseName prevC3 prevC5 freshBase)
+      (defun _OnModeChange (val / baseName prevC3 prevC5 prevK3 freshBase tr)
         (setq curMode (cond ((= val "mode_base") "BASELINE")
                             ((= val "mode_auto") "AUTOKDE")
                             ((= val "mode_hyb")  "HYBRID")
                             (T "SC_DRAWING")))
-        (if (and (member curMode '("BASELINE" "AUTOKDE"))
-                 (or (null curIr) (/= (cdr (assoc 'source-mode (cdr (assoc 'card1-kv curIr)))) curMode)))
-          (progn
-            (setq baseName  (if (/= curScPath "") (vl-filename-base curScPath) "Assembly")
-                  prevC3    (if curIr (cdr (assoc 'card3-rows curIr)) nil)
-                  prevC5    (if curIr (cdr (assoc 'card5-rows curIr)) nil)
-                  freshBase (cadr (sca2d:synthesize-baseline-ir baseName "ISO_A3_L")))
-            ;; Preserve already-loaded SolidCraft materials & component tree!
-            (if prevC3 (setq freshBase (subst (cons 'card3-rows prevC3) (assoc 'card3-rows freshBase) freshBase)))
-            (if prevC5 (setq freshBase (subst (cons 'card5-rows prevC5) (assoc 'card5-rows freshBase) freshBase)))
-            (setq curIr freshBase)
-            (set_tile "pop_grid" "1")
-            (_RefreshPreview)
+        (cond
+          ((member curMode '("BASELINE" "AUTOKDE"))
+           (if (or (null curIr) (/= (cdr (assoc 'source-mode (cdr (assoc 'card1-kv curIr)))) curMode))
+             (progn
+               (setq baseName  (if (/= curScPath "") (vl-filename-base curScPath)
+                                 (if curIr (cdr (assoc 'drawing-name curIr)) "Assembly"))
+                     prevC3    (if curIr (cdr (assoc 'card3-rows curIr)) nil)
+                     prevK3    (if curIr (cdr (assoc 'card3-kv curIr)) nil)
+                     prevC5    (if curIr (cdr (assoc 'card5-rows curIr)) nil)
+                     freshBase (cadr (sca2d:synthesize-baseline-ir baseName "ISO_A3_L")))
+               (if prevC3 (setq freshBase (subst (cons 'card3-rows prevC3) (assoc 'card3-rows freshBase) freshBase)))
+               (if prevK3 (setq freshBase (subst (cons 'card3-kv prevK3) (assoc 'card3-kv freshBase) freshBase)))
+               (if prevC5 (setq freshBase (subst (cons 'card5-rows prevC5) (assoc 'card5-rows freshBase) freshBase)))
+               (setq curIr freshBase)
+               (set_tile "pop_grid" "1")
+               (_RefreshPreview)
+             )
+           )
+          )
+          ((and (member curMode '("SC_DRAWING" "HYBRID")) (/= curScPath "") (sca2d:is-sc-file-p curScPath) drawingList)
+           (setq tr (sca2d:translate-sc-drawing curScPath (if (= curDrawId "BASELINE") nil curDrawId)))
+           (if (and (listp tr) (= (car tr) "OK"))
+             (progn
+               (setq curIr     (cadr tr)
+                     curDrawId (cdr (assoc 'drawing-id (cdr (assoc 'card1-kv curIr)))))
+               (set_tile "pop_grid" "0")
+               (_RefreshPreview)
+             )
+           )
           )
         )
       )
@@ -342,6 +438,7 @@
           (action_tile "btn_pick_sc"  "(_OnPickSc)")
           (action_tile "btn_pick_cad" "(_ReadTilesIntoIr) (done_dialog 2)")
           (action_tile "pop_drawing"  "(_OnSelectDraw $value)")
+          (action_tile "pop_laymode"  "(_OnLayModeChange $value)")
           (action_tile "rad_mode"     "(_OnModeChange $value)")
           (action_tile "rad_tab"      "(setq curTab $value) (_RefreshPreview)")
           (action_tile "btn_sync"     "(_ReadTilesIntoIr) (done_dialog 3)")
@@ -359,8 +456,8 @@
 ;;; ----------------------------------------------------------------------------
 ;;; SECTION 3: COMMAND SC2D (ALIAS: S2D) — 2-WAY DASHBOARD ON STAGED ASSEMBLY
 ;;; ----------------------------------------------------------------------------
-(defun c:SC2D ( / *error* doc mspace cards ownerMap c own meta selOwner es vlaObj
-                  linkRec scPath insp drawList liveIr dlgRes act newIr c1Rec insPt txtH)
+(defun c:SC2D ( / *error* doc mspace cards ownerMap c own meta selOwner es vlaObj candH
+                  linkRec scPath insp drawList liveIr dlgRes act newIr c1Rec insPt txtH linkBan)
   (setq doc    (vla-get-ActiveDocument (vlax-get-acad-object))
         mspace (vla-get-ModelSpace doc))
   (defun *error* (msg)
@@ -392,11 +489,17 @@
      (if (= (length ownerMap) 1)
        (setq selOwner (car (car ownerMap)))
        (progn
-         (setq es (entsel "\n[SC2D] Select any MText card or gizmo of target staged assembly: "))
-         (if (and es (setq vlaObj (vl-catch-all-apply 'vlax-ename->vla-object (list (car es)))))
+         (setq es (entsel "\n[SC2D] Select 3D assembly, MText card, or gizmo of target staged assembly: "))
+         (if (and es (setq vlaObj (vl-catch-all-apply 'vlax-ename->vla-object (list (car es))))
+                  (sca2d:live-vla-p vlaObj))
            (progn
-             (setq meta (or (sca2d:card-read-xrec vlaObj) (if (fboundp 'sca2d:gizmo-read-meta) (sca2d:gizmo-read-meta vlaObj) nil)))
-             (if meta (setq selOwner (cdr (assoc 'owner meta))))
+             (setq candH (vla-get-Handle vlaObj)
+                   meta  (or (sca2d:card-read-xrec vlaObj)
+                             (if (fboundp 'sca2d:gizmo-read-meta) (sca2d:gizmo-read-meta vlaObj) nil)))
+             (cond
+               (meta (setq selOwner (cdr (assoc 'owner meta))))
+               ((assoc candH ownerMap) (setq selOwner candH))
+             )
            )
          )
        )
@@ -406,7 +509,8 @@
          (setq linkRec  (if (fboundp 'CadSetup:ScA2dReadXrec) (CadSetup:ScA2dReadXrec selOwner "SCA2D_LINK") nil)
                scPath   (if (and (listp linkRec) (car linkRec)) (car linkRec) "")
                drawList nil)
-         (if (and (/= scPath "") (findfile scPath) (fboundp 'CadSetup:ScA2dInspectArchive))
+         ;; Only inspect archive for actual .sc/.solidcraft files (never Direct STEP!)
+         (if (and (/= scPath "") (sca2d:is-sc-file-p scPath) (findfile scPath) (fboundp 'CadSetup:ScA2dInspectArchive))
            (progn
              (setq insp (CadSetup:ScA2dInspectArchive scPath))
              (if (and (listp insp) (= (car insp) "OK")) (setq drawList (nth 2 insp)))
@@ -418,17 +522,21 @@
                newIr  (nth 3 dlgRes))
          (cond
            ((= act 1)
-            (setq c1Rec (car (sca2d:cards-collect selOwner "CARD1"))
-                  insPt (if c1Rec
-                          (vlax-safearray->list (vlax-variant-value (vla-get-InsertionPoint (cdr (assoc 'obj c1Rec)))))
-                          '(0.0 0.0 0.0))
-                  txtH  (if c1Rec (vla-get-Height (cdr (assoc 'obj c1Rec))) 18.0))
+            (setq c1Rec   (car (sca2d:cards-collect selOwner "CARD1"))
+                  insPt   (if c1Rec
+                            (sca2d:variant-safearray->list (vla-get-InsertionPoint (cdr (assoc 'obj c1Rec))))
+                            '(0.0 0.0 0.0))
+                  txtH    (if c1Rec (vla-get-Height (cdr (assoc 'obj c1Rec))) 18.0)
+                  linkBan (or (cdr (assoc 'link-banner liveIr))
+                              (if (/= scPath "")
+                                (strcat "SC_LINK: " (vl-filename-base scPath) (vl-filename-extension scPath))
+                                nil)))
             (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
-            (sca2d:cards-spawn-cluster doc mspace selOwner (cdr (assoc 'drawing-name newIr))
-              (if (/= scPath "") (strcat "SC_LINK: " (vl-filename-base scPath) (vl-filename-extension scPath)) nil)
-              insPt txtH newIr)
+            ;; Update IN PLACE so manually arranged card positions & sizes are 100% preserved!
+            (sca2d:cards-update-cluster doc mspace selOwner (cdr (assoc 'drawing-name newIr))
+              linkBan insPt txtH newIr)
             (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
-            (princ "\n[SC2D OK] Synced DCL edits back into all 5 live MText cards.")
+            (princ "\n[SC2D OK] Synced DCL edits back into all 5 live MText cards (positions preserved).")
            )
            ((= act 3)
             (if (fboundp 'c:SC2D-SYNC) (c:SC2D-SYNC))
@@ -442,6 +550,6 @@
 )
 
 (if (and (boundp '*CadSetup-Debug*) *CadSetup-Debug*)
-  (princ "\n[14_SolidCraftA2DProjectorLink/12_SCA2D_UI_Controller.lsp] 2-Way Setup DCL controller loaded (SC2D).")
+  (princ "\n[14_SolidCraftA2DProjectorLink/12_SCA2D_UI_Controller.lsp] Hardened 2-Way Setup DCL controller loaded (SC2D).")
 )
 (princ)

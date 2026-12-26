@@ -1,15 +1,15 @@
 ;;; ============================================================================
 ;;; 04_SCA2D_Stage_Cards.lsp - Unified 5-Card MText Creation, Parsing & 3-Way Sync
 ;;; Suite    : 14_SolidCraftA2DProjectorLink (100% Self-Contained)
-;;; Role     : Level 3 - Advanced Schema-Driven MText Card Engine
+;;; Role     : Level 3 - Hardened Schema-Driven MText Card Engine
 ;;; Commands : SC2D-CARDS-DEMO, SC2D-CARDS-VALIDATE
-;;; Advances : 10_Auto2DProjector (14_A2D_Stage_Settings_MText + 13b_R2L_Parser)
-;;;            - Unified multi-block engine (KV, Table, Mixed KV+Table, Tree Outliner)
-;;;            - 5 distinct True-Color HUD themes on dark slate RGB(24,28,36) mask
-;;;            - Independent per-block Consolas \pxt tab rulers (0.88 / 0.86 cal.)
-;;;            - 2-column spatial cluster layout (Cards 1-4 Col 1 | Card 5 Tree Col 2)
-;;;            - Strict schema validation + non-destructive in-place re-beautification
-;;;            - Per-row deterministic hashing & 3-way user-edits-win merge
+;;; Hardening:
+;;;   - Safe REMOVED_IN_SC check (vl-string-search, NEVER unescaped wcmatch [...])
+;;;   - Preserves leading indentation on Card 5 NODE_TREE during parse/validate
+;;;   - Preserves positional TAB cells (empty cells never shift subsequent cols)
+;;;   - In-place position-preserving updates via sca2d:card-upsert / update-cluster
+;;;   - Preserves Card 1 SC_LINK: banner across SC2D-CARDS-VALIDATE & S2D edits
+;;;   - Key-safe 3-way merge (never corrupts lookup key on repeated S2SYNC!)
 ;;; ============================================================================
 
 (vl-load-com)
@@ -66,7 +66,7 @@
   )
 )
 
-(defun sca2d:list-set-nth (lst idx val / i out)
+(defun sca2d:list-set-nth (lst idx val / i out item)
   (setq i 0 out nil)
   (foreach item lst
     (setq out (cons (if (= i idx) val item) out)
@@ -75,7 +75,7 @@
   (reverse out)
 )
 
-;; Deterministic lightweight 24-bit string hash (hex string) for 3-way row sync
+;; Deterministic lightweight 24-bit string hash for 3-way row sync & DAG fingerprinting
 (defun sca2d:str-hash (s / i len h ch)
   (setq h 5381 i 1 len (if (and s (= (type s) 'STR)) (strlen s) 0))
   (while (<= i len)
@@ -176,11 +176,34 @@
           (setq chunks (cons (cdr pair) chunks))
         )
       )
-      (setq txt (apply 'strcat (reverse chunks)))
-      (if txt txt "")
+      (if chunks
+        (progn
+          (setq txt (apply 'strcat (reverse chunks)))
+          (if txt txt "")
+        )
+        ""
+      )
     )
     ""
   )
+)
+
+;; Extract existing SC_LINK: banner line from Card 1 MText so validation/edits preserve it!
+(defun sca2d:card-extract-link-banner (mtObj / plain lines ln tr found)
+  (setq plain (sca2d:mt-strip (sca2d:mt-read-raw mtObj))
+        lines (sca2d:str-split-lines plain)
+        found nil)
+  (foreach ln lines
+    (if (null found)
+      (progn
+        (setq tr (vl-string-trim " \t" ln))
+        (if (and (>= (strlen tr) 8) (= (strcase (substr tr 1 8)) "SC_LINK:"))
+          (setq found tr)
+        )
+      )
+    )
+  )
+  found
 )
 
 (defun sca2d:style-width-factor ( / stRec wf)
@@ -326,8 +349,11 @@
 )
 
 ;; Validate rawValStr against (typ constraint) -> (list 'OK parsedVal) or (list 'INVALID)
-(defun sca2d:validate-typed (typ lim rawValStr / v u bRes a b parts rgbP)
-  (setq v (vl-string-trim " \t" (if rawValStr (vl-princ-to-string rawValStr) "")))
+;; Note: preserves leading spaces when preserveIndentP is non-nil (for Card 5 NODE_TREE!)
+(defun sca2d:validate-typed-ex (typ lim rawValStr preserveIndentP / v u bRes a b parts rgbP)
+  (setq v (if preserveIndentP
+            (vl-string-right-trim " \t" (if rawValStr (vl-princ-to-string rawValStr) ""))
+            (vl-string-trim " \t" (if rawValStr (vl-princ-to-string rawValStr) ""))))
   (cond
     ((eq typ 'BOOL)
      (if (setq bRes (sca2d:parse-bool v))
@@ -397,10 +423,14 @@
      )
     )
     ((eq typ 'STR)
-     (if (> (strlen v) 0) (list 'OK v) (list 'INVALID))
+     (if (> (strlen (vl-string-trim " \t" v)) 0) (list 'OK v) (list 'OK "-"))
     )
     (T (list 'INVALID))
   )
+)
+
+(defun sca2d:validate-typed (typ lim rawValStr)
+  (sca2d:validate-typed-ex typ lim rawValStr nil)
 )
 
 ;; Format value + semantic True-Color code for any typed cell
@@ -413,13 +443,13 @@
     ((eq typ 'ENUM)
      (setq disp (strcase (if val (vl-princ-to-string val) "-"))
            col  (cond
-                  ((member disp '("ON" "NORMAL" "SYNC" "ACTIVE" "SC_DRAWING" "MAT_COMP" "OCCLUDED" "SOLID_COLOR" "FIRST"))
+                  ((member disp '("ON" "NORMAL" "SYNC" "ACTIVE" "SC_DRAWING" "MAT_COMP" "OCCLUDED" "SOLID_COLOR" "FIRST" "SC_RAW" "A2B_CANONICAL"))
                    (sca2d:mt-rgb 90 230 140))
                   ((member disp '("OFF" "DISABLE" "SKIP"))
                    (sca2d:mt-rgb 145 150 160))
-                  ((member disp '("REF" "LOCKED" "HYBRID" "AUTOKDE"))
+                  ((member disp '("REF" "LOCKED" "HYBRID" "AUTOKDE" "R2L_STUDIO"))
                    (sca2d:mt-rgb 235 120 255))
-                  ((wcmatch disp "*REMOVED_IN_SC*")
+                  ((vl-string-search "REMOVED_IN_SC" disp)
                    (sca2d:mt-rgb 255 85 85))
                   (T (sca2d:mt-rgb 255 195 90))))
     )
@@ -446,9 +476,10 @@
      (setq disp (if (and val (/= (vl-princ-to-string val) "")) (vl-princ-to-string val) "-")
            u    (strcase disp)
            col  (cond
-                  ((wcmatch u "*[REMOVED_IN_SC]*") (sca2d:mt-rgb 255 85 85))
-                  ((= disp "-")                    (sca2d:mt-rgb 125 135 150))
-                  (T                               (sca2d:mt-rgb 220 230 245))))
+                  ;; Safe substring match — NEVER unescaped wcmatch "[...]" character class!
+                  ((vl-string-search "REMOVED_IN_SC" u) (sca2d:mt-rgb 255 85 85))
+                  ((= disp "-")                         (sca2d:mt-rgb 125 135 150))
+                  (T                                    (sca2d:mt-rgb 220 230 245))))
     )
   )
   (list disp col)
@@ -458,7 +489,6 @@
 ;;; SECTION 3: 5-CARD THEME REGISTRY & UNIFIED MULTI-BLOCK FORMATTER
 ;;; ----------------------------------------------------------------------------
 
-;; Returns theme alist: (titleRgb ruleRgb catRgb keyRgb bannerTitle subtitle)
 (defun sca2d:card-theme (cardId / u)
   (setq u (strcase cardId))
   (cond
@@ -476,12 +506,12 @@
      (list (cons 'title-rgb '(95 235 175))   (cons 'rule-rgb '(55 145 105))
            (cons 'cat-rgb   '(150 245 195))  (cons 'key-rgb  '(140 225 205))
            (cons 'banner    "SCA2D  |  CARD 3: MATERIAL / APPEARANCE -> LAYER & HATCH")
-           (cons 'subtitle  "Raw SolidCraft material names as layers + smart hatch defaults  |  Edit & run S2B")))
+           (cons 'subtitle  "Dual-mode SC_RAW / R2L_STUDIO layers + native Region-to-Hatch  |  Edit & run S2B")))
     ((= u "CARD4")
      (list (cons 'title-rgb '(205 155 255))  (cons 'rule-rgb '(125 85 165))
            (cons 'cat-rgb   '(145 225 255))  (cons 'key-rgb  '(185 190 255))
            (cons 'banner    "SCA2D  |  CARD 4: ENGINE, MATH & ANNOTATION SETTINGS")
-           (cons 'subtitle  "10_Auto2DProjector native engine, math algorithms & opt-in sheets  |  Edit & run S2B")))
+           (cons 'subtitle  "Native ACIS/B-Rep engine, math algorithms & opt-in sheets  |  Edit & run S2B")))
     (T ;; CARD5
      (list (cons 'title-rgb '(255 165 95))   (cons 'rule-rgb '(175 105 55))
            (cons 'cat-rgb   '(255 215 130))  (cons 'key-rgb  '(255 200 155))
@@ -491,23 +521,12 @@
 )
 
 ;; Unified Multi-Block MText Card Formatter
-;; Supports KV-only, Table-only, Mixed KV+Table, and Tree Outliner cards!
-;; Args:
-;;   cardId       : "CARD1".."CARD5"
-;;   rawName      : assembly name string
-;;   linkBanner   : optional read-only link line (e.g. "SC_LINK: H31-CF04_Master_Assembly.sc")
-;;   kvSchema     : list of (HEADING ...) / (KEY ...) or nil
-;;   kvAlist      : alist of (cfgSym . val) or nil
-;;   tblTitle     : section title for table block or nil
-;;   tblSchema    : list of (COL hdr fieldSym typ lim minW gutter) or nil
-;;   tblRows      : list of row alists ((fieldSym . val) ...) or nil
-;; Returns: (list mtextString ruleChars)
 (defun sca2d:card-format (cardId rawName linkBanner kvSchema kvAlist tblTitle tblSchema tblRows /
                           tab fontReg fontBold theme tr rr cr kr
                           colTitle colHint colLink colRule colSubRule colCat colKey colHdr
                           maxKey maxVal maxHint item sKey sHint fv dispStr
                           kvRuler kvStop kvChars colWidths colGutters colIdx colDef
-                          row val fv2 maxRowChars tblRuler tblStop tblChars
+                          row val fv2 tblRuler tblStop tblChars
                           titleStr ruleChars heavyRule thinRule lines prevKind
                           hdrCells styledCells _StyleCell)
   (setq tab        (chr 9)
@@ -581,7 +600,6 @@
           (setq colIdx (1+ colIdx))
         )
       )
-      ;; Build tab stops for all columns except the last column (which flows to rule end)
       (if (> (length colWidths) 1)
         (progn
           (setq tblRuler (sca2d:mt-build-ruler
@@ -648,21 +666,19 @@
     )
   )
 
-  ;; 5. Emit Table / Tree Block (with its own independent tab ruler!)
+  ;; 5. Emit Table / Tree Block (independent tab ruler!)
   (if tblSchema
     (progn
       (if (and tblTitle (> (strlen tblTitle) 0))
         (setq lines
           (cons (sca2d:mt-section-rule tblTitle ruleChars fontReg fontBold colSubRule colCat) lines))
       )
-      ;; Header row
       (setq hdrCells nil)
       (foreach colDef tblSchema
         (setq hdrCells (cons (_StyleCell T colHdr (nth 1 colDef)) hdrCells))
       )
       (setq lines (cons (strcat tblStop (sca2d:str-join tab (reverse hdrCells))) lines)
             lines (cons (strcat "{" fontReg colSubRule thinRule "}") lines))
-      ;; Data rows
       (if tblRows
         (foreach row tblRows
           (setq styledCells nil)
@@ -704,11 +720,21 @@
   found
 )
 
+(defun sca2d:is-rule-line-p (trimmed / len)
+  (setq len (strlen trimmed))
+  (or (= len 0)
+      (= (substr trimmed 1 1) ";")
+      (and (>= len 3) (= (substr trimmed 1 3) "==="))
+      (and (>= len 3) (= (substr trimmed 1 3) "---")))
+)
+
 ;; Parse any of the 5 MText cards -> (list kvAlist tableRows invalidCount invalidMsgs)
+;; - Preserves positional TAB cells (empty cells become "-" instead of dropping & shifting!)
+;; - Preserves leading indentation on Card 5 NODE_TREE column!
 (defun sca2d:card-parse (mtObj kvSchema tblSchema /
-                         plain lines ln trimmed rawParts toks p tr
+                         plain lines ln trimmed rawParts firstTok
                          firstHdr inTable kvOut rowsOut invCnt invMsgs
-                         keyTok valTok sItem vRes rowAlist colIdx colDef tok vCol rowOk)
+                         keyTok valTok sItem vRes rowAlist colIdx colDef rawCell preserveInd vCol rowOk)
   (setq plain    (sca2d:mt-strip (sca2d:mt-read-raw mtObj))
         lines    (sca2d:str-split-lines plain)
         firstHdr (if tblSchema (strcase (nth 1 (car tblSchema))) nil)
@@ -720,39 +746,33 @@
 
   (foreach ln lines
     (setq trimmed (vl-string-trim " \t" ln))
-    (if (and (> (strlen trimmed) 0)
-             (/= (substr trimmed 1 1) ";")
-             (/= (substr trimmed 1 1) "=")
-             (/= (substr trimmed 1 1) "-")
-             (vl-string-search (chr 9) trimmed))
+    (if (and (not (sca2d:is-rule-line-p trimmed))
+             (vl-string-search (chr 9) ln))
       (progn
-        (setq rawParts (sca2d:str-split trimmed (chr 9))
-              toks     nil)
-        (foreach p rawParts
-          (setq tr (vl-string-trim " \t" p))
-          (if (> (strlen tr) 0) (setq toks (cons tr toks)))
-        )
-        (setq toks (reverse toks))
+        ;; Split raw line on TAB preserving exact column slots & leading spaces inside cells
+        (setq rawParts (sca2d:str-split ln (chr 9))
+              firstTok (vl-string-trim " \t" (if rawParts (nth 0 rawParts) "")))
         (cond
           ;; Detect table header row -> switch parser into Table mode
-          ((and firstHdr (>= (length toks) 2) (= (strcase (nth 0 toks)) firstHdr))
+          ((and firstHdr (>= (length rawParts) 2) (= (strcase firstTok) firstHdr))
            (setq inTable T)
           )
-          ;; Parse Table / Tree row
+          ;; Parse Table / Tree row (positional cells!)
           ((and inTable tblSchema)
-           (if (< (length toks) (length tblSchema))
+           (if (< (length rawParts) (length tblSchema))
              (setq invCnt  (1+ invCnt)
-                   invMsgs (cons (strcat "Short row: " (nth 0 toks)) invMsgs))
+                   invMsgs (cons (strcat "Short row (" (itoa (length rawParts)) "/" (itoa (length tblSchema)) "): " firstTok) invMsgs))
              (progn
                (setq rowAlist nil colIdx 0 rowOk T)
                (foreach colDef tblSchema
-                 (setq tok  (nth colIdx toks)
-                       vCol (sca2d:validate-typed (nth 3 colDef) (nth 4 colDef) tok))
+                 (setq rawCell     (nth colIdx rawParts)
+                       preserveInd (eq (nth 2 colDef) 'node-tree)
+                       vCol        (sca2d:validate-typed-ex (nth 3 colDef) (nth 4 colDef) rawCell preserveInd))
                  (if (eq (car vCol) 'OK)
                    (setq rowAlist (cons (cons (nth 2 colDef) (cadr vCol)) rowAlist))
                    (setq rowOk   nil
                          invCnt  (1+ invCnt)
-                         invMsgs (cons (strcat (nth 1 colDef) "=" tok) invMsgs))
+                         invMsgs (cons (strcat (nth 1 colDef) "=" (vl-string-trim " \t" rawCell)) invMsgs))
                  )
                  (setq colIdx (1+ colIdx))
                )
@@ -761,9 +781,9 @@
            )
           )
           ;; Parse KV row
-          ((and kvSchema (>= (length toks) 2))
-           (setq keyTok (strcase (nth 0 toks))
-                 valTok (nth 1 toks)
+          ((and kvSchema (>= (length rawParts) 2))
+           (setq keyTok (strcase firstTok)
+                 valTok (vl-string-trim " \t" (nth 1 rawParts))
                  sItem  (sca2d:kv-schema-find kvSchema keyTok))
            (if sItem
              (progn
@@ -784,13 +804,16 @@
 )
 
 ;;; ----------------------------------------------------------------------------
-;;; SECTION 5: PER-ROW HASHING & 3-WAY USER-EDITS-WIN MERGE (S2SYNC)
+;;; SECTION 5: PER-ROW HASHING & KEY-SAFE 3-WAY USER-EDITS-WIN MERGE (S2SYNC)
 ;;; ----------------------------------------------------------------------------
 
 (defun sca2d:row-fingerprint (rowAlist / parts pair)
   (setq parts nil)
   (foreach pair rowAlist
-    (setq parts (cons (strcat (vl-princ-to-string (car pair)) "=" (vl-princ-to-string (cdr pair))) parts))
+    ;; Only hash visible schema-level string/scalar fields (skip transient lists)
+    (if (not (listp (cdr pair)))
+      (setq parts (cons (strcat (vl-princ-to-string (car pair)) "=" (vl-princ-to-string (cdr pair))) parts))
+    )
   )
   (sca2d:str-hash (sca2d:str-join "|" (reverse parts)))
 )
@@ -800,12 +823,14 @@
 ;;   baseHashes  : alist ((keyStr . hashStr) ...) from last S2S/S2SYNC
 ;;   curRows     : rows parsed from live AutoCAD MText card
 ;;   newScRows   : fresh rows from updated SolidCraft .sc file
-;;   flagField   : symbol to append " [REMOVED_IN_SC]" when deleted in .sc (or nil)
+;;   flagField   : NON-KEY display symbol to append " [REMOVED_IN_SC]" when deleted in .sc (or nil)
 ;; Returns: (list mergedRows updatedBaseHashes)
 (defun sca2d:card-merge-3way-rows (keyField baseHashes curRows newScRows flagField /
                                    curMap newMap outRows outHashes seenKeys
-                                   row k baseH curH newRow flagVal)
-  (setq curMap nil newMap nil outRows nil outHashes nil seenKeys nil)
+                                   row k baseH curH newRow flagVal safeFlagField)
+  (setq curMap nil newMap nil outRows nil outHashes nil seenKeys nil
+        ;; Never corrupt keyField itself so repeated S2SYNC calls keep matching keys!
+        safeFlagField (if (and flagField (not (eq flagField keyField))) flagField nil))
   (foreach row curRows
     (setq k (strcase (vl-princ-to-string (cdr (assoc keyField row)))))
     (setq curMap (cons (cons k row) curMap))
@@ -829,18 +854,18 @@
          ;; Untouched by user -> accept fresh SolidCraft update
          (setq outRows   (cons newRow outRows)
                outHashes (cons (cons k (sca2d:row-fingerprint newRow)) outHashes))
-         ;; User edited -> user edit wins!
+         ;; User edited -> user edit wins! Keep updated base hash of newRow
          (setq outRows   (cons row outRows)
                outHashes (cons (cons k (sca2d:row-fingerprint newRow)) outHashes))
        )
       )
       ;; Row was originally from SolidCraft (in baseHashes) but removed in updated .sc -> flag, never delete
       (baseH
-       (if (and flagField (assoc flagField row)
-                (not (wcmatch (strcase (vl-princ-to-string (cdr (assoc flagField row)))) "*REMOVED_IN_SC*")))
+       (if (and safeFlagField (assoc safeFlagField row)
+                (not (vl-string-search "REMOVED_IN_SC" (strcase (vl-princ-to-string (cdr (assoc safeFlagField row)))))))
          (progn
-           (setq flagVal (strcat (vl-princ-to-string (cdr (assoc flagField row))) " [REMOVED_IN_SC]"))
-           (setq row (subst (cons flagField flagVal) (assoc flagField row) row))
+           (setq flagVal (strcat (vl-princ-to-string (cdr (assoc safeFlagField row))) " [REMOVED_IN_SC]"))
+           (setq row (subst (cons safeFlagField flagVal) (assoc safeFlagField row) row))
          )
        )
        (setq outRows   (cons row outRows)
@@ -866,7 +891,7 @@
 )
 
 ;;; ----------------------------------------------------------------------------
-;;; SECTION 6: SELF-CONTAINED XRECORD METADATA (SCA2D_CARD_META) & SPAWNER
+;;; SECTION 6: SELF-CONTAINED XRECORD METADATA (SCA2D_CARD_META) & UPSERT SPAWNER
 ;;; ----------------------------------------------------------------------------
 
 (defun sca2d:card-write-xrec (vlaObj ownerHandle cardId rawName sigStr /
@@ -880,7 +905,7 @@
         (progn
           (setq tvTypes (vlax-make-safearray vlax-vbInteger '(0 . 3))
                 tvData  (vlax-make-safearray vlax-vbVariant '(0 . 3)))
-          (vlax-safearray-fill tvTypes '(1 2 3 4))
+          (vlax-safearray-fill tvTypes '(300 301 302 303))
           (vlax-safearray-fill tvData  (list (if ownerHandle ownerHandle "")
                                              (if cardId cardId "")
                                              (if rawName rawName "")
@@ -895,7 +920,7 @@
   )
 )
 
-(defun sca2d:card-read-xrec (vlaObj / hasDict extDict xrec tvTypes tvData types vals i out)
+(defun sca2d:card-read-xrec (vlaObj / hasDict extDict xrec tvTypes tvData types vals i code out)
   (setq hasDict (vl-catch-all-apply 'vla-get-HasExtensionDictionary (list vlaObj)))
   (if (and (not (vl-catch-all-error-p hasDict)) (= hasDict :vlax-true))
     (progn
@@ -913,11 +938,12 @@
                     i     0
                     out   nil)
               (while (< i (length types))
+                (setq code (nth i types))
                 (cond
-                  ((= (nth i types) 1) (setq out (cons (cons 'owner    (nth i vals)) out)))
-                  ((= (nth i types) 2) (setq out (cons (cons 'card-id  (nth i vals)) out)))
-                  ((= (nth i types) 3) (setq out (cons (cons 'raw-name (nth i vals)) out)))
-                  ((= (nth i types) 4) (setq out (cons (cons 'sig      (nth i vals)) out)))
+                  ((or (= code 300) (= code 1)) (setq out (cons (cons 'owner    (nth i vals)) out)))
+                  ((or (= code 301) (= code 2)) (setq out (cons (cons 'card-id  (nth i vals)) out)))
+                  ((or (= code 302) (= code 3)) (setq out (cons (cons 'raw-name (nth i vals)) out)))
+                  ((or (= code 303) (= code 4)) (setq out (cons (cons 'sig      (nth i vals)) out)))
                 )
                 (setq i (1+ i))
               )
@@ -944,7 +970,7 @@
       (while (< i (sslength ss))
         (setq ent    (ssname ss i)
               vlaObj (vl-catch-all-apply 'vlax-ename->vla-object (list ent)))
-        (if (and vlaObj (not (vl-catch-all-error-p vlaObj)) (not (vlax-erased-p vlaObj)))
+        (if (sca2d:live-vla-p vlaObj)
           (progn
             (setq meta (sca2d:card-read-xrec vlaObj))
             (if (and meta
@@ -967,45 +993,93 @@
 (defun sca2d:cards-clear (ownerFilterOrNil cardIdFilterOrNil / items it cnt)
   (setq items (sca2d:cards-collect ownerFilterOrNil cardIdFilterOrNil) cnt 0)
   (foreach it items
-    (vl-catch-all-apply 'vla-Delete (list (cdr (assoc 'obj it))))
-    (setq cnt (1+ cnt))
+    (if (sca2d:safe-delete (cdr (assoc 'obj it)))
+      (setq cnt (1+ cnt))
+    )
   )
   cnt
 )
 
-;; Spawn a single MText card at insPt with txtH, HUD backdrop, exact tab box width & XRecord
-(defun sca2d:card-spawn (doc mspace ownerHandle cardId rawName linkBanner
-                         kvSchema kvAlist tblTitle tblSchema tblRows
-                         insPt txtH /
-                         stageLay fmtRes bodyStr boxChars mtObj)
+;; Compute combined Model Space bounding box (minP maxP) of all MText cards for ownerHandle
+(defun sca2d:cards-get-bbox (ownerHandle / items it bb p1 p2 mnX mnY mnZ mxX mxY mxZ)
+  (setq items (sca2d:cards-collect ownerHandle nil)
+        mnX   nil)
+  (foreach it items
+    (if (setq bb (sca2d:obj-bbox (cdr (assoc 'obj it))))
+      (progn
+        (setq p1 (car bb) p2 (cadr bb))
+        (if (null mnX)
+          (setq mnX (car p1) mnY (cadr p1) mnZ (caddr p1)
+                mxX (car p2) mxY (cadr p2) mxZ (caddr p2))
+          (setq mnX (min mnX (car p1)) mnY (min mnY (cadr p1)) mnZ (min mnZ (caddr p1))
+                mxX (max mxX (car p2)) mxY (max mxY (cadr p2)) mxZ (max mxZ (caddr p2)))
+        )
+      )
+    )
+  )
+  (if mnX (list (list mnX mnY mnZ) (list mxX mxY mxZ)) nil)
+)
+
+;; Upsert a single MText card:
+;;   - When preservePosP is T and an existing card for (ownerHandle, cardId) exists,
+;;     updates its TextString, width, HUD mask & XRecord IN PLACE (preserving manual position & height)!
+;;   - Otherwise replaces / spawns fresh at insPt.
+(defun sca2d:card-upsert (doc mspace ownerHandle cardId rawName linkBanner
+                          kvSchema kvAlist tblTitle tblSchema tblRows
+                          insPt txtH preservePosP /
+                          stageLay existing existObj curH fmtRes bodyStr boxChars mtObj)
   (setq stageLay (sca2d:ensure-layer doc "STAGE" 6 nil)
+        existing (if preservePosP (car (sca2d:cards-collect ownerHandle cardId)) nil)
+        existObj (if existing (cdr (assoc 'obj existing)) nil)
         fmtRes   (sca2d:card-format cardId rawName linkBanner kvSchema kvAlist tblTitle tblSchema tblRows)
         bodyStr  (nth 0 fmtRes)
         boxChars (nth 1 fmtRes))
-  (sca2d:cards-clear ownerHandle cardId)
-  (setq mtObj (vla-AddMText mspace
-                (vlax-3d-point (float (car insPt)) (float (cadr insPt)) (float (caddr insPt)))
-                0.0
-                bodyStr))
-  (vl-catch-all-apply 'vla-put-Layer             (list mtObj stageLay))
-  (vl-catch-all-apply 'vla-put-AttachmentPoint   (list mtObj 1))
-  (vl-catch-all-apply 'vla-put-InsertionPoint    (list mtObj (vlax-3d-point (float (car insPt)) (float (cadr insPt)) (float (caddr insPt)))))
-  (vl-catch-all-apply 'vla-put-Height            (list mtObj (float txtH)))
-  (sca2d:mt-fit-width mtObj txtH boxChars)
-  (vl-catch-all-apply 'vla-put-LineSpacingStyle  (list mtObj 1))
-  (vl-catch-all-apply 'vla-put-LineSpacingFactor (list mtObj 1.22))
-  (sca2d:mt-apply-bg-mask mtObj)
-  (sca2d:card-write-xrec mtObj ownerHandle cardId rawName (sca2d:str-hash bodyStr))
-  mtObj
+
+  (if (and preservePosP (sca2d:live-vla-p existObj))
+    (progn
+      (setq curH (vl-catch-all-apply 'vla-get-Height (list existObj)))
+      (if (or (vl-catch-all-error-p curH) (not (numberp curH)) (<= curH 0.0)) (setq curH (float txtH)))
+      (vl-catch-all-apply 'vla-put-TextString (list existObj bodyStr))
+      (sca2d:mt-fit-width existObj curH boxChars)
+      (sca2d:mt-apply-bg-mask existObj)
+      (sca2d:card-write-xrec existObj ownerHandle cardId rawName (sca2d:str-hash bodyStr))
+      existObj
+    )
+    (progn
+      (sca2d:cards-clear ownerHandle cardId)
+      (setq mtObj (vla-AddMText mspace
+                    (vlax-3d-point (float (car insPt)) (float (cadr insPt)) (float (caddr insPt)))
+                    0.0
+                    bodyStr))
+      (vl-catch-all-apply 'vla-put-Layer             (list mtObj stageLay))
+      (vl-catch-all-apply 'vla-put-AttachmentPoint   (list mtObj 1))
+      (vl-catch-all-apply 'vla-put-InsertionPoint    (list mtObj (vlax-3d-point (float (car insPt)) (float (cadr insPt)) (float (caddr insPt)))))
+      (vl-catch-all-apply 'vla-put-Height            (list mtObj (float txtH)))
+      (sca2d:mt-fit-width mtObj txtH boxChars)
+      (vl-catch-all-apply 'vla-put-LineSpacingStyle  (list mtObj 1))
+      (vl-catch-all-apply 'vla-put-LineSpacingFactor (list mtObj 1.22))
+      (sca2d:mt-apply-bg-mask mtObj)
+      (sca2d:card-write-xrec mtObj ownerHandle cardId rawName (sca2d:str-hash bodyStr))
+      mtObj
+    )
+  )
 )
 
-;; Spawn the complete 5-Card 2-Column Spatial Cluster beside a staged 3D assembly:
+(defun sca2d:card-spawn (doc mspace ownerHandle cardId rawName linkBanner
+                         kvSchema kvAlist tblTitle tblSchema tblRows
+                         insPt txtH)
+  (sca2d:card-upsert doc mspace ownerHandle cardId rawName linkBanner
+                     kvSchema kvAlist tblTitle tblSchema tblRows
+                     insPt txtH nil)
+)
+
+;; Spawn or update the complete 5-Card 2-Column Spatial Cluster:
 ;;   Column 1 (stacked top-to-bottom): CARD1 -> CARD2 -> CARD3 -> CARD4
 ;;   Column 2 (tall browser panel)   : CARD5 (Component Browser / Tree Outliner)
-(defun sca2d:cards-spawn-cluster (doc mspace ownerHandle rawName linkBanner
-                                  originPt txtH cardDataAlist /
-                                  gapX gapY curY maxCol1X c1 c2 c3 c4 c5 bb
-                                  _NextY _TrackMaxX)
+(defun sca2d:cards-spawn-cluster-ex (doc mspace ownerHandle rawName linkBanner
+                                     originPt txtH cardDataAlist preservePosP /
+                                     gapX gapY curY maxCol1X c1 c2 c3 c4 c5
+                                     _NextY _TrackMaxX)
   (setq gapX     (* txtH 14.0)
         gapY     (* txtH 5.0)
         curY     (float (cadr originPt))
@@ -1027,51 +1101,58 @@
   )
 
   ;; CARD 1: Drawing & Sheets
-  (setq c1 (sca2d:card-spawn doc mspace ownerHandle "CARD1" rawName linkBanner
+  (setq c1 (sca2d:card-upsert doc mspace ownerHandle "CARD1" rawName linkBanner
              *SCA2D-CARD1-KV-SCHEMA* (cdr (assoc 'card1-kv cardDataAlist))
              "SHEETS & TITLEBLOCK OVERRIDES" *SCA2D-CARD1-TABLE-SCHEMA* (cdr (assoc 'card1-rows cardDataAlist))
-             (list (car originPt) curY (caddr originPt)) txtH))
+             (list (car originPt) curY (caddr originPt)) txtH preservePosP))
   (_TrackMaxX c1)
   (setq curY (_NextY c1 (* txtH 28.0)))
 
   ;; CARD 2: Views, Sections & Details Manifest
-  (setq c2 (sca2d:card-spawn doc mspace ownerHandle "CARD2" rawName nil
+  (setq c2 (sca2d:card-upsert doc mspace ownerHandle "CARD2" rawName nil
              nil nil
              "VIEWS, SECTIONS & DETAILS (2-WAY GIZMO SYNC)" *SCA2D-CARD2-TABLE-SCHEMA* (cdr (assoc 'card2-rows cardDataAlist))
-             (list (car originPt) curY (caddr originPt)) txtH))
+             (list (car originPt) curY (caddr originPt)) txtH preservePosP))
   (_TrackMaxX c2)
   (setq curY (_NextY c2 (* txtH 22.0)))
 
-  ;; CARD 3: Raw Material / Appearance -> Layer & Hatch
-  (setq c3 (sca2d:card-spawn doc mspace ownerHandle "CARD3" rawName nil
+  ;; CARD 3: Material / Appearance -> Layer & Hatch
+  (setq c3 (sca2d:card-upsert doc mspace ownerHandle "CARD3" rawName nil
              *SCA2D-CARD3-KV-SCHEMA* (cdr (assoc 'card3-kv cardDataAlist))
-             "RAW SOLIDCRAFT MATERIALS -> LAYERS & HATCHES" *SCA2D-CARD3-TABLE-SCHEMA* (cdr (assoc 'card3-rows cardDataAlist))
-             (list (car originPt) curY (caddr originPt)) txtH))
+             "MATERIALS -> LAYERS & HATCHES (SC_RAW / R2L_STUDIO)" *SCA2D-CARD3-TABLE-SCHEMA* (cdr (assoc 'card3-rows cardDataAlist))
+             (list (car originPt) curY (caddr originPt)) txtH preservePosP))
   (_TrackMaxX c3)
   (setq curY (_NextY c3 (* txtH 28.0)))
 
   ;; CARD 4: Engine, Math & Annotation Settings
-  (setq c4 (sca2d:card-spawn doc mspace ownerHandle "CARD4" rawName nil
+  (setq c4 (sca2d:card-upsert doc mspace ownerHandle "CARD4" rawName nil
              *SCA2D-CARD4-KV-SCHEMA* (cdr (assoc 'card4-kv cardDataAlist))
              nil nil nil
-             (list (car originPt) curY (caddr originPt)) txtH))
+             (list (car originPt) curY (caddr originPt)) txtH preservePosP))
   (_TrackMaxX c4)
 
   ;; CARD 5: Component Browser / Tree Outliner (Column 2, aligned to top of Column 1!)
-  (setq c5 (sca2d:card-spawn doc mspace ownerHandle "CARD5" rawName nil
+  (setq c5 (sca2d:card-upsert doc mspace ownerHandle "CARD5" rawName nil
              nil nil
              "COMPONENT HIERARCHY (GROUPED [xN] | INHERITED VIS/MODE/OPAC)"
              *SCA2D-CARD5-TABLE-SCHEMA* (cdr (assoc 'card5-rows cardDataAlist))
-             (list (+ maxCol1X gapX) (float (cadr originPt)) (caddr originPt)) txtH))
+             (list (+ maxCol1X gapX) (float (cadr originPt)) (caddr originPt)) txtH preservePosP))
 
   (list c1 c2 c3 c4 c5)
+)
+
+(defun sca2d:cards-spawn-cluster (doc mspace ownerHandle rawName linkBanner originPt txtH cardDataAlist)
+  (sca2d:cards-spawn-cluster-ex doc mspace ownerHandle rawName linkBanner originPt txtH cardDataAlist nil)
+)
+
+(defun sca2d:cards-update-cluster (doc mspace ownerHandle rawName linkBanner originPt txtH cardDataAlist)
+  (sca2d:cards-spawn-cluster-ex doc mspace ownerHandle rawName linkBanner originPt txtH cardDataAlist T)
 )
 
 ;;; ----------------------------------------------------------------------------
 ;;; SECTION 7: INTERACTIVE TEST & VALIDATION COMMANDS
 ;;; ----------------------------------------------------------------------------
 
-;; SC2D-CARDS-DEMO - Spawns a live 5-card cluster seeded with H31-CF04 sample data
 (defun c:SC2D-CARDS-DEMO ( / *error* doc mspace oldCmd oldOs pt txtH sampleData)
   (setq doc    (vla-get-ActiveDocument (vlax-get-acad-object))
         mspace (vla-get-ModelSpace doc)
@@ -1094,7 +1175,7 @@
 
   (setq sampleData
     (list
-      (cons 'card1-kv *SCA2D-CFG*)
+      (cons 'card1-kv (sca2d:filter-cfg-by-schema *SCA2D-CFG* *SCA2D-CARD1-KV-SCHEMA*))
       (cons 'card1-rows
         '(((sheet-id . "SHT_01") (name . "A3-01 Reflected Ceiling Plan") (paper . "ISO_A3_L") (orient . "LANDSCAPE") (scale . "1:60") (create-ps . 0) (tb-dwg-no . "H31-CF04-A3-01") (tb-rev . "0") (tb-title . "CF04 REFLECTED CEILING PLAN"))
           ((sheet-id . "SHT_02") (name . "A3-02 Suspension Framing & BOM") (paper . "ISO_A3_L") (orient . "LANDSCAPE") (scale . "1:60") (create-ps . 0) (tb-dwg-no . "H31-CF04-A3-02") (tb-rev . "0") (tb-title . "SUSPENSION FRAMING PLAN"))
@@ -1108,13 +1189,13 @@
           ((code . "D01") (kind . "DET_CIR")    (parent . "S01") (sheet . "SHT_03") (scale . "1:5")   (style . "VISIBLE")        (hidden . 0) (elev-fill . 0) (active . 1) (label . "DETAIL B - 12 MM COVE"))
           ((code . "D02") (kind . "DET_CIR")    (parent . "S01") (sheet . "SHT_03") (scale . "1:5")   (style . "VISIBLE")        (hidden . 0) (elev-fill . 0) (active . 1) (label . "DETAIL C - 15 MM SHADOW GAP"))
           ((code . "V04") (kind . "ISO")        (parent . "-")   (sheet . "SHT_04") (scale . "1:60")  (style . "SHADED_VISIBLE") (hidden . 0) (elev-fill . 1) (active . 1) (label . "3D MASTER ASSEMBLY (ISO)"))))
-      (cons 'card3-kv *SCA2D-CFG*)
+      (cons 'card3-kv (sca2d:filter-cfg-by-schema *SCA2D-CFG* *SCA2D-CARD3-KV-SCHEMA*))
       (cons 'card3-rows
         '(((sc-mat . "6mm Antique Mirror") (layer . "6mm Antique Mirror") (aci . 42)  (rgb . "145,128,106") (hatch-pat . "AR-B816")  (h-scale . 1.0) (h-angle . 0.0)  (h-transp . "50") (action . "SYNC"))
           ((sc-mat . "4.75mm MR MDF")      (layer . "4.75mm MR MDF")      (aci . 32)  (rgb . "165,120,80")  (hatch-pat . "ANSI31")   (h-scale . 1.5) (h-angle . 45.0) (h-transp . "40") (action . "SYNC"))
           ((sc-mat . "12mm Gypsum")        (layer . "12mm Gypsum")        (aci . 253) (rgb . "215,215,210") (hatch-pat . "AR-SAND")  (h-scale . 0.5) (h-angle . 0.0)  (h-transp . "60") (action . "SYNC"))
           ((sc-mat . "Black Anodized Trim")(layer . "Black Anodized Trim")(aci . 250) (rgb . "45,48,54")    (hatch-pat . "SOLID")    (h-scale . 1.0) (h-angle . 0.0)  (h-transp . "20") (action . "SYNC"))))
-      (cons 'card4-kv *SCA2D-CFG*)
+      (cons 'card4-kv (sca2d:filter-cfg-by-schema *SCA2D-CFG* *SCA2D-CARD4-KV-SCHEMA*))
       (cons 'card5-rows
         '(((path . "0")     (node-tree . "H31-CF04_Master_Assembly")     (vis . "ON")  (mode . "NORMAL")  (opac . 100) (views-hide . "-")   (mat-ovr . "-"))
           ((path . "0.1")   (node-tree . "|- Mirror_Panels [x12]")       (vis . "ON")  (mode . "NORMAL")  (opac . 100) (views-hide . "V02") (mat-ovr . "6mm Antique Mirror"))
@@ -1140,10 +1221,11 @@
   (princ)
 )
 
-;; SC2D-CARDS-VALIDATE - Parses, validates & re-beautifies all staged SCA2D MText cards
-(defun c:SC2D-CARDS-VALIDATE ( / *error* cards it obj meta cid rawName kvSch tblSch tblTitle
+;; SC2D-CARDS-VALIDATE - Parses, validates & re-beautifies all staged SCA2D MText cards (preserving SC_LINK!)
+(defun c:SC2D-CARDS-VALIDATE ( / *error* cards it obj meta own cid rawName linkBan kvSch tblSch tblTitle
                                  parsed kvOut rowsOut invCnt invMsgs curH fmtRes okCnt badCnt)
   (defun *error* (msg)
+    (if (fboundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
     (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
       (princ (strcat "\n[SC2D-CARDS-VALIDATE Error]: " msg))
     )
@@ -1153,47 +1235,54 @@
   (setq cards (sca2d:cards-collect nil nil) okCnt 0 badCnt 0)
   (if (null cards)
     (princ "\n[SC2D-CARDS-VALIDATE] No SCA2D MText cards found in Model Space.")
-    (foreach it cards
-      (setq obj     (cdr (assoc 'obj it))
-            meta    (cdr (assoc 'meta it))
-            cid     (strcase (cdr (assoc 'card-id meta)))
-            rawName (cdr (assoc 'raw-name meta))
-            kvSch   (cond ((= cid "CARD1") *SCA2D-CARD1-KV-SCHEMA*)
-                          ((= cid "CARD3") *SCA2D-CARD3-KV-SCHEMA*)
-                          ((= cid "CARD4") *SCA2D-CARD4-KV-SCHEMA*)
-                          (T nil))
-            tblSch  (cond ((= cid "CARD1") *SCA2D-CARD1-TABLE-SCHEMA*)
-                          ((= cid "CARD2") *SCA2D-CARD2-TABLE-SCHEMA*)
-                          ((= cid "CARD3") *SCA2D-CARD3-TABLE-SCHEMA*)
-                          ((= cid "CARD5") *SCA2D-CARD5-TABLE-SCHEMA*)
-                          (T nil))
-            tblTitle (cond ((= cid "CARD1") "SHEETS & TITLEBLOCK OVERRIDES")
-                           ((= cid "CARD2") "VIEWS, SECTIONS & DETAILS (2-WAY GIZMO SYNC)")
-                           ((= cid "CARD3") "RAW SOLIDCRAFT MATERIALS -> LAYERS & HATCHES")
-                           ((= cid "CARD5") "COMPONENT HIERARCHY (GROUPED [xN] | INHERITED VIS/MODE/OPAC)")
-                           (T nil))
-            parsed  (sca2d:card-parse obj kvSch tblSch)
-            kvOut   (nth 0 parsed)
-            rowsOut (nth 1 parsed)
-            invCnt  (nth 2 parsed)
-            invMsgs (nth 3 parsed))
-      (if (= invCnt 0)
-        (progn
-          (setq curH (vl-catch-all-apply 'vla-get-Height (list obj)))
-          (if (or (vl-catch-all-error-p curH) (not (numberp curH)) (<= curH 0.0)) (setq curH 18.0))
-          (setq fmtRes (sca2d:card-format cid rawName nil kvSch kvOut tblTitle tblSch rowsOut))
-          (vl-catch-all-apply 'vla-put-TextString (list obj (nth 0 fmtRes)))
-          (sca2d:mt-fit-width obj curH (nth 1 fmtRes))
-          (sca2d:mt-apply-bg-mask obj)
-          (setq okCnt (1+ okCnt))
-          (princ (strcat "\n  [OK] " cid " (" (itoa (length kvOut)) " KV, " (itoa (length rowsOut)) " rows) -> re-beautified."))
-        )
-        (progn
-          (setq badCnt (1+ badCnt))
-          (princ (strcat "\n  [WARN] " cid " has " (itoa invCnt) " invalid token(s): "
-                         (sca2d:str-join ", " invMsgs) " — left unformatted so your edits stay intact."))
+    (progn
+      (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+      (foreach it cards
+        (setq obj     (cdr (assoc 'obj it))
+              meta    (cdr (assoc 'meta it))
+              own     (cdr (assoc 'owner meta))
+              cid     (strcase (cdr (assoc 'card-id meta)))
+              rawName (cdr (assoc 'raw-name meta))
+              linkBan (if (= cid "CARD1") (sca2d:card-extract-link-banner obj) nil)
+              kvSch   (cond ((= cid "CARD1") *SCA2D-CARD1-KV-SCHEMA*)
+                            ((= cid "CARD3") *SCA2D-CARD3-KV-SCHEMA*)
+                            ((= cid "CARD4") *SCA2D-CARD4-KV-SCHEMA*)
+                            (T nil))
+              tblSch  (cond ((= cid "CARD1") *SCA2D-CARD1-TABLE-SCHEMA*)
+                            ((= cid "CARD2") *SCA2D-CARD2-TABLE-SCHEMA*)
+                            ((= cid "CARD3") *SCA2D-CARD3-TABLE-SCHEMA*)
+                            ((= cid "CARD5") *SCA2D-CARD5-TABLE-SCHEMA*)
+                            (T nil))
+              tblTitle (cond ((= cid "CARD1") "SHEETS & TITLEBLOCK OVERRIDES")
+                             ((= cid "CARD2") "VIEWS, SECTIONS & DETAILS (2-WAY GIZMO SYNC)")
+                             ((= cid "CARD3") "MATERIALS -> LAYERS & HATCHES (SC_RAW / R2L_STUDIO)")
+                             ((= cid "CARD5") "COMPONENT HIERARCHY (GROUPED [xN] | INHERITED VIS/MODE/OPAC)")
+                             (T nil))
+              parsed  (sca2d:card-parse obj kvSch tblSch)
+              kvOut   (nth 0 parsed)
+              rowsOut (nth 1 parsed)
+              invCnt  (nth 2 parsed)
+              invMsgs (nth 3 parsed))
+        (if (= invCnt 0)
+          (progn
+            (setq curH (vl-catch-all-apply 'vla-get-Height (list obj)))
+            (if (or (vl-catch-all-error-p curH) (not (numberp curH)) (<= curH 0.0)) (setq curH 18.0))
+            (setq fmtRes (sca2d:card-format cid rawName linkBan kvSch kvOut tblTitle tblSch rowsOut))
+            (vl-catch-all-apply 'vla-put-TextString (list obj (nth 0 fmtRes)))
+            (sca2d:mt-fit-width obj curH (nth 1 fmtRes))
+            (sca2d:mt-apply-bg-mask obj)
+            (sca2d:card-write-xrec obj own cid rawName (sca2d:str-hash (nth 0 fmtRes)))
+            (setq okCnt (1+ okCnt))
+            (princ (strcat "\n  [OK] " cid " (" (itoa (length kvOut)) " KV, " (itoa (length rowsOut)) " rows) -> re-beautified."))
+          )
+          (progn
+            (setq badCnt (1+ badCnt))
+            (princ (strcat "\n  [WARN] " cid " has " (itoa invCnt) " invalid token(s): "
+                           (sca2d:str-join ", " invMsgs) " — left unformatted so your edits stay intact."))
+          )
         )
       )
+      (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
     )
   )
   (princ (strcat "\n[SC2D-CARDS-VALIDATE] Validated " (itoa (+ okCnt badCnt)) " card(s): "
@@ -1202,6 +1291,6 @@
 )
 
 (if (and (boundp '*CadSetup-Debug*) *CadSetup-Debug*)
-  (princ "\n[14_SolidCraftA2DProjectorLink/04_SCA2D_Stage_Cards.lsp] Unified 5-Card MText Engine loaded.")
+  (princ "\n[14_SolidCraftA2DProjectorLink/04_SCA2D_Stage_Cards.lsp] Hardened 5-Card MText Engine loaded.")
 )
 (princ)

@@ -1,7 +1,7 @@
 # 14_SolidCraftA2DProjectorLink: instructions for agents
 
 14_SolidCraftA2DProjectorLink: a 100% self-contained SolidCraft ↔ AutoCAD 2D drafting automation suite translating `solidcraft-drawing/30` + `document.json` + `drawing.scene` into an interactive 3D staging interface (2-way DCL ↔ 5 live editable MText cards including a SolidCraft Browser-style Component Tree Outliner) and native AutoCAD 1:1 Canonical Model Space projection (`SOLPROF` + `.NET 10` ACIS engine).
-**Current phase: Implementation (M0–M4 Complete -> Next: M5 Client Cleaner & Final Polish).** Follow [docs/roadmap.md](docs/roadmap.md) vertical slices and keep all tests and `Verify-CadSetup.ps1` gates green.
+**Current phase: Production Hardened (M0–M6 Complete — All 8 `Verify-CadSetup.ps1 -RunAcCore` Gates & 40 Headless AutoCAD Tests Passing).** Follow [docs/roadmap.md](docs/roadmap.md) and [docs/diagnostics-and-hardening.md](docs/diagnostics-and-hardening.md), keeping all tests and `Verify-CadSetup.ps1` gates green.
 
 ## Working discipline
 - Challenge assumptions; ask one focused question at a time when a consequential decision is needed.
@@ -28,6 +28,7 @@
 | Architecture | [docs/architecture.md](docs/architecture.md) |
 | Tech stack | [docs/tech-stack.md](docs/tech-stack.md) |
 | Vertical-slice roadmap | [docs/roadmap.md](docs/roadmap.md) |
+| Crash, speed & bug hardening record | [docs/diagnostics-and-hardening.md](docs/diagnostics-and-hardening.md) |
 | Protocols & wire contracts | [docs/protocols.md](docs/protocols.md) |
 | UI & MText card design system | [docs/design-system.md](docs/design-system.md) |
 | Research & distilled lessons | [docs/research/landscape.md](docs/research/landscape.md) |

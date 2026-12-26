@@ -103,3 +103,23 @@ Status values: **open**, **answered**, **deferred**.
 ## Q16. STEP Occurrence-to-Block Name Mapping Fidelity
 - **Status:** answered (2026-12-23)
 - **Decision:** `[Fact]` Verified on `H31-CF04_Master_Assembly.sc`'s `document.json`: contains `components[]` (48 entries: `{id, name}`) and `occurrences[]` (186 entries: `{id, name: "<CompName>:<Idx>", component, parent}`). Grouping identical siblings by `(parent, component)` produces compact `[xN]` tree rows in `CadSetup:ScA2dReadComponentTree`, matching `AcTranslators.exe`'s nested STEP `BlockTableRecord` names cleanly in `CadSetup:ScA2dApplyTreePreview`.
+
+---
+
+## Overhaul & Hardening Decisions (2026-12-26)
+
+## Q19. `S2S` Entry UX & Re-Staging Behavior (Decision A1)
+- **Status:** answered (2026-12-26)
+- **Decision:** **Always open `S2S` Setup DCL first**, made context-aware: on 0 staged assemblies, stage new; on 1 staged assembly, pre-populate DCL and update/replace in-place (never duplicate at `(0,0,0)`); on >1 staged assemblies, prompt `[Replace existing/New assembly]`. Use `S2S-NEW` to always add an additional assembly.
+
+## Q20. Dual-Mode Card 3 Layer Naming & Full R2L Engine (Decision A2)
+- **Status:** answered (2026-12-26)
+- **Decision:** Add `LAYER_NAMING = SC_RAW | R2L_STUDIO` toggle to Card 3 & DCL (default `SC_RAW` raw sanitized SolidCraft material names + smart `Db_RealisticLayers.lsp` hatches; switchable to `R2L_STUDIO` studio `R-MAT-*` layers). Implement full Phase D2 R2L post-pass inside `S2B` with native `.NET` `CadSetup:ScA2dHatchFromRegion` for **both Section & Elevation regions**, `ANSI31`/`ANSI37` auto-align, custom `.pat`, lossless RGB revert, and `SCA2D_R2L_SYNC_SIG` caching.
+
+## Q21. 5 MText Cards + Legacy Stage Superpowers (Decision A3)
+- **Status:** answered (2026-12-26)
+- **Decision:** Keep all 5 modular MText cards (fixing red-text `wcmatch`, Card 5 indent, empty-cell parsing, KV clobbering, in-place position preservation, and key-safe 3-way merge) and add full `10_Auto2DProjector` staging superpowers: 2-way gizmo ↔ Card 2 sync, `S2S-ADD-SEC`, `S2S-ADD-DET`, `S2S-ADD-VIEW`, `S2S-FLIP-SEC`, `S2S-CLEAR [All/Select]`, `S2INF`, 3D Origin Guard (`SCA2D_STAGE_ORIGIN`), 3-Level `SCA2D-ZONE` boxes (protecting outside user copies from rebuilds), and zero-regen `S2S-SET-ORIGIN`.
+
+## Q22. `drawing.scene` Speed, Caching & Opt-In Sheets (Decision A4)
+- **Status:** answered (2026-12-26)
+- **Decision:** Hash/mtime cache `.sc` sidecars (0 ms skip when unchanged), parse raw CLI JSON in `.NET 10` `System.Text.Json` (eliminating PS 5.1's 2 MB crash), export `drawing.scene` only for the target drawing when `SOURCE_MODE` is `SC_DRAWING`/`HYBRID` and `DIM_SOURCE`/`NOTE_SOURCE` includes SC, and keep Paper Space sheets opt-in (`CREATE_2D_SHEETS = nil`) while upgrading them to MaxRects+SA packing, active-tab `MVIEW`, `VPLAYER _Freeze`, and 4-VP `<Base>_3D` shaded sheet.

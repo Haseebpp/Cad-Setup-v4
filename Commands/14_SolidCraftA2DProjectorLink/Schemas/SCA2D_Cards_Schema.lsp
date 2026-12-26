@@ -19,7 +19,7 @@
   (KEY "LINE_GROUP"   line-group   REAL  (0.25 2.0)                                   "ISO 128 wide line mm: 0.25|0.35|0.5|0.7|1|1.4|2")
   (KEY "TEXT_HEIGHT"  text-height  REAL  (1.5 12.0)                                   "Default annotation text height (mm)")
   (KEY "UNITS"        units        ENUM  ("MM" "IN" "CM" "M")                         "MM | IN | CM | M")
-  (KEY "GRID_MODE"    grid-mode    ENUM  ("SHEET_ROW" "ORTHO_ALIGNED")                "SHEET_ROW (SC sheets) | ORTHO_ALIGNED (Baseline)")
+  (KEY "GRID_MODE"    grid-mode    ENUM  ("A2B_CANONICAL" "SHEET_ROW" "ORTHO_ALIGNED" "COMPACT_PACK") "A2B_CANONICAL | SHEET_ROW | ORTHO_ALIGNED | COMPACT_PACK")
 ))
 
 (setq *SCA2D-CARD1-TABLE-SCHEMA* '(

@@ -1,10 +1,12 @@
 ;;; ============================================================================
 ;;; 06_SCA2D_Stage_Commands.lsp - Crash Recovery & Interactive Staging Commands
 ;;; Suite    : 14_SolidCraftA2DProjectorLink (100% Self-Contained)
-;;; Role     : Level 3 - Staging Lifecycle, 3-Way Sync & Tree Preview Commands
-;;; Commands : SC2D-RECOVER, SC2D-STAGE, SC2D-STAGE-NEW, SC2D-SYNC, SC2D-TREE,
-;;;            SC2D-STAGE-FLIP-SEC, SC2D-STAGE-CLEAR
-;;; Design   : Strictly follows 10_Auto2DProjector/12_Stage/12c patterns
+;;; Role     : Level 3 - Staging Lifecycle, 3-Way Sync, Gizmo Editing & Info
+;;; Commands : SC2D-RECOVER (S2REC), SC2D-STAGE (S2S), SC2D-STAGE-NEW (S2S-NEW),
+;;;            SC2D-SYNC (S2SYNC), SC2D-TREE (S2TREE), SC2D-INFO (S2INF),
+;;;            SC2D-STAGE-ADD-SEC (S2S-ADD-SEC), SC2D-STAGE-ADD-DET (S2S-ADD-DET),
+;;;            SC2D-STAGE-ADD-VIEW (S2S-ADD-VIEW), SC2D-STAGE-FLIP-SEC (S2S-FLIP-SEC),
+;;;            SC2D-STAGE-SET-ORIGIN (S2S-SET-ORIGIN), SC2D-STAGE-CLEAR (S2S-CLEAR)
 ;;; ============================================================================
 
 (vl-load-com)
@@ -52,8 +54,9 @@
   restored
 )
 
-(defun sca2d:recover-session (silentP / swept sysRest cfgPop netRes hadDebris)
+(defun sca2d:recover-session (silentP / swept sysRest cfgPop netRes hadDebris layRec lName toDel layEnt)
   (setq swept 0 sysRest 0 cfgPop 0)
+  (if (boundp '*SCA2D-SCRATCH-VP-HANDLE*) (setq *SCA2D-SCRATCH-VP-HANDLE* nil))
   (if (vl-bb-ref '*SCA2D-BB-SYSVARS*)
     (setq sysRest (sca2d:sysvar-snapshot-restore))
   )
@@ -61,12 +64,29 @@
     (sca2d:cfg-pop)
     (setq cfgPop (1+ cfgPop))
   )
+  (if (wcmatch (strcase (getvar "CTAB")) "_SCA2D_SCRATCH*")
+    (vl-catch-all-apply 'setvar (list "CTAB" "Model"))
+  )
   (if (fboundp 'CadSetup:ScA2dSweepDebris)
     (progn
       (setq netRes (vl-catch-all-apply 'CadSetup:ScA2dSweepDebris nil))
       (if (and (not (vl-catch-all-error-p netRes)) (numberp netRes))
         (setq swept (+ swept netRes))
       )
+    )
+  )
+  ;; Purge empty temp/SOLPROF layers
+  (setq layRec (tblnext "LAYER" T) toDel nil)
+  (while layRec
+    (setq lName (cdr (assoc 2 layRec)))
+    (if (and lName (wcmatch (strcase lName) "_SCA2D_TEMP_WORK,PV-*,PH-*"))
+      (setq toDel (cons lName toDel))
+    )
+    (setq layRec (tblnext "LAYER"))
+  )
+  (foreach lName toDel
+    (if (setq layEnt (tblobjname "LAYER" lName))
+      (sca2d:safe-delete (vl-catch-all-apply 'vlax-ename->vla-object (list layEnt)))
     )
   )
   (setq hadDebris (or (> swept 0) (> sysRest 0) (> cfgPop 0)))
@@ -85,7 +105,7 @@
 )
 
 ;;; ----------------------------------------------------------------------------
-;;; SECTION 2: BASE SNAPSHOT HASH SERIALIZER (FOR 3-WAY USER-EDITS-WIN S2SYNC)
+;;; SECTION 2: BASE SNAPSHOT HASH SERIALIZER & OWNER DISCOVERY HELPERS
 ;;; ----------------------------------------------------------------------------
 
 (defun sca2d:pack-row-hashes (keyField rows / parts r k)
@@ -122,16 +142,115 @@
   )
 )
 
+;; Persist hidden SolidCraft per-view metadata (scId, scSheetId, placeX, placeY, extraSpec, hideBodies)
+;; on ownerHandle so Card 2 MText stays clean while S2B maps every view, dim & detail 1-to-1!
+(defun sca2d:save-sc-viewmap (ownerHandle card2Rows / entries row code scId scSh px py exSpec hideCsv)
+  (if (and ownerHandle card2Rows (fboundp 'CadSetup:ScA2dWriteXrec))
+    (progn
+      (setq entries nil)
+      (foreach row card2Rows
+        (setq code    (strcase (vl-princ-to-string (if (cdr (assoc 'code row)) (cdr (assoc 'code row)) "")))
+              scId    (if (cdr (assoc 'sc-id row))       (vl-princ-to-string (cdr (assoc 'sc-id row)))       "")
+              scSh    (if (cdr (assoc 'sc-sheet-id row)) (vl-princ-to-string (cdr (assoc 'sc-sheet-id row))) "")
+              px      (if (numberp (cdr (assoc 'place-x row))) (rtos (float (cdr (assoc 'place-x row))) 2 3) "0")
+              py      (if (numberp (cdr (assoc 'place-y row))) (rtos (float (cdr (assoc 'place-y row))) 2 3) "0")
+              exSpec  (if (cdr (assoc 'extra-spec row))  (vl-princ-to-string (cdr (assoc 'extra-spec row)))  "")
+              hideCsv (if (cdr (assoc 'hide-bodies row)) (vl-princ-to-string (cdr (assoc 'hide-bodies row))) ""))
+        (if (/= code "")
+          (setq entries (cons (strcat code "|" scId "|" scSh "|" px "|" py "|" exSpec "|" hideCsv) entries))
+        )
+      )
+      (if entries
+        (CadSetup:ScA2dWriteXrec ownerHandle "SCA2D_SC_VIEWMAP" (reverse entries))
+      )
+    )
+  )
+)
+
+;; Read hidden SolidCraft per-view metadata -> alist ((code . ((sc-id . ...) (sc-sheet-id . ...) (place-x . ...) (place-y . ...) (extra-spec . ...) (hide-bodies . ...))) ...)
+(defun sca2d:read-sc-viewmap (ownerHandle / xr ln parts code out)
+  (setq out nil)
+  (if (and ownerHandle (fboundp 'CadSetup:ScA2dReadXrec)
+           (setq xr (CadSetup:ScA2dReadXrec ownerHandle "SCA2D_SC_VIEWMAP")))
+    (foreach ln xr
+      (setq parts (sca2d:str-split ln "|"))
+      (if (>= (length parts) 6)
+        (progn
+          (setq code (strcase (nth 0 parts))
+                out  (cons
+                       (cons code
+                             (list (cons 'sc-id       (nth 1 parts))
+                                   (cons 'sc-sheet-id (nth 2 parts))
+                                   (cons 'place-x     (atof (nth 3 parts)))
+                                   (cons 'place-y     (atof (nth 4 parts)))
+                                   (cons 'extra-spec  (nth 5 parts))
+                                   (cons 'hide-bodies (if (>= (length parts) 7) (nth 6 parts) ""))))
+                       out))
+        )
+      )
+    )
+  )
+  (reverse out)
+)
+
+;; Return list of (ownerHandle rawName card1Rec) for every staged assembly in Model Space
+(defun sca2d:collect-staged-owners ( / cards c meta own rawName seen out)
+  (setq cards (sca2d:cards-collect nil "CARD1") seen nil out nil)
+  (foreach c cards
+    (setq meta    (cdr (assoc 'meta c))
+          own     (cdr (assoc 'owner meta))
+          rawName (cdr (assoc 'raw-name meta)))
+    (if (and own (not (member own seen)))
+      (setq seen (cons own seen)
+            out  (cons (list own rawName c) out))
+    )
+  )
+  (reverse out)
+)
+
+;; Interactive owner picker (auto-returns when 1 assembly; lets user pick 3D block/card/gizmo when >1)
+(defun sca2d:pick-staged-owner (promptStr / owners es vlaObj candH meta o found)
+  (setq owners (sca2d:collect-staged-owners))
+  (cond
+    ((null owners) nil)
+    ((= (length owners) 1) (car owners))
+    (T
+     (setq es (entsel (if promptStr promptStr "\n[SCA2D] Select 3D assembly, card, or gizmo: "))
+           found nil)
+     (if (and es (setq vlaObj (vl-catch-all-apply 'vlax-ename->vla-object (list (car es))))
+              (sca2d:live-vla-p vlaObj))
+       (progn
+         (setq candH (vla-get-Handle vlaObj)
+               meta  (or (sca2d:card-read-xrec vlaObj) (sca2d:gizmo-read-meta vlaObj)))
+         (if meta (setq candH (cdr (assoc 'owner meta))))
+         (foreach o owners
+           (if (= (nth 0 o) candH) (setq found o))
+         )
+       )
+     )
+     found
+    )
+  )
+)
+
 ;;; ----------------------------------------------------------------------------
-;;; SECTION 3: CORE STAGING WORKER (SC2D-STAGE / SC2D-STAGE-NEW)
+;;; SECTION 3: CONTEXT-AWARE DCL-FIRST STAGING WORKER (S2S / S2S-NEW)
+;;;   - Decision A1: ALWAYS opens S2S Setup DCL first!
+;;;   - If existing staged assembly found (and not S2S-NEW), pre-populates DCL
+;;;     and replaces/updates IN PLACE instead of duplicating at (0,0,0)!
+;;;   - Decision A4: Passes includeScenesInt=(0|1) based on SOURCE_MODE + DIM/NOTE!
 ;;; ----------------------------------------------------------------------------
 
-(defun sca2d:stage-run-workflow (isNewAsmP / *error* doc mspace dlgRes act scPath drawId irData
+(defun sca2d:stage-run-workflow (isNewAsmP / *error* doc mspace stagedOwners targetOwner existingHandle
+                                             linkRec initScPath initIr initDrawList insp kw
+                                             dlgRes act scPath drawId irData mergedCfg needScenes
                                              expRes stepPath bundlePath insPt stepRes blkHandle blkName
                                              blkObj bb minP maxP stageBB sMin sMax sSpan cardPt txtH
-                                             es cadObj rawName)
+                                             es cadObj rawName layMode preservePosP c1Obj)
   (setq doc    (vla-get-ActiveDocument (vlax-get-acad-object))
-        mspace (vla-get-ModelSpace doc))
+        mspace (vla-get-ModelSpace doc)
+        existingHandle nil initScPath "" initIr nil initDrawList nil)
+
   (defun *error* (msg)
     (sca2d:sysvar-snapshot-restore)
     (if (fboundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
@@ -142,21 +261,79 @@
   )
 
   (sca2d:recover-session T)
+  (sca2d:sync-bridge-paths)
+
   (if (not (fboundp 'sca2d:ui-show-dialog))
     (princ "\n[SC2D-STAGE ERR] 12_SCA2D_UI_Controller.lsp is not loaded.")
     (progn
-      (setq dlgRes (sca2d:ui-show-dialog nil "" nil nil)
+      ;; Context detection when running S2S (not S2S-NEW)
+      (setq stagedOwners (if isNewAsmP nil (sca2d:collect-staged-owners)))
+      (cond
+        ((= (length stagedOwners) 1)
+         (setq targetOwner    (car stagedOwners)
+               existingHandle (nth 0 targetOwner))
+         (princ (strcat "\n[SC2D-STAGE] Detected staged assembly [" (nth 1 targetOwner)
+                        "] — opening Setup DCL for in-place update (use S2S-NEW to add another)."))
+        )
+        ((> (length stagedOwners) 1)
+         (initget "Replace New")
+         (setq kw (getkword "\n[SC2D-STAGE] Multiple staged assemblies found [Replace existing/New assembly] <Replace>: "))
+         (if (= kw "New")
+           (setq isNewAsmP T)
+           (progn
+             (setq targetOwner (sca2d:pick-staged-owner "\n[SC2D-STAGE] Select staged assembly (3D block, card, or gizmo) to update: "))
+             (if targetOwner
+               (setq existingHandle (nth 0 targetOwner))
+               (progn (princ "\n[SC2D-STAGE] Cancelled.") (exit))
+             )
+           )
+         )
+        )
+      )
+
+      ;; Pre-populate DCL from existing staged assembly if updating in-place
+      (if existingHandle
+        (progn
+          (setq linkRec    (if (fboundp 'CadSetup:ScA2dReadXrec) (CadSetup:ScA2dReadXrec existingHandle "SCA2D_LINK") nil)
+                initScPath (if (and (listp linkRec) (car linkRec)) (car linkRec) "")
+                initIr     (sca2d:ui-read-live-cards existingHandle))
+          (if (and (/= initScPath "") (sca2d:is-sc-file-p initScPath) (findfile initScPath)
+                   (fboundp 'CadSetup:ScA2dInspectArchive))
+            (progn
+              (setq insp (CadSetup:ScA2dInspectArchive initScPath))
+              (if (and (listp insp) (= (car insp) "OK")) (setq initDrawList (nth 2 insp)))
+            )
+          )
+        )
+      )
+
+      (setq dlgRes (sca2d:ui-show-dialog (not (null existingHandle)) initScPath initIr initDrawList)
             act    (nth 0 dlgRes)
             scPath (nth 1 dlgRes)
             drawId (nth 2 dlgRes)
             irData (nth 3 dlgRes))
+
+      (if irData
+        (setq mergedCfg  (sca2d:merge-cfg *SCA2D-CFG*
+                           (append (cdr (assoc 'card1-kv irData))
+                                   (cdr (assoc 'card3-kv irData))
+                                   (cdr (assoc 'card4-kv irData))))
+              needScenes (if (sca2d:need-drawing-scenes-p mergedCfg) 1 0)
+              layMode    (if (assoc 'layer-naming mergedCfg) (cdr (assoc 'layer-naming mergedCfg)) "SC_RAW"))
+        (setq mergedCfg *SCA2D-CFG* needScenes 1 layMode "SC_RAW")
+      )
+
       (cond
         ((= act 0) (princ "\n[SC2D-STAGE] Cancelled."))
+
+        ;; Action 3: 3-Way Sync triggered directly from DCL
+        ((= act 3) (c:SC2D-SYNC))
 
         ;; Branch A: Stage from Raw AutoCAD 3D Block (Baseline / AutoKDE)
         ((= act 2)
          (setq es (entsel "\n[SC2D-STAGE] Select a 3D AutoCAD BlockReference to stage: "))
          (if (and es (setq cadObj (vl-catch-all-apply 'vlax-ename->vla-object (list (car es))))
+                  (sca2d:live-vla-p cadObj)
                   (= (strcase (vla-get-ObjectName cadObj)) "ACDBBLOCKREFERENCE"))
            (progn
              (setq blkHandle (vla-get-Handle cadObj)
@@ -167,26 +344,41 @@
              (if (null irData)
                (setq irData (cadr (sca2d:synthesize-baseline-ir rawName "ISO_A3_L")))
              )
-             (setq irData (subst (cons 'card3-rows (sca2d:seed-materials-from-cad doc cadObj)) (assoc 'card3-rows irData) irData)
+             (setq irData (subst (cons 'card3-rows (sca2d:seed-materials-from-cad-ex doc cadObj layMode)) (assoc 'card3-rows irData) irData)
                    irData (subst (cons 'card5-rows (sca2d:tree-from-cad-block doc cadObj rawName)) (assoc 'card5-rows irData) irData))
              (sca2d:sysvar-snapshot-save)
              (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
              (setvar "CMDECHO" 0) (setvar "OSMODE" 0) (setvar "CTAB" "Model")
+             (vl-catch-all-apply 'setvar (list "TRANSPARENCYDISPLAY" 1))
+             (sca2d:origin-write blkHandle (sca2d:variant-safearray->list (vla-get-InsertionPoint cadObj)))
              (sca2d:gizmos-spawn-from-card2 doc mspace blkHandle rawName minP maxP (cdr (assoc 'card2-rows irData)))
              (setq stageBB (sca2d:stage-get-bbox blkHandle minP maxP)
                    sMin    (car stageBB) sMax (cadr stageBB)
                    sSpan   (max 100.0 (- (car sMax) (car sMin)) (- (cadr sMax) (cadr sMin)))
                    txtH    (max 4.0 (* 0.012 sSpan))
                    cardPt  (list (+ (car sMax) (* 0.12 sSpan)) (cadr sMax) (caddr sMin)))
-             (sca2d:cards-spawn-cluster doc mspace blkHandle rawName
-               (strcat "CAD_BLOCK: " rawName " (BASELINE/AUTOKDE)") cardPt txtH irData)
+             (sca2d:cards-spawn-cluster-ex doc mspace blkHandle rawName
+               (strcat "CAD_BLOCK: " rawName " (BASELINE/AUTOKDE)") cardPt txtH irData (not (null existingHandle)))
+             (sca2d:zones-draw-3level doc mspace blkHandle rawName sMin sMax nil nil nil)
              (sca2d:save-sync-base blkHandle irData)
              (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
              (sca2d:sysvar-snapshot-restore)
-             (princ (strcat "\n[SC2D-STAGE OK] Staged CAD block [" rawName "] with 3D gizmos + 5 live MText cards. Edit cards or run S2D / S2TREE."))
+             (princ (strcat "\n[SC2D-STAGE OK] Staged CAD block [" rawName "] with 3D gizmos + 5 live MText cards + Origin Lock."))
            )
            (princ "\n[SC2D-STAGE] Cancelled or not a BlockReference.")
          )
+        )
+
+        ;; Branch B0: In-place update of existing staged assembly without re-picking a file
+        ((and (= act 1) existingHandle (= scPath initScPath) (= scPath ""))
+         (setq c1Obj  (cdr (assoc 'obj (nth 2 targetOwner)))
+               cardPt (sca2d:variant-safearray->list (vla-get-InsertionPoint c1Obj))
+               txtH   (vla-get-Height c1Obj))
+         (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+         (sca2d:cards-update-cluster doc mspace existingHandle (cdr (assoc 'drawing-name irData))
+           (cdr (assoc 'link-banner irData)) cardPt txtH irData)
+         (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+         (princ (strcat "\n[SC2D-STAGE OK] Updated staged assembly [" (nth 1 targetOwner) "] cards in place."))
         )
 
         ;; Branch B1: Direct STEP (.step / .stp) Fast-Path (Bypasses SolidCraft CLI!)
@@ -194,7 +386,8 @@
          (if (not (fboundp 'CadSetup:ScA2dImportOrReplaceStep))
            (princ "\n[SC2D-STAGE ERR] DotNet_ScA2dBridge.cs is not loaded. Run DNB or RCS.")
            (progn
-             (setq insPt (if isNewAsmP
+             (setq preservePosP (not (null existingHandle))
+                   insPt (if (and isNewAsmP (null existingHandle))
                            (progn
                              (setq es (getpoint "\n[SC2D-STAGE-NEW] Pick insertion point for STEP assembly <0,0,0>: "))
                              (if es (trans es 1 0) '(0.0 0.0 0.0))
@@ -203,8 +396,8 @@
              (sca2d:sysvar-snapshot-save)
              (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
              (setvar "CMDECHO" 0) (setvar "OSMODE" 0) (setvar "CTAB" "Model")
-             (princ (strcat "\n[SCA2D] Importing direct STEP \"" (vl-filename-base scPath) (vl-filename-extension scPath) "\" via AcTranslators.exe..."))
-             (setq stepRes (CadSetup:ScA2dImportOrReplaceStep scPath "" insPt))
+             (vl-catch-all-apply 'setvar (list "TRANSPARENCYDISPLAY" 1))
+             (setq stepRes (CadSetup:ScA2dImportOrReplaceStep scPath (if existingHandle existingHandle "") insPt))
              (if (or (not (listp stepRes)) (/= (car stepRes) "OK"))
                (princ (strcat "\n[SC2D-STAGE ERR] Direct STEP import failed: " (vl-princ-to-string (cadr stepRes))))
                (progn
@@ -218,23 +411,30 @@
                    (setq irData (cadr (sca2d:synthesize-baseline-ir blkName "ISO_A3_L")))
                  )
                  (if blkObj
-                   (setq irData (subst (cons 'card3-rows (sca2d:seed-materials-from-cad doc blkObj)) (assoc 'card3-rows irData) irData)
-                         irData (subst (cons 'card5-rows (sca2d:tree-from-cad-block doc blkObj blkName)) (assoc 'card5-rows irData) irData))
+                   (progn
+                     (sca2d:origin-write blkHandle (sca2d:variant-safearray->list (vla-get-InsertionPoint blkObj)))
+                     (setq irData (subst (cons 'card3-rows (sca2d:seed-materials-from-cad-ex doc blkObj layMode)) (assoc 'card3-rows irData) irData)
+                           irData (subst (cons 'card5-rows (sca2d:tree-from-cad-block doc blkObj blkName)) (assoc 'card5-rows irData) irData))
+                   )
                  )
                  (CadSetup:ScA2dWriteXrec blkHandle "SCA2D_LINK"
-                   (list scPath scPath "" "BASELINE" "" "DIRECT_STEP"))
-                 (sca2d:gizmos-spawn-from-card2 doc mspace blkHandle blkName minP maxP (cdr (assoc 'card2-rows irData)))
+                   (list scPath scPath "" "BASELINE" (nth 5 stepRes) "DIRECT_STEP"))
+                 (if (or (not preservePosP) (null (sca2d:gizmos-collect blkHandle nil)))
+                   (sca2d:gizmos-spawn-from-card2 doc mspace blkHandle blkName minP maxP (cdr (assoc 'card2-rows irData)))
+                 )
                  (setq stageBB (sca2d:stage-get-bbox blkHandle minP maxP)
                        sMin    (car stageBB) sMax (cadr stageBB)
                        sSpan   (max 100.0 (- (car sMax) (car sMin)) (- (cadr sMax) (cadr sMin)))
                        txtH    (max 4.0 (* 0.012 sSpan))
                        cardPt  (list (+ (car sMax) (* 0.12 sSpan)) (cadr sMax) (caddr sMin)))
-                 (sca2d:cards-spawn-cluster doc mspace blkHandle blkName
+                 (sca2d:cards-spawn-cluster-ex doc mspace blkHandle blkName
                    (strcat "STEP_LINK: " (vl-filename-base scPath) (vl-filename-extension scPath) "  [DIRECT STEP -> BASELINE]")
-                   cardPt txtH irData)
+                   cardPt txtH irData preservePosP)
+                 (sca2d:zones-draw-3level doc mspace blkHandle blkName sMin sMax nil nil nil)
                  (sca2d:save-sync-base blkHandle irData)
                  (vl-catch-all-apply 'vla-Regen (list doc acActiveViewport))
-                 (princ (strcat "\n[SC2D-STAGE OK] Staged direct STEP [" blkName "] with 3D gizmos + 5 live MText cards. Edit cards or run S2TREE / S2D / S2SYNC."))
+                 (princ (strcat "\n[SC2D-STAGE OK] " (if preservePosP "Updated in-place" "Staged")
+                                " direct STEP [" blkName "] with 3D gizmos + 5 live MText cards + Origin Lock."))
                )
              )
              (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
@@ -243,23 +443,23 @@
          )
         )
 
-        ;; Branch B2: Stage from SolidCraft (.sc / .solidcraft) File
+        ;; Branch B2: Stage / Replace from SolidCraft (.sc / .solidcraft) File
         ((and (= act 1) (/= scPath "") (findfile scPath) (sca2d:is-sc-file-p scPath))
          (if (not (and (fboundp 'CadSetup:ScA2dExportBundle) (fboundp 'CadSetup:ScA2dImportOrReplaceStep)))
            (princ "\n[SC2D-STAGE ERR] DotNet_ScA2dBridge.cs is not loaded. Run DNB or RCS.")
            (progn
-             (setq expRes (CadSetup:ScA2dExportBundle scPath (if drawId drawId "") ""))
+             (setq preservePosP (not (null existingHandle))
+                   expRes (CadSetup:ScA2dExportBundle scPath (if drawId drawId "") "" needScenes 0))
              (if (or (not (listp expRes)) (/= (car expRes) "OK"))
                (princ (strcat "\n[SC2D-STAGE ERR] Bundle export failed: " (vl-princ-to-string (cadr expRes))))
                (progn
                  (setq stepPath   (nth 1 expRes)
                        bundlePath (nth 2 expRes))
-                 ;; Re-seed Card 3 with resolved .sca2d.json appearances
                  (if irData
-                   (setq irData (subst (cons 'card3-rows (sca2d:seed-materials-from-sc scPath bundlePath))
+                   (setq irData (subst (cons 'card3-rows (sca2d:seed-materials-from-sc-ex scPath bundlePath layMode))
                                        (assoc 'card3-rows irData) irData))
                  )
-                 (setq insPt (if isNewAsmP
+                 (setq insPt (if (and isNewAsmP (null existingHandle))
                                (progn
                                  (setq es (getpoint "\n[SC2D-STAGE-NEW] Pick insertion point for new assembly <0,0,0>: "))
                                  (if es (trans es 1 0) '(0.0 0.0 0.0))
@@ -268,7 +468,8 @@
                  (sca2d:sysvar-snapshot-save)
                  (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
                  (setvar "CMDECHO" 0) (setvar "OSMODE" 0) (setvar "CTAB" "Model")
-                 (setq stepRes (CadSetup:ScA2dImportOrReplaceStep stepPath "" insPt))
+                 (vl-catch-all-apply 'setvar (list "TRANSPARENCYDISPLAY" 1))
+                 (setq stepRes (CadSetup:ScA2dImportOrReplaceStep stepPath (if existingHandle existingHandle "") insPt))
                  (if (or (not (listp stepRes)) (/= (car stepRes) "OK"))
                    (princ (strcat "\n[SC2D-STAGE ERR] STEP import failed: " (vl-princ-to-string (cadr stepRes))))
                    (progn
@@ -278,23 +479,30 @@
                            bb        (if blkObj (sca2d:obj-bbox blkObj) nil)
                            minP      (if bb (car bb) '(0.0 0.0 0.0))
                            maxP      (if bb (cadr bb) '(1000.0 1000.0 1000.0)))
-                     ;; Stamp full SCA2D_LINK metadata pointing to original .sc + bundle JSON + drawing ID
+                     (if blkObj
+                       (sca2d:origin-write blkHandle (sca2d:variant-safearray->list (vla-get-InsertionPoint blkObj)))
+                     )
                      (CadSetup:ScA2dWriteXrec blkHandle "SCA2D_LINK"
                        (list scPath stepPath bundlePath (if drawId drawId "AUTO") (nth 3 expRes) (nth 4 expRes)))
-                     (sca2d:gizmos-spawn-from-card2 doc mspace blkHandle blkName minP maxP (cdr (assoc 'card2-rows irData)))
+                     (if (or (not preservePosP) (null (sca2d:gizmos-collect blkHandle nil)))
+                       (sca2d:gizmos-spawn-from-card2 doc mspace blkHandle blkName minP maxP (cdr (assoc 'card2-rows irData)))
+                     )
                      (setq stageBB (sca2d:stage-get-bbox blkHandle minP maxP)
                            sMin    (car stageBB) sMax (cadr stageBB)
                            sSpan   (max 100.0 (- (car sMax) (car sMin)) (- (cadr sMax) (cadr sMin)))
                            txtH    (max 4.0 (* 0.012 sSpan))
                            cardPt  (list (+ (car sMax) (* 0.12 sSpan)) (cadr sMax) (caddr sMin)))
-                     (sca2d:cards-spawn-cluster doc mspace blkHandle blkName
+                     (sca2d:cards-spawn-cluster-ex doc mspace blkHandle blkName
                        (strcat "SC_LINK: " (vl-filename-base scPath) (vl-filename-extension scPath)
                                "  (v" (nth 4 expRes) " | " (itoa (nth 6 expRes)) " sht | "
                                (itoa (nth 7 expRes)) " vw | " (itoa (nth 10 expRes)) " BOM)")
-                       cardPt txtH irData)
+                       cardPt txtH irData preservePosP)
+                     (sca2d:zones-draw-3level doc mspace blkHandle blkName sMin sMax nil nil nil)
+                     (sca2d:save-sc-viewmap blkHandle (cdr (assoc 'card2-rows irData)))
                      (sca2d:save-sync-base blkHandle irData)
                      (vl-catch-all-apply 'vla-Regen (list doc acActiveViewport))
-                     (princ (strcat "\n[SC2D-STAGE OK] Staged [" blkName "] with 3D gizmos + 5 live MText cards. Edit cards or run S2TREE / S2D / S2SYNC."))
+                     (princ (strcat "\n[SC2D-STAGE OK] " (if preservePosP "Updated in-place" "Staged")
+                                    " [" blkName "] with 3D gizmos + 5 live MText cards + Origin Lock. Run S2B to build 2D."))
                    )
                  )
                  (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
@@ -304,7 +512,7 @@
            )
          )
         )
-        (T (princ "\n[SC2D-STAGE] No .sc file or 3D CAD block selected."))
+        (T (princ "\n[SC2D-STAGE] No .sc / .step file or 3D CAD block selected."))
       )
     )
   )
@@ -316,10 +524,13 @@
 
 ;;; ----------------------------------------------------------------------------
 ;;; SECTION 4: 3-WAY USER-EDITS-WIN SYNC (SC2D-SYNC / S2SYNC)
+;;;   - Preserves manual card positions via sca2d:cards-update-cluster
+;;;   - Key-safe 3-way merge (never corrupts 'sc-mat key column!)
+;;;   - Uses hash cache + smart needScenes flag
 ;;; ----------------------------------------------------------------------------
 (defun c:SC2D-SYNC ( / *error* doc mspace cards it own linkRec scPath drawId expRes stepPath bundlePath
-                       blkObj freshC3 freshC5 liveIr freshRes freshIr baseRec b1 b2 b3 b5 m1 m2 m3 m5 mergedIr
-                       c1Obj insPt txtH syncedCnt)
+                       blkObj freshC3 freshC5 liveIr mergedCfg needScenes layMode freshRes freshIr
+                       baseRec b1 b2 b3 b5 m1 m2 m3 m5 mergedIr c1Obj insPt txtH syncedCnt stepRes)
   (setq doc    (vla-get-ActiveDocument (vlax-get-acad-object))
         mspace (vla-get-ModelSpace doc)
         syncedCnt 0)
@@ -331,48 +542,57 @@
     (princ)
   )
 
+  (sca2d:sync-bridge-paths)
   (setq cards (sca2d:cards-collect nil "CARD1"))
   (if (null cards)
     (princ "\n[SC2D-SYNC] No staged SCA2D assemblies found. Run SC2D-STAGE (S2S) first.")
     (progn
       (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
       (foreach it cards
-        (setq own     (cdr (assoc 'owner (cdr (assoc 'meta it))))
-              linkRec (if (fboundp 'CadSetup:ScA2dReadXrec) (CadSetup:ScA2dReadXrec own "SCA2D_LINK") nil)
-              scPath  (if (and (listp linkRec) (car linkRec)) (car linkRec) "")
-              drawId  (if (and (listp linkRec) (nth 3 linkRec)) (nth 3 linkRec) ""))
+        (setq own        (cdr (assoc 'owner (cdr (assoc 'meta it))))
+              linkRec    (if (fboundp 'CadSetup:ScA2dReadXrec) (CadSetup:ScA2dReadXrec own "SCA2D_LINK") nil)
+              scPath     (if (and (listp linkRec) (car linkRec)) (car linkRec) "")
+              drawId     (if (and (listp linkRec) (nth 3 linkRec)) (nth 3 linkRec) "")
+              liveIr     (sca2d:ui-read-live-cards own)
+              mergedCfg  (cdr (assoc 'merged-cfg liveIr))
+              needScenes (if (sca2d:need-drawing-scenes-p mergedCfg) 1 0)
+              layMode    (if (assoc 'layer-naming mergedCfg) (cdr (assoc 'layer-naming mergedCfg)) "SC_RAW"))
         (cond
-          ;; Direct STEP (.step / .stp) -> re-import directly via AcTranslators + 3-way merge Card 3 & Card 5
+          ;; Direct STEP (.step / .stp) -> re-import directly + 3-way merge Card 3 & Card 5
           ((and (/= scPath "") (findfile scPath) (sca2d:is-step-file-p scPath))
-           (CadSetup:ScA2dImportOrReplaceStep scPath own '(0.0 0.0 0.0))
-           (CadSetup:ScA2dWriteXrec own "SCA2D_LINK" (list scPath scPath "" "BASELINE" "" "DIRECT_STEP"))
-           (setq blkObj  (if (handent own) (vlax-ename->vla-object (handent own)) nil)
-                 liveIr  (sca2d:ui-read-live-cards own)
-                 freshC3 (if blkObj (sca2d:seed-materials-from-cad doc blkObj) nil)
-                 freshC5 (if blkObj (sca2d:tree-from-cad-block doc blkObj (cdr (assoc 'drawing-name liveIr))) nil)
-                 baseRec (CadSetup:ScA2dReadXrec own "SCA2D_SYNC_BASE")
-                 b3      (sca2d:unpack-row-hashes (if (and (listp baseRec) (nth 2 baseRec)) (nth 2 baseRec) ""))
-                 b5      (sca2d:unpack-row-hashes (if (and (listp baseRec) (nth 3 baseRec)) (nth 3 baseRec) ""))
-                 m3      (sca2d:card-merge-3way-rows 'sc-mat b3 (cdr (assoc 'card3-rows liveIr)) freshC3 'sc-mat)
-                 m5      (sca2d:card-merge-3way-rows 'path   b5 (cdr (assoc 'card5-rows liveIr)) freshC5 'node-tree)
-                 mergedIr (subst (cons 'card3-rows (nth 0 m3)) (assoc 'card3-rows liveIr) liveIr)
-                 mergedIr (subst (cons 'card5-rows (nth 0 m5)) (assoc 'card5-rows mergedIr) mergedIr)
-                 c1Obj   (cdr (assoc 'obj it))
-                 insPt   (vlax-safearray->list (vlax-variant-value (vla-get-InsertionPoint c1Obj)))
-                 txtH    (vla-get-Height c1Obj))
-           (sca2d:cards-spawn-cluster doc mspace own (cdr (assoc 'drawing-name mergedIr))
-             (strcat "STEP_LINK: " (vl-filename-base scPath) (vl-filename-extension scPath) "  [DIRECT STEP 3-WAY SYNCED]")
-             insPt txtH mergedIr)
-           (CadSetup:ScA2dWriteXrec own "SCA2D_SYNC_BASE"
-             (list (if (and (listp baseRec) (nth 0 baseRec)) (nth 0 baseRec) "")
-                   (if (and (listp baseRec) (nth 1 baseRec)) (nth 1 baseRec) "")
-                   (sca2d:pack-row-hashes 'sc-mat freshC3)
-                   (sca2d:pack-row-hashes 'path   freshC5)))
-           (setq syncedCnt (1+ syncedCnt))
+           (setq stepRes (CadSetup:ScA2dImportOrReplaceStep scPath own '(0.0 0.0 0.0)))
+           (if (and (listp stepRes) (= (car stepRes) "OK"))
+             (progn
+               (CadSetup:ScA2dWriteXrec own "SCA2D_LINK" (list scPath scPath "" "BASELINE" (nth 5 stepRes) "DIRECT_STEP"))
+               (setq blkObj  (if (handent own) (vlax-ename->vla-object (handent own)) nil)
+                     freshC3 (if blkObj (sca2d:seed-materials-from-cad-ex doc blkObj layMode) nil)
+                     freshC5 (if blkObj (sca2d:tree-from-cad-block doc blkObj (cdr (assoc 'drawing-name liveIr))) nil)
+                     baseRec (CadSetup:ScA2dReadXrec own "SCA2D_SYNC_BASE")
+                     b3      (sca2d:unpack-row-hashes (if (and (listp baseRec) (nth 2 baseRec)) (nth 2 baseRec) ""))
+                     b5      (sca2d:unpack-row-hashes (if (and (listp baseRec) (nth 3 baseRec)) (nth 3 baseRec) ""))
+                     ;; Flag removed Card 3 rows on 'layer (NOT 'sc-mat key!)
+                     m3      (sca2d:card-merge-3way-rows 'sc-mat b3 (cdr (assoc 'card3-rows liveIr)) freshC3 'layer)
+                     m5      (sca2d:card-merge-3way-rows 'path   b5 (cdr (assoc 'card5-rows liveIr)) freshC5 'node-tree)
+                     mergedIr (subst (cons 'card3-rows (nth 0 m3)) (assoc 'card3-rows liveIr) liveIr)
+                     mergedIr (subst (cons 'card5-rows (nth 0 m5)) (assoc 'card5-rows mergedIr) mergedIr)
+                     c1Obj   (cdr (assoc 'obj it))
+                     insPt   (sca2d:variant-safearray->list (vla-get-InsertionPoint c1Obj))
+                     txtH    (vla-get-Height c1Obj))
+               (sca2d:cards-update-cluster doc mspace own (cdr (assoc 'drawing-name mergedIr))
+                 (strcat "STEP_LINK: " (vl-filename-base scPath) (vl-filename-extension scPath) "  [DIRECT STEP 3-WAY SYNCED]")
+                 insPt txtH mergedIr)
+               (CadSetup:ScA2dWriteXrec own "SCA2D_SYNC_BASE"
+                 (list (if (and (listp baseRec) (nth 0 baseRec)) (nth 0 baseRec) "")
+                       (if (and (listp baseRec) (nth 1 baseRec)) (nth 1 baseRec) "")
+                       (sca2d:pack-row-hashes 'sc-mat freshC3)
+                       (sca2d:pack-row-hashes 'path   freshC5)))
+               (setq syncedCnt (1+ syncedCnt))
+             )
+           )
           )
-          ;; SolidCraft (.sc / .solidcraft) -> re-export via CLI + 3-way merge Cards 1, 2, 3, and 5
+          ;; SolidCraft (.sc / .solidcraft) -> cached/headless export + 3-way merge Cards 1, 2, 3, and 5
           ((and (/= scPath "") (findfile scPath) (sca2d:is-sc-file-p scPath))
-           (setq expRes (CadSetup:ScA2dExportBundle scPath drawId ""))
+           (setq expRes (CadSetup:ScA2dExportBundle scPath drawId "" needScenes 0))
            (if (and (listp expRes) (= (car expRes) "OK"))
              (progn
                (setq stepPath   (nth 1 expRes)
@@ -381,14 +601,12 @@
                (CadSetup:ScA2dWriteXrec own "SCA2D_LINK"
                  (list scPath stepPath bundlePath drawId (nth 3 expRes) (nth 4 expRes)))
 
-               (setq liveIr   (sca2d:ui-read-live-cards own)
-                     freshRes (sca2d:translate-sc-drawing scPath drawId)
+               (setq freshRes (sca2d:translate-sc-drawing scPath drawId)
                      freshIr  (if (and (listp freshRes) (= (car freshRes) "OK")) (cadr freshRes) nil))
-               ;; Handle 0-drawing .sc cleanly during sync too!
                (if (null freshIr)
                  (setq freshIr (cadr (sca2d:synthesize-baseline-ir (cdr (assoc 'drawing-name liveIr)) "ISO_A3_L")))
                )
-               (setq freshIr (subst (cons 'card3-rows (sca2d:seed-materials-from-sc scPath bundlePath))
+               (setq freshIr (subst (cons 'card3-rows (sca2d:seed-materials-from-sc-ex scPath bundlePath layMode))
                                     (assoc 'card3-rows freshIr) freshIr)
                      baseRec (CadSetup:ScA2dReadXrec own "SCA2D_SYNC_BASE")
                      b1      (sca2d:unpack-row-hashes (if (and (listp baseRec) (nth 0 baseRec)) (nth 0 baseRec) ""))
@@ -397,7 +615,7 @@
                      b5      (sca2d:unpack-row-hashes (if (and (listp baseRec) (nth 3 baseRec)) (nth 3 baseRec) ""))
                      m1      (sca2d:card-merge-3way-rows 'sheet-id b1 (cdr (assoc 'card1-rows liveIr)) (cdr (assoc 'card1-rows freshIr)) 'name)
                      m2      (sca2d:card-merge-3way-rows 'code     b2 (cdr (assoc 'card2-rows liveIr)) (cdr (assoc 'card2-rows freshIr)) 'label)
-                     m3      (sca2d:card-merge-3way-rows 'sc-mat   b3 (cdr (assoc 'card3-rows liveIr)) (cdr (assoc 'card3-rows freshIr)) 'sc-mat)
+                     m3      (sca2d:card-merge-3way-rows 'sc-mat   b3 (cdr (assoc 'card3-rows liveIr)) (cdr (assoc 'card3-rows freshIr)) 'layer)
                      m5      (sca2d:card-merge-3way-rows 'path     b5 (cdr (assoc 'card5-rows liveIr)) (cdr (assoc 'card5-rows freshIr)) 'node-tree)
                      mergedIr (list
                                 (cons 'drawing-name (cdr (assoc 'drawing-name liveIr)))
@@ -409,11 +627,12 @@
                                 (cons 'card4-kv     (cdr (assoc 'card4-kv liveIr)))
                                 (cons 'card5-rows   (nth 0 m5)))
                      c1Obj   (cdr (assoc 'obj it))
-                     insPt   (vlax-safearray->list (vlax-variant-value (vla-get-InsertionPoint c1Obj)))
+                     insPt   (sca2d:variant-safearray->list (vla-get-InsertionPoint c1Obj))
                      txtH    (vla-get-Height c1Obj))
-               (sca2d:cards-spawn-cluster doc mspace own (cdr (assoc 'drawing-name mergedIr))
+               (sca2d:cards-update-cluster doc mspace own (cdr (assoc 'drawing-name mergedIr))
                  (strcat "SC_LINK: " (vl-filename-base scPath) (vl-filename-extension scPath) "  [3-WAY SYNCED]")
                  insPt txtH mergedIr)
+               (sca2d:save-sc-viewmap own (cdr (assoc 'card2-rows freshIr)))
                (CadSetup:ScA2dWriteXrec own "SCA2D_SYNC_BASE"
                  (list (sca2d:pack-row-hashes 'sheet-id (cdr (assoc 'card1-rows freshIr)))
                        (sca2d:pack-row-hashes 'code     (cdr (assoc 'card2-rows freshIr)))
@@ -427,24 +646,475 @@
       )
       (vl-catch-all-apply 'vla-Regen (list doc acActiveViewport))
       (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
-      (princ (strcat "\n[SC2D-SYNC DONE] 3-way merged " (itoa syncedCnt) " linked assembly(s). Manual edits preserved."))
+      (princ (strcat "\n[SC2D-SYNC DONE] 3-way merged " (itoa syncedCnt) " linked assembly(s). Card positions & manual edits preserved."))
     )
   )
   (princ)
 )
 
 ;;; ----------------------------------------------------------------------------
-;;; SECTION 5: LIVE 3D TREE SYNC (SC2D-TREE), FLIP SECTION & CLEAR STAGE
+;;; SECTION 5: INTERACTIVE GIZMO AUTHORING COMMANDS (ADD-SEC, ADD-DET, ADD-VIEW,
+;;;            FLIP-SEC, SET-ORIGIN, CLEAR, TREE, INFO)
 ;;; ----------------------------------------------------------------------------
+
+(defun c:SC2D-STAGE-ADD-SEC ( / *error* doc mspace ownRec own rawName blkObj bb minP maxP
+                                kw p1 p2 p0 vdir tVec code secCnt)
+  (setq doc    (vla-get-ActiveDocument (vlax-get-acad-object))
+        mspace (vla-get-ModelSpace doc))
+  (defun *error* (msg)
+    (if (fboundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
+      (princ (strcat "\n[SC2D-STAGE-ADD-SEC Error]: " msg))
+    )
+    (princ)
+  )
+  (setq ownRec (sca2d:pick-staged-owner "\n[S2S-ADD-SEC] Select staged assembly to add section plane: "))
+  (if (null ownRec)
+    (princ "\n[S2S-ADD-SEC] No staged assembly selected. Run S2S first.")
+    (progn
+      (setq own    (nth 0 ownRec)
+            rawName (nth 1 ownRec)
+            blkObj (if (handent own) (vlax-ename->vla-object (handent own)) nil)
+            bb     (if blkObj (sca2d:obj-bbox blkObj) nil)
+            minP   (if bb (car bb) '(0.0 0.0 0.0))
+            maxP   (if bb (cadr bb) '(1000.0 1000.0 1000.0)))
+      (initget "AxisX AxisY PlanZ 2Point")
+      (setq kw (getkword "\n[S2S-ADD-SEC] Section plane orientation [AxisX/AxisY/PlanZ/2Point] <AxisX>: "))
+      (if (null kw) (setq kw "AxisX"))
+      (cond
+        ((= kw "2Point")
+         (setq p1 (getpoint "\n[S2S-ADD-SEC] Pick start point of section cut line: ")
+               p2 (if p1 (getpoint p1 "\n[S2S-ADD-SEC] Pick end point of section cut line: ") nil))
+         (if (and p1 p2)
+           (setq p1   (trans p1 1 0) p2 (trans p2 1 0)
+                 tVec (scmath:vnorm (list (- (car p2) (car p1)) (- (cadr p2) (cadr p1)) 0.0))
+                 vdir (list (- (cadr tVec)) (car tVec) 0.0)
+                 p0   (list (* 0.5 (+ (car p1) (car p2))) (* 0.5 (+ (cadr p1) (cadr p2)))
+                            (* 0.5 (+ (caddr minP) (caddr maxP)))))
+         )
+        )
+        (T
+         (setq p1 (getpoint "\n[S2S-ADD-SEC] Pick point on section plane <Center>: "))
+         (setq p0 (if p1 (trans p1 1 0)
+                    (list (* 0.5 (+ (car minP) (car maxP)))
+                          (* 0.5 (+ (cadr minP) (cadr maxP)))
+                          (* 0.5 (+ (caddr minP) (caddr maxP)))))
+               vdir (cond ((= kw "AxisY") '(0.0 -1.0 0.0))
+                          ((= kw "PlanZ") '(0.0 0.0 1.0))
+                          (T              '(1.0 0.0 0.0))))
+        )
+      )
+      (if (and p0 vdir)
+        (progn
+          (setq code   (sca2d:gizmo-next-code own "S")
+                secCnt (length (sca2d:gizmos-collect own "SEC")))
+          (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+          (sca2d:spawn-section-gizmo doc mspace own rawName minP maxP
+            code "V01" "1:20" (strcat "SECTION " code) p0 vdir secCnt)
+          (sca2d:gizmos-sync-to-card2 doc mspace own)
+          (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+          (princ (strcat "\n[S2S-ADD-SEC OK] Added 3D section gizmo [" code "] and synced Card 2. Run S2B to build."))
+        )
+      )
+    )
+  )
+  (princ)
+)
+
+(defun c:SC2D-STAGE-ADD-DET ( / *error* doc mspace es secObj meta own rawName pCode xf p0 zAx
+                                pickPt hitPt shapeKw scaleStr bb span code)
+  (setq doc    (vla-get-ActiveDocument (vlax-get-acad-object))
+        mspace (vla-get-ModelSpace doc))
+  (defun *error* (msg)
+    (if (fboundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
+      (princ (strcat "\n[SC2D-STAGE-ADD-DET Error]: " msg))
+    )
+    (princ)
+  )
+  (setq es (entsel "\n[S2S-ADD-DET] Select parent 3D Section Plane or View gizmo: "))
+  (if (and es (setq secObj (vl-catch-all-apply 'vlax-ename->vla-object (list (car es))))
+           (sca2d:live-vla-p secObj)
+           (setq meta (sca2d:gizmo-read-meta secObj)))
+    (progn
+      (setq own     (cdr (assoc 'owner meta))
+            rawName (cdr (assoc 'raw-name meta))
+            pCode   (cdr (assoc 'code meta))
+            xf      (sca2d:read-blk-transform secObj)
+            p0      (cdr (assoc 'p0 xf))
+            zAx     (cdr (assoc 'z-ax xf))
+            pickPt  (getpoint "\n[S2S-ADD-DET] Pick center point of detail area on section/view: "))
+      (if pickPt
+        (progn
+          (initget "Box Circle")
+          (setq shapeKw  (getkword "\n[S2S-ADD-DET] Detail callout shape [Box/Circle] <Circle>: ")
+                scaleStr (getstring "\n[S2S-ADD-DET] Detail scale <1:5>: ")
+                scaleStr (if (or (null scaleStr) (= (vl-string-trim " \t" scaleStr) "")) "1:5" scaleStr)
+                hitPt    (sca2d:ray-hit-plane pickPt p0 zAx)
+                bb       (sca2d:obj-bbox secObj)
+                span     (if bb (max 40.0 (- (car (cadr bb)) (car (car bb))) (- (cadr (cadr bb)) (cadr (car bb)))) 400.0)
+                code     (sca2d:gizmo-next-code own "D"))
+          (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+          (sca2d:spawn-embedded-detail doc mspace own rawName secObj hitPt
+            code pCode scaleStr (strcat "DETAIL " code)
+            (* 0.16 span) (* 0.16 span) (/= shapeKw "Box"))
+          (sca2d:gizmos-sync-to-card2 doc mspace own)
+          (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+          (princ (strcat "\n[S2S-ADD-DET OK] Embedded detail gizmo [" code "] on [" pCode "] and synced Card 2."))
+        )
+      )
+    )
+    (princ "\n[S2S-ADD-DET] Cancelled or selected entity is not a SCA2D gizmo.")
+  )
+  (princ)
+)
+
+(defun c:SC2D-STAGE-ADD-VIEW ( / *error* doc mspace ownRec own rawName blkObj bb minP maxP kw vdir lbl code)
+  (setq doc    (vla-get-ActiveDocument (vlax-get-acad-object))
+        mspace (vla-get-ModelSpace doc))
+  (defun *error* (msg)
+    (if (fboundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
+      (princ (strcat "\n[SC2D-STAGE-ADD-VIEW Error]: " msg))
+    )
+    (princ)
+  )
+  (setq ownRec (sca2d:pick-staged-owner "\n[S2S-ADD-VIEW] Select staged assembly to add view arrow: "))
+  (if (null ownRec)
+    (princ "\n[S2S-ADD-VIEW] No staged assembly selected. Run S2S first.")
+    (progn
+      (setq own    (nth 0 ownRec)
+            rawName (nth 1 ownRec)
+            blkObj (if (handent own) (vlax-ename->vla-object (handent own)) nil)
+            bb     (if blkObj (sca2d:obj-bbox blkObj) nil)
+            minP   (if bb (car bb) '(0.0 0.0 0.0))
+            maxP   (if bb (cadr bb) '(1000.0 1000.0 1000.0)))
+      (initget "Front Back Left Right Top Bottom Iso")
+      (setq kw   (getkword "\n[S2S-ADD-VIEW] View direction [Front/Back/Left/Right/Top/Bottom/Iso] <Front>: ")
+            kw   (if kw kw "Front")
+            vdir (cond ((= kw "Back")   '(0.0 1.0 0.0))
+                       ((= kw "Left")   '(-1.0 0.0 0.0))
+                       ((= kw "Right")  '(1.0 0.0 0.0))
+                       ((= kw "Top")    '(0.0 0.0 1.0))
+                       ((= kw "Bottom") '(0.0 0.0 -1.0))
+                       ((= kw "Iso")    '(1.0 -1.0 0.8))
+                       (T               '(0.0 -1.0 0.0)))
+            lbl  (cond ((= kw "Top")    "TOP PLAN")
+                       ((= kw "Bottom") "BOTTOM PLAN")
+                       ((= kw "Iso")    "3D ISOMETRIC VIEW")
+                       (T               (strcat (strcase kw) " ELEVATION")))
+            code (sca2d:gizmo-next-code own "V"))
+      (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+      (sca2d:spawn-view-gizmo doc mspace own rawName minP maxP code lbl "1:20" vdir (= kw "Iso"))
+      (sca2d:gizmos-sync-to-card2 doc mspace own)
+      (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+      (princ (strcat "\n[S2S-ADD-VIEW OK] Added 3D view gizmo [" code " " lbl "] and synced Card 2."))
+    )
+  )
+  (princ)
+)
+
+(defun c:SC2D-STAGE-FLIP-SEC ( / *error* es obj meta)
+  (defun *error* (msg)
+    (if (fboundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
+      (princ (strcat "\n[SC2D-STAGE-FLIP-SEC Error]: " msg))
+    )
+    (princ)
+  )
+  (setq es (entsel "\n[S2S-FLIP-SEC] Select a 3D section plane gizmo to flip 180 deg: "))
+  (if (and es (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list (car es))))
+           (sca2d:live-vla-p obj)
+           (setq meta (sca2d:gizmo-read-meta obj))
+           (= (strcase (cdr (assoc 'kind meta))) "SEC"))
+    (progn
+      (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+      (sca2d:gizmo-flip-section obj)
+      (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+      (princ (strcat "\n[S2S-FLIP-SEC OK] Flipped section gizmo [" (cdr (assoc 'code meta)) "] 180 deg (child details re-snapped)."))
+    )
+    (princ "\n[S2S-FLIP-SEC] Cancelled or selected object is not a SCA2D section gizmo.")
+  )
+  (princ)
+)
+
+;; Shift Paper Space Viewports owned by assembly (zero-regen companion for S2O!)
+(defun sca2d:shift-owner-paper-viewports (doc rawName dx dy dz /
+                                          layouts lay lName is3d pspace ent target newTgt shifted)
+  (setq layouts (vla-get-Layouts doc)
+        shifted 0)
+  (vlax-for lay layouts
+    (setq lName (strcase (vla-get-Name lay)))
+    (if (and (/= lName "MODEL")
+             (or (wcmatch lName (strcat (strcase rawName) "*"))
+                 (wcmatch lName "SHT_*")))
+      (progn
+        (setq is3d   (wcmatch lName "*_3D")
+              pspace (vla-get-Block lay))
+        (vlax-for ent pspace
+          (if (and (sca2d:live-vla-p ent) (= (strcase (vla-get-ObjectName ent)) "ACDBVIEWPORT"))
+            (progn
+              (setq target (sca2d:variant-safearray->list (vl-catch-all-apply 'vla-get-Target (list ent))))
+              (if (and (listp target) (>= (length target) 3))
+                (progn
+                  (setq newTgt (list (+ (float (nth 0 target)) (float dx))
+                                     (+ (float (nth 1 target)) (float dy))
+                                     (+ (float (nth 2 target)) (if is3d (float dz) 0.0))))
+                  (vl-catch-all-apply 'vla-put-Target (list ent (vlax-3d-point (nth 0 newTgt) (nth 1 newTgt) (nth 2 newTgt))))
+                  (setq shifted (1+ shifted))
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+  shifted
+)
+
+;; Exact Legacy A2S-SET-ORIGIN Full In-Place Relocator (SC2D-STAGE-SET-ORIGIN / S2S-SET-ORIGIN / S2O)
+;;   Default [3DOrigin]: Pick new 3D origin (or Enter to adopt moved 3D model) -> co-moves 3D model,
+;;     gizmos, all 5 MText Cards, 3-level Zones, 2D Canonical Grid, Right-Hand Dock & Paper Space Viewports
+;;     in-place with ZERO SOLPROF/ACIS regeneration (100% cache hit on next S2B)!
+;;   Option [2DGridOnly]: Shifts only the 2D Canonical Grid & Dock in-place without moving 3D model.
+(defun c:SC2D-STAGE-SET-ORIGIN ( / *error* doc ownRec own rawName kw pt blkObj cur3d old3d new3d
+                                   dx dy dz oldXr oldPt zoneBox ss i ent obj bb xr tagXr vmXr
+                                   gizmos cards item iPt dOld dCur mVec moved2d movedStage movedVp
+                                   _ShiftOwned2d)
+  (setq doc (vla-get-ActiveDocument (vlax-get-acad-object)))
+  (defun *error* (msg)
+    (if (fboundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
+      (princ (strcat "\n[S2O Error]: " msg))
+    )
+    (princ)
+  )
+
+  (defun _ShiftOwned2d (ownH sdx sdy sdz shift3dZoneP / zBox sSel idx e o oBb tXr zXr vXr cnt)
+    (setq zBox (sca2d:zones-read-2d-box ownH)
+          sSel (ssget "_X" '((410 . "Model")))
+          cnt  0)
+    (if (and sSel (or (> (abs sdx) 1e-4) (> (abs sdy) 1e-4) (and shift3dZoneP (> (abs sdz) 1e-4)))
+             (fboundp 'CadSetup:ScA2dReadXrec))
+      (progn
+        (setq idx 0)
+        (while (< idx (sslength sSel))
+          (setq e (ssname sSel idx)
+                o (vl-catch-all-apply 'vlax-ename->vla-object (list e)))
+          (if (sca2d:live-vla-p o)
+            (progn
+              (setq tXr (CadSetup:ScA2dReadXrec (vla-get-Handle o) "SCA2D_VIEW_TAG")
+                    zXr (if (null tXr) (CadSetup:ScA2dReadXrec (vla-get-Handle o) "SCA2D_ZONE_META") nil)
+                    vXr (if (and (null tXr) (null zXr)) (CadSetup:ScA2dReadXrec (vla-get-Handle o) "SCA2D_VIEW_META") nil))
+              (cond
+                ;; Owned 2D geometry, dims, notes, titles, detail circles & right-hand dock inside GRID_2D
+                ((and (listp tXr) (= (car tXr) ownH))
+                 (if (or (null zBox)
+                         (and (setq oBb (sca2d:obj-bbox o))
+                              (sca2d:point-in-zone-p (scmath:v* (scmath:v+ (car oBb) (cadr oBb)) 0.5) zBox 120.0)))
+                   (progn
+                     (vl-catch-all-apply 'vla-Move
+                       (list o (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point sdx sdy 0.0)))
+                     ;; Also update SCA2D_VIEW_META if this entity is a VPFRAME carrying view meta
+                     (setq vXr (CadSetup:ScA2dReadXrec (vla-get-Handle o) "SCA2D_VIEW_META"))
+                     (if (and (listp vXr) (>= (length vXr) 10))
+                       (CadSetup:ScA2dWriteXrec (vla-get-Handle o) "SCA2D_VIEW_META"
+                         (list (nth 0 vXr) (nth 1 vXr) (nth 2 vXr) (nth 3 vXr)
+                               (rtos (+ (atof (nth 4 vXr)) sdx) 2 4)
+                               (rtos (+ (atof (nth 5 vXr)) sdy) 2 4)
+                               (rtos (+ (atof (nth 6 vXr)) (if shift3dZoneP sdz 0.0)) 2 4)
+                               (rtos (+ (atof (nth 7 vXr)) sdx) 2 4)
+                               (rtos (+ (atof (nth 8 vXr)) sdy) 2 4)
+                               (nth 9 vXr)
+                               (if (>= (length vXr) 11) (nth 10 vXr) "100.0")))
+                     )
+                     (setq cnt (1+ cnt))
+                   )
+                 )
+                )
+                ;; Standalone VPFRAME carrying SCA2D_VIEW_META (fallback if untagged)
+                ((and (listp vXr) (= (car vXr) ownH) (>= (length vXr) 10))
+                 (if (or (null zBox)
+                         (sca2d:point-in-zone-p (list (atof (nth 7 vXr)) (atof (nth 8 vXr))) zBox 120.0))
+                   (progn
+                     (vl-catch-all-apply 'vla-Move
+                       (list o (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point sdx sdy 0.0)))
+                     (CadSetup:ScA2dWriteXrec (vla-get-Handle o) "SCA2D_VIEW_META"
+                       (list (nth 0 vXr) (nth 1 vXr) (nth 2 vXr) (nth 3 vXr)
+                             (rtos (+ (atof (nth 4 vXr)) sdx) 2 4)
+                             (rtos (+ (atof (nth 5 vXr)) sdy) 2 4)
+                             (rtos (+ (atof (nth 6 vXr)) (if shift3dZoneP sdz 0.0)) 2 4)
+                             (rtos (+ (atof (nth 7 vXr)) sdx) 2 4)
+                             (rtos (+ (atof (nth 8 vXr)) sdy) 2 4)
+                             (nth 9 vXr)
+                             (if (>= (length vXr) 11) (nth 10 vXr) "100.0")))
+                     (setq cnt (1+ cnt))
+                   )
+                 )
+                )
+                ;; 3-Level Zone Boxes (ZONE_3D shifts by dx,dy,dz when 3D moves; GRID_2D/SLOT shift by dx,dy,0)
+                ((and (listp zXr) (= (car zXr) ownH))
+                 (if (= (nth 1 zXr) "ZONE_3D")
+                   (if shift3dZoneP
+                     (progn
+                       (vl-catch-all-apply 'vla-Move
+                         (list o (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point sdx sdy sdz)))
+                       (if (>= (length zXr) 6)
+                         (CadSetup:ScA2dWriteXrec (vla-get-Handle o) "SCA2D_ZONE_META"
+                           (list ownH "ZONE_3D"
+                                 (rtos (+ (atof (nth 2 zXr)) sdx) 2 4) (rtos (+ (atof (nth 3 zXr)) sdy) 2 4)
+                                 (rtos (+ (atof (nth 4 zXr)) sdx) 2 4) (rtos (+ (atof (nth 5 zXr)) sdy) 2 4)))
+                       )
+                       (setq cnt (1+ cnt))
+                     )
+                   )
+                   (progn
+                     (vl-catch-all-apply 'vla-Move
+                       (list o (vlax-3d-point 0.0 0.0 0.0) (vlax-3d-point sdx sdy 0.0)))
+                     (if (>= (length zXr) 6)
+                       (CadSetup:ScA2dWriteXrec (vla-get-Handle o) "SCA2D_ZONE_META"
+                         (list ownH (nth 1 zXr)
+                               (rtos (+ (atof (nth 2 zXr)) sdx) 2 4) (rtos (+ (atof (nth 3 zXr)) sdy) 2 4)
+                               (rtos (+ (atof (nth 4 zXr)) sdx) 2 4) (rtos (+ (atof (nth 5 zXr)) sdy) 2 4)))
+                     )
+                     (setq cnt (1+ cnt))
+                   )
+                 )
+                )
+              )
+            )
+          )
+          (setq idx (1+ idx))
+        )
+      )
+    )
+    cnt
+  )
+
+  (setq ownRec (sca2d:pick-staged-owner "\n[S2O] Select staged assembly to shift origin: "))
+  (if (null ownRec)
+    (princ "\n[S2O] No staged assembly found. Run S2S first.")
+    (progn
+      (setq own     (nth 0 ownRec)
+            rawName (nth 1 ownRec)
+            blkObj  (if (handent own) (vlax-ename->vla-object (handent own)) nil))
+      (initget "3DOrigin 2DGridOnly")
+      (setq kw (getkword "\n[S2O] Relocate [3DOrigin (full legacy A2S shift)/2DGridOnly (shift 2D grid only)] <3DOrigin>: "))
+      (cond
+        ;; Mode 2: Shift ONLY the 2D Canonical Grid & Dock
+        ((= kw "2DGridOnly")
+         (setq pt (getpoint (strcat "\n[S2O] Pick new top-left 1:1 2D Grid Origin for [" rawName "]: ")))
+         (if pt
+           (progn
+             (setq pt      (trans pt 1 0)
+                   oldXr   (if (fboundp 'CadSetup:ScA2dReadXrec) (CadSetup:ScA2dReadXrec own "SCA2D_GRID_ORIGIN") nil)
+                   zoneBox (sca2d:zones-read-2d-box own)
+                   oldPt   (cond ((and (listp oldXr) (>= (length oldXr) 2)) (list (atof (nth 0 oldXr)) (atof (nth 1 oldXr)) 0.0))
+                                 (zoneBox (list (nth 0 zoneBox) (nth 3 zoneBox) 0.0))
+                                 (T nil)))
+             (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+             (if (fboundp 'CadSetup:ScA2dWriteXrec)
+               (CadSetup:ScA2dWriteXrec own "SCA2D_GRID_ORIGIN"
+                 (list (rtos (car pt) 2 4) (rtos (cadr pt) 2 4)))
+             )
+             (setq moved2d 0 movedVp 0)
+             (if oldPt
+               (progn
+                 (setq dx (- (float (car pt)) (float (car oldPt)))
+                       dy (- (float (cadr pt)) (float (cadr oldPt)))
+                       moved2d (_ShiftOwned2d own dx dy 0.0 nil)
+                       movedVp (sca2d:shift-owner-paper-viewports doc rawName dx dy 0.0))
+               )
+             )
+             (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+             (princ (strcat "\n[S2O OK] Shifted 2D Canonical Grid only (" (itoa moved2d) " 2D entities, "
+                            (itoa movedVp) " PS viewport(s) translated — zero SOLPROF regen)."))
+           )
+         )
+        )
+
+        ;; Mode 1 (Default): Exact Legacy A2S-SET-ORIGIN full 3D + Cards + Gizmos + 2D Grid + VP shift!
+        (T
+         (if (not (sca2d:live-vla-p blkObj))
+           (princ "\n[S2O ERR] 3D assembly block handle is missing.")
+           (progn
+             (setq cur3d (sca2d:variant-safearray->list (vla-get-InsertionPoint blkObj))
+                   old3d (if (sca2d:origin-read own) (sca2d:origin-read own) cur3d)
+                   pt    (getpoint (strcat "\n[S2O] Pick new 3D origin for [" rawName "] <Enter to adopt current 3D position>: ")))
+             (setq new3d (if pt (trans pt 1 0) cur3d)
+                   dx    (- (float (car new3d))   (float (car old3d)))
+                   dy    (- (float (cadr new3d))  (float (cadr old3d)))
+                   dz    (- (float (caddr new3d)) (float (caddr old3d)))
+                   movedStage 0)
+             (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+             ;; 1. Move 3D block if user picked a new point distinct from cur3d
+             (if (> (scmath:vlen (scmath:v- new3d cur3d)) 1e-4)
+               (vl-catch-all-apply 'vla-Move
+                 (list blkObj
+                       (vlax-3d-point (car cur3d) (cadr cur3d) (caddr cur3d))
+                       (vlax-3d-point (car new3d) (cadr new3d) (caddr new3d))))
+             )
+             ;; 2. Smart co-move all SCA2D-STAGE gizmos & all 5 MText Cards
+             (setq gizmos (sca2d:gizmos-collect own nil)
+                   cards  (sca2d:cards-collect  own nil))
+             (foreach item (append gizmos cards)
+               (setq obj (cdr (assoc 'obj item)))
+               (if (sca2d:live-vla-p obj)
+                 (progn
+                   (setq iPt  (sca2d:variant-safearray->list (vl-catch-all-apply 'vla-get-InsertionPoint (list obj)))
+                         dOld (if iPt (scmath:vlen (scmath:v- iPt old3d)) 0.0)
+                         dCur (if iPt (scmath:vlen (scmath:v- iPt cur3d)) 1e9)
+                         mVec (if (and (> (scmath:vlen (scmath:v- cur3d old3d)) 1.0) (< dCur dOld))
+                                (scmath:v- new3d cur3d)
+                                (list dx dy dz)))
+                   (if (> (scmath:vlen mVec) 1e-4)
+                     (progn
+                       (vl-catch-all-apply 'vla-Move
+                         (list obj (vlax-3d-point 0.0 0.0 0.0)
+                                   (vlax-3d-point (car mVec) (cadr mVec) (caddr mVec))))
+                       (setq movedStage (1+ movedStage))
+                     )
+                   )
+                 )
+               )
+             )
+             ;; 3. Re-stamp 3D Origin Lock & shift SCA2D_GRID_ORIGIN if present
+             (sca2d:origin-write own new3d)
+             (setq oldXr (if (fboundp 'CadSetup:ScA2dReadXrec) (CadSetup:ScA2dReadXrec own "SCA2D_GRID_ORIGIN") nil))
+             (if (and (listp oldXr) (>= (length oldXr) 2) (fboundp 'CadSetup:ScA2dWriteXrec))
+               (CadSetup:ScA2dWriteXrec own "SCA2D_GRID_ORIGIN"
+                 (list (rtos (+ (atof (nth 0 oldXr)) dx) 2 4)
+                       (rtos (+ (atof (nth 1 oldXr)) dy) 2 4)))
+             )
+             ;; 4. In-place shift of entire 2D Canonical Grid, 3-Level Zones, Dock & Paper Space Viewports!
+             (setq moved2d (_ShiftOwned2d own dx dy dz T)
+                   movedVp (sca2d:shift-owner-paper-viewports doc rawName dx dy dz))
+             (vl-catch-all-apply 'vla-Regen (list doc acActiveViewport))
+             (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+             (princ (strcat "\n[S2O OK] Relocated [" rawName "] by ("
+                            (rtos dx 2 1) ", " (rtos dy 2 1) ", " (rtos dz 2 1)
+                            ") -> co-moved " (itoa movedStage) " card/gizmo(s), "
+                            (itoa moved2d) " 2D grid/zone entity(s), " (itoa movedVp)
+                            " PS viewport(s) with ZERO regen! Next S2B gets 100% cache hits."))
+           )
+         )
+        )
+      )
+    )
+  )
+  (princ)
+)
+
 (defun c:SC2D-TREE ( / doc cards it own totalUpd)
-  (setq doc (vla-get-ActiveDocument (vlax-get-acad-object))
-        cards (sca2d:cards-collect nil "CARD5")
+  (setq doc      (vla-get-ActiveDocument (vlax-get-acad-object))
+        cards    (sca2d:cards-collect nil "CARD5")
         totalUpd 0)
   (if (null cards)
     (princ "\n[SC2D-TREE] No staged Card 5 Component Browser found. Run S2S first.")
     (progn
       (foreach it cards
-        (setq own (cdr (assoc 'owner (cdr (assoc 'meta it))))
+        (setq own      (cdr (assoc 'owner (cdr (assoc 'meta it))))
               totalUpd (+ totalUpd (sca2d:tree-apply-3d-preview doc own)))
       )
       (princ (strcat "\n[SC2D-TREE OK] Applied Card 5 VIS/OPAC rules live to " (itoa totalUpd) " nested 3D block instance(s)."))
@@ -453,30 +1123,75 @@
   (princ)
 )
 
-(defun c:SC2D-STAGE-FLIP-SEC ( / es obj meta)
-  (setq es (entsel "\n[SC2D-STAGE-FLIP-SEC] Select a 3D section plane gizmo to flip 180 deg: "))
-  (if (and es (setq obj (vl-catch-all-apply 'vlax-ename->vla-object (list (car es))))
-           (setq meta (sca2d:gizmo-read-meta obj))
-           (= (strcase (cdr (assoc 'kind meta))) "SEC"))
-    (progn
-      (sca2d:gizmo-flip-section obj)
-      (princ (strcat "\n[SC2D-STAGE-FLIP-SEC OK] Flipped section gizmo [" (cdr (assoc 'code meta)) "] 180 deg."))
+(defun c:SC2D-STAGE-CLEAR ( / *error* kw ownRec own gCnt cCnt zCnt)
+  (defun *error* (msg)
+    (if (fboundp 'CadSetup:UndoReset) (CadSetup:UndoReset))
+    (if (and msg (not (wcmatch (strcase msg) "*BREAK*,*CANCEL*,*EXIT*")))
+      (princ (strcat "\n[S2S-CLEAR Error]: " msg))
     )
-    (princ "\n[SC2D-STAGE-FLIP-SEC] Cancelled or selected object is not a SCA2D section gizmo.")
+    (princ)
+  )
+  (initget "All Select")
+  (setq kw (getkword "\n[S2S-CLEAR] Clear staging artifacts [All/Select assembly] <Select>: "))
+  (if (= kw "All")
+    (setq own nil)
+    (progn
+      (setq ownRec (sca2d:pick-staged-owner "\n[S2S-CLEAR] Select assembly (3D block, card, or gizmo) to clear: "))
+      (if ownRec (setq own (nth 0 ownRec)) (setq own 'CANCEL))
+    )
+  )
+  (if (eq own 'CANCEL)
+    (princ "\n[S2S-CLEAR] Cancelled.")
+    (progn
+      (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
+      (setq gCnt (sca2d:gizmos-clear own nil)
+            cCnt (sca2d:cards-clear  own nil)
+            zCnt (sca2d:zones-clear  own))
+      (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
+      (princ (strcat "\n[S2S-CLEAR OK] Cleared " (itoa gCnt) " gizmo(s), "
+                     (itoa cCnt) " MText card(s), and " (itoa zCnt) " zone box(es)."))
+    )
   )
   (princ)
 )
 
-(defun c:SC2D-STAGE-CLEAR ( / gCnt cCnt)
-  (if (fboundp 'CadSetup:UndoStart) (CadSetup:UndoStart))
-  (setq gCnt (sca2d:gizmos-clear nil nil)
-        cCnt (sca2d:cards-clear nil nil))
-  (if (fboundp 'CadSetup:UndoEnd) (CadSetup:UndoEnd))
-  (princ (strcat "\n[SC2D-STAGE-CLEAR OK] Cleared " (itoa gCnt) " staging gizmo(s) and " (itoa cCnt) " MText card(s)."))
+;; Diagnostic Inspector Command: SC2D-INFO (Alias: S2INF)
+(defun c:SC2D-INFO ( / owners o own rawName linkRec scPath bundlePath origPt zoneBox gizmos cards infoRes ln)
+  (setq owners (sca2d:collect-staged-owners))
+  (if (null owners)
+    (princ "\n[SC2D-INFO] No staged SCA2D assemblies found in Model Space. Run S2S to stage one.")
+    (progn
+      (princ (strcat "\n================ SC2D-INFO (" (itoa (length owners)) " Staged Assembly(s)) ================"))
+      (foreach o owners
+        (setq own        (nth 0 o)
+              rawName    (nth 1 o)
+              linkRec    (if (fboundp 'CadSetup:ScA2dReadXrec) (CadSetup:ScA2dReadXrec own "SCA2D_LINK") nil)
+              scPath     (if (and (listp linkRec) (car linkRec)) (car linkRec) "")
+              bundlePath (if (and (listp linkRec) (nth 2 linkRec)) (nth 2 linkRec) "")
+              origPt     (sca2d:origin-read own)
+              zoneBox    (sca2d:zones-read-2d-box own)
+              gizmos     (sca2d:gizmos-collect own nil)
+              cards      (sca2d:cards-collect own nil))
+        (princ (strcat "\n\nAssembly: [" rawName "]  (Handle: " own ")"))
+        (princ (strcat "\n  Stage State : " (itoa (length cards)) " MText card(s) | " (itoa (length gizmos)) " 3D gizmo(s)"
+                       " | Origin Lock: " (if origPt (strcat "(" (rtos (car origPt) 2 1) "," (rtos (cadr origPt) 2 1) "," (rtos (caddr origPt) 2 1) ")") "Unlocked")
+                       " | 2D Zone: " (if zoneBox "Active" "Not Built")))
+        (if (fboundp 'CadSetup:ScA2dFormatBundleInfo)
+          (progn
+            (setq infoRes (CadSetup:ScA2dFormatBundleInfo bundlePath scPath))
+            (if (and (listp infoRes) (= (car infoRes) "OK") (listp (cadr infoRes)))
+              (foreach ln (cadr infoRes) (princ (strcat "\n" ln)))
+            )
+          )
+        )
+      )
+      (princ "\n===================================================================")
+    )
+  )
   (princ)
 )
 
 (if (and (boundp '*CadSetup-Debug*) *CadSetup-Debug*)
-  (princ "\n[14_SolidCraftA2DProjectorLink/06_SCA2D_Stage_Commands.lsp] Staging lifecycle commands loaded (SC2D-STAGE, SC2D-STAGE-NEW, SC2D-SYNC, SC2D-TREE, SC2D-RECOVER).")
+  (princ "\n[14_SolidCraftA2DProjectorLink/06_SCA2D_Stage_Commands.lsp] Full Staging Command Suite loaded.")
 )
 (princ)

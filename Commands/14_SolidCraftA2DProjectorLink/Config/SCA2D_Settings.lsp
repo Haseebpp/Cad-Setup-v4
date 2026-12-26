@@ -10,13 +10,14 @@
   (projection              . "FIRST")
   (line-group              . 0.5)
   (text-height             . 3.5)
-  (units                   . "mm")
-  (grid-mode               . "SHEET_ROW")
+  (units                   . "MM")
+  (grid-mode               . "A2B_CANONICAL")
   (paper-id                . "ISO_A3_L")
   (scale-mode              . "AUTO")
   (fixed-scale             . "1:50")
 
-  ;; Card 3: Material / Hatch Defaults
+  ;; Card 3: Material / Hatch & R2L Studio Defaults
+  (layer-naming            . "SC_RAW")
   (hatch-scale-mult        . 1.0)
   (hatch-transp            . "50")
   (hatch-color             . "8")
@@ -24,10 +25,10 @@
   (auto-align-ansi31       . 1)
   (overwrite-layers        . 0)
   (entity-props            . "BYLAYER")
-  (rgb-tolerance           . 0)
+  (rgb-tolerance           . 12)
 
   ;; Card 4: Engine, Math & Annotation Defaults
-  (show-hidden             . 0)
+  (show-hidden             . 1)
   (hidden-transparency     . 90)
   (enable-elev-fill        . 0)
   (elev-fill-mode          . "OCCLUDED")

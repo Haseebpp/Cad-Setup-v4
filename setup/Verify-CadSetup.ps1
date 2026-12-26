@@ -230,7 +230,18 @@ $requiredPaths = @(
     'Commands\10_Auto2DProjector\Schemas\A2D_R2L_Schema.lsp',
     'Commands\10_Auto2DProjector\Schemas\A2D_Settings_Schema.lsp',
     'Commands\10_Auto2DProjector\Schemas\A2D_StageCard_Schema.lsp',
-    'Commands\10_Auto2DProjector\UI\Auto2DProjector.dcl'
+    'Commands\10_Auto2DProjector\UI\Auto2DProjector.dcl',
+    'Commands\14_SolidCraftA2DProjectorLink\Config\SCA2D_Baseline.lsp',
+    'Commands\14_SolidCraftA2DProjectorLink\Config\SCA2D_Layers.lsp',
+    'Commands\14_SolidCraftA2DProjectorLink\Config\SCA2D_PaperSizes.lsp',
+    'Commands\14_SolidCraftA2DProjectorLink\Config\SCA2D_Settings.lsp',
+    'Commands\14_SolidCraftA2DProjectorLink\Config\sc_bundle_recipe.json',
+    'Commands\14_SolidCraftA2DProjectorLink\Schemas\SCA2D_Cards_Schema.lsp',
+    'Commands\14_SolidCraftA2DProjectorLink\Schemas\SCA2D_Drawing_Schema.lsp',
+    'Commands\14_SolidCraftA2DProjectorLink\Schemas\SCA2D_MaterialHatch_Schema.lsp',
+    'Commands\14_SolidCraftA2DProjectorLink\Schemas\SCA2D_TreeOutliner_Schema.lsp',
+    'Commands\14_SolidCraftA2DProjectorLink\Scripts\Export-ScA2dBundle.ps1',
+    'Commands\14_SolidCraftA2DProjectorLink\UI\SolidCraftA2D.dcl'
 )
 $missingRes = 0
 foreach ($rp in $requiredPaths) {
@@ -239,7 +250,17 @@ foreach ($rp in $requiredPaths) {
         $missingRes++
     }
 }
-if ($missingRes -eq 0) { Pass "All $($requiredPaths.Count) required resources are present." }
+# Also validate PowerShell AST syntax for Export-ScA2dBundle.ps1
+$scExportPs1 = Join-Path $repoRoot 'Commands\14_SolidCraftA2DProjectorLink\Scripts\Export-ScA2dBundle.ps1'
+if (Test-Path $scExportPs1) {
+    $psParseErrs = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($scExportPs1, [ref]$null, [ref]$psParseErrs)
+    if ($psParseErrs -and $psParseErrs.Count -gt 0) {
+        Fail "Export-ScA2dBundle.ps1 has $($psParseErrs.Count) PowerShell syntax error(s): $($psParseErrs[0].Message)"
+        $missingRes++
+    }
+}
+if ($missingRes -eq 0) { Pass "All $($requiredPaths.Count) required resources & scripts are present and valid." }
 
 # ----------------------------------------------------------------------------
 # CHECK 6: Command Index Drift Check (docs\COMMANDS.md)

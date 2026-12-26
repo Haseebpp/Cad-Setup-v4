@@ -10,7 +10,7 @@ sca2d_setup : dialog {
     : text {
       key = "lbl_source";
       label = "Source: <None selected>";
-      width = 66;
+      width = 70;
     }
     : button {
       key = "btn_pick_sc";
@@ -27,14 +27,14 @@ sca2d_setup : dialog {
   : row {
     // Left Column: Source Mode, Drawing Selector & Output Toggles
     : column {
-      width = 38;
+      width = 40;
 
       : boxed_column {
         label = "1. Drawing & Workflow Mode";
         : popup_list {
           key = "pop_drawing";
           label = "Drawing:";
-          edit_width = 24;
+          edit_width = 26;
         }
         : radio_column {
           key = "rad_mode";
@@ -46,18 +46,23 @@ sca2d_setup : dialog {
       }
 
       : boxed_column {
-        label = "2. Grid, Visuals & Output Toggles";
+        label = "2. Grid, Layer Naming & Output Toggles";
         : row {
           : popup_list {
             key = "pop_proj";
             label = "Proj:";
-            edit_width = 9;
+            edit_width = 8;
           }
           : popup_list {
             key = "pop_grid";
             label = "Grid:";
-            edit_width = 13;
+            edit_width = 14;
           }
+        }
+        : popup_list {
+          key = "pop_laymode";
+          label = "Card 3 Layers:";
+          edit_width = 20;
         }
         : toggle { key = "tog_hidden";     label = "Show Hidden Lines (SCA2D-HIDDEN)"; }
         : toggle { key = "tog_elevfill";   label = "Generate Elevation Solid Fills"; }
@@ -72,7 +77,7 @@ sca2d_setup : dialog {
     // Right Column: Tabbed Live Preview of Sheets/Views, Materials/Hatch, and Grouped Tree
     : boxed_column {
       label = "3. Live Preview (Converted to 5 Editable MText Cards on SCA2D-STAGE)";
-      width = 68;
+      width = 70;
 
       : radio_row {
         key = "rad_tab";
@@ -90,8 +95,8 @@ sca2d_setup : dialog {
       : list_box {
         key = "lst_preview";
         fixed_width_font = true;
-        width = 66;
-        height = 17;
+        width = 68;
+        height = 18;
         allow_accept = false;
       }
 
@@ -107,7 +112,7 @@ sca2d_setup : dialog {
       key = "accept";
       label = "Stage to CAD (5 Cards + Gizmos)";
       is_default = true;
-      width = 32;
+      width = 34;
     }
     : button {
       key = "btn_sync";
